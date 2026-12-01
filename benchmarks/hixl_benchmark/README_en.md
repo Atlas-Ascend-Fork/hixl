@@ -96,11 +96,11 @@ python3 hixl_benchmark.py --remote
 
 | Variable | Purpose |
 |---|---|
-| `ASCEND_RT_VISIBLE_DEVICES` | Device selection when `--device` is not specified |
+| `ASCEND_RT_VISIBLE_DEVICES` | Sets visible devices and their order; `--device` uses device IDs within this range. The tool preserves this variable unchanged. |
 | `ASCEND_LOCAL_COMM_RES` | Passed through as the hixl Initialize LocalCommRes option; when its version is not `1.3`, `BufferPool=0:0` is appended; export `HCCL_INTRA_ROCE_ENABLE=1` yourself if RoCE loopback is needed |
 | `ASCEND_GLOBAL_RESOURCE_CONFIG` | Used as the hixl Initialize GlobalResourceConfig option; takes priority over the `--transport` derived value |
 
-Priority: `--device` overrides `ASCEND_RT_VISIBLE_DEVICES` (when specified, the variable is overwritten and logical ids are used internally); `ASCEND_GLOBAL_RESOURCE_CONFIG` overrides `--transport`.
+Priority: `ASCEND_GLOBAL_RESOURCE_CONFIG` overrides `--transport`.
 
 ```bash
 # Select devices
@@ -111,6 +111,8 @@ ASCEND_LOCAL_COMM_RES='{"version":"1.2","net_instance_id":"pod_0"}' python3 hixl
 ```
 
 ## Output
+
+Normally, results are printed after cleanup on both sides; local mode also waits for the target subprocess to exit. Cleanup notification sending waits up to 60 seconds, and confirmation reception waits up to 180 seconds. Local mode waits up to 10 seconds for exit after confirmation, or allows a 30-second exit grace period after notification or confirmation failure. It then terminates and, if necessary, kills the process, waiting up to 10 seconds after each signal. These budgets do not bound native cleanup calls. Coordination or exit failures retain completed bandwidth and actual verification results and return a nonzero status. Both nodes must use the same tool version. A closed connection does not imply successful cleanup; the remote target may still print logs after confirmation failure.
 
 ```text
 ---------------------------------------------------------------------------------------
