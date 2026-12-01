@@ -9,10 +9,10 @@
 # ----------------------------------------------------------------------------
 
 if(NOT PROJECT_SOURCE_DIR)
-    set(CANN_CMAKE_TAG "master-059")
-    # Offline tarball is a fixed OBS object. refs/heads/master-059 is regenerated and its gzip SHA256 changes.
-    set(CANN_CMAKE_ARCHIVE_URL "https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-059.tar.gz")
-    set(CANN_CMAKE_ARCHIVE_SHA256 "9e59939b5c97c9498293969df22ab2dd40e450700c51f84f117d065880f40d25")
+    set(CANN_CMAKE_TAG "master-066")
+    # Offline tarball is a fixed OBS object. refs/heads/master-066 is regenerated and its gzip SHA256 changes.
+    set(CANN_CMAKE_ARCHIVE_URL "https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-066.tar.gz")
+    set(CANN_CMAKE_ARCHIVE_SHA256 "dc3b4b2af23dfac66cf39760efc475181fc2d57844312d846c1dab5818c9e509")
     if(CANN_3RD_LIB_PATH AND IS_DIRECTORY "${CANN_3RD_LIB_PATH}/cann-cmake")
         include("${CANN_3RD_LIB_PATH}/cann-cmake/function/prepare.cmake")
     else()
