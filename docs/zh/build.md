@@ -203,10 +203,10 @@ HIXL在编译时，依赖的第三方开源软件列表如下：
 | openssl | 3.0.9 | [openssl-openssl-3.0.9.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/openssl/openssl-openssl-3.0.9.tar.gz) |
 | pybind11 | 2.13.6 | [pybind11-2.13.6.tar.gz](https://gitcode.com/cann-src-third-party/pybind11/releases/download/v2.13.6/pybind11-2.13.6.tar.gz) |
 | rdma-core | 42.7 | [rdma-core-42.7.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/rdma-core/rdma-core-42.7.tar.gz)、[rdma-core-42.7.patch](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/rdma-core/rdma-core-42.7.patch) |
-| cann-cmake | master-059 | [cmake-master-059.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-059.tar.gz) |
+| cann-cmake | 9.3.0-001 | [cmake-9.3.0-001.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-9.3.0-001.tar.gz) |
 
 > [!NOTE]注意
-> 如果您从其他地址下载，请确保版本号一致。cann-cmake 须使用表中的 OBS 固定包。GitCode 上 `refs/heads/master-059` 的分支归档会被重新打包，SHA256 会变化，不能代替该包。
+> 如果您从其他地址下载，请确保版本号一致。cann-cmake 须使用表中的 OBS 固定包。GitCode 上 `refs/heads/9.3.0-001` 的分支归档会被重新打包，SHA256 会变化，不能代替该包。
 
 ### 源码下载
 
