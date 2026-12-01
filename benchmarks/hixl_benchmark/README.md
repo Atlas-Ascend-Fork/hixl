@@ -96,7 +96,7 @@ python3 hixl_benchmark.py --remote
 
 | 环境变量 | 用途 |
 |---|---|
-| `ASCEND_RT_VISIBLE_DEVICES` | 设置可见设备范围及编号顺序；`--device` 使用该范围内的 ACL 用户卡号，工具不修改此环境变量 |
+| `ASCEND_RT_VISIBLE_DEVICES` | 设置可见设备范围及编号顺序；`--device` 使用该范围内的设备编号，工具不修改此环境变量 |
 | `ASCEND_LOCAL_COMM_RES` | 原样透传为 hixl Initialize 的 LocalCommRes option；当其 version 不为 `1.3` 时自动附加 `BufferPool=0:0`；如需 RoCE 环路请自行 `export HCCL_INTRA_ROCE_ENABLE=1` |
 | `ASCEND_GLOBAL_RESOURCE_CONFIG` | 作为 hixl Initialize 的 GlobalResourceConfig option，优先于 `--transport` 推导值 |
 
@@ -111,6 +111,8 @@ ASCEND_LOCAL_COMM_RES='{"version":"1.2","net_instance_id":"pod_0"}' python3 hixl
 ```
 
 ## 输出说明
+
+正常情况下，结果在两端资源清理后打印；单机模式还会等待目标子进程退出。清理通知发送最多等待60秒，确认接收最多等待180秒。单机收到确认后最多等待10秒退出；通知或确认失败后给予30秒退出宽限期，随后按需终止或强制结束，每阶段最多再等待10秒。这些等待预算不限制底层清理接口的耗时。清理协调或退出等待失败时，仍输出已完成的带宽及真实校验结果，并返回非零。双机两端需使用同版本工具；连接关闭不能视为清理成功，确认失败后远端仍可能输出日志。
 
 ```text
 ---------------------------------------------------------------------------------------

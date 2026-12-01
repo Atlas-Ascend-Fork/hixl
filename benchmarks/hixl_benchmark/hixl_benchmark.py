@@ -77,6 +77,7 @@ LOG = logging.getLogger("hixl_benchmark")
 CONNECT_TIMEOUT_MS = 60000
 TRANSFER_TIMEOUT_MS = 60000
 TARGET_EXIT_TIMEOUT_S = 10
+TARGET_CLEANUP_GRACE_S = 30
 
 SERVER_FILL_PATTERN = ord("S")
 CLIENT_FILL_PATTERN = ord("C")
@@ -521,12 +522,12 @@ def run_target(config):
 
             coord.serve(conn, on_verify)
             LOG.info("Target received done, cleaning up")
-        coord.send_cleanup_done(conn)
+        cleanup_ok = coord.send_cleanup_done(conn)
     finally:
         if conn is not None:
             conn.close()
         coord.close()
-    return 0
+    return 0 if cleanup_ok else 1
 
 
 def warmup_step(session, transfer_op, descs, display):
@@ -666,7 +667,7 @@ def run_initiator(config, target_proc=None):
                 cleanup_ok = coord.wait_cleanup_done()
         finally:
             coord.close()
-    target_ok = True if target_proc is None else wait_target_exit(target_proc)
+    target_ok = True if target_proc is None else wait_target_exit(target_proc, cleanup_ok)
     Report.render(config, results, verify_ok)
     return 0 if verify_ok and cleanup_ok and target_ok else 1
 
@@ -676,24 +677,28 @@ def stop_target(proc):
         try:
             stop()
         except OSError as exc:
-            LOG.error("Call api:subprocess.%s failed, ret:%s", action, exc)
+            LOG.error("Call api:subprocess.%s failed, ret:%s, param:pid:%d", action, exc, proc.pid)
         try:
             proc.wait(timeout=TARGET_EXIT_TIMEOUT_S)
             return
         except subprocess.TimeoutExpired:
             continue
-    LOG.error("Target subprocess did not exit after kill, timeout:%ds", TARGET_EXIT_TIMEOUT_S)
+    LOG.error(
+        "Target subprocess did not exit after kill, param:pid:%d, timeout:%ds",
+        proc.pid, TARGET_EXIT_TIMEOUT_S,
+    )
 
 
-def wait_target_exit(proc):
+def wait_target_exit(proc, cleanup_ok=True):
+    timeout = TARGET_EXIT_TIMEOUT_S if cleanup_ok else TARGET_CLEANUP_GRACE_S
     try:
-        target_code = proc.wait(timeout=TARGET_EXIT_TIMEOUT_S)
+        target_code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        LOG.error("Target subprocess exit timed out, timeout:%ds", TARGET_EXIT_TIMEOUT_S)
+        LOG.error("Target subprocess exit timed out, param:pid:%d, timeout:%ds", proc.pid, timeout)
         stop_target(proc)
         return False
     if target_code != 0:
-        LOG.error("Target subprocess exited with code:%d", target_code)
+        LOG.error("Target subprocess exited with code:%d, param:pid:%d", target_code, proc.pid)
         return False
     return True
 

@@ -39,7 +39,8 @@ MAX_ENGINE_PORT = 65535 - COORD_PORT_OFFSET
 COORD_CONNECT_TIMEOUT_S = 60.0
 COORD_ACCEPT_TIMEOUT_S = 300.0
 COORD_SESSION_TIMEOUT_S = 1800.0
-COORD_CLEANUP_TIMEOUT_S = 60.0
+COORD_CLEANUP_SEND_TIMEOUT_S = 60.0
+COORD_CLEANUP_RECV_TIMEOUT_S = 180.0
 BYTES_PER_KIB = 1024
 BYTES_PER_MIB = 1024 * BYTES_PER_KIB
 BYTES_PER_GIB = 1024 * BYTES_PER_MIB
@@ -145,7 +146,7 @@ class Options:
             "--device",
             metavar="LIST",
             default=None,
-            help="ACL user device ids: two for local mode, one for server/client; "
+            help="device ids within the visible range: two for local mode, one for server/client; "
             "passed unchanged without modifying ASCEND_RT_VISIBLE_DEVICES",
         )
         parser.add_argument(
@@ -446,7 +447,7 @@ class Options:
 
     @classmethod
     def _resolve_devices(cls, device_arg, mode, config):
-        """Pass selected ACL user device ids through without changing visibility."""
+        """Pass selected device ids through without changing visibility."""
         count = 2 if mode == "local" else 1
         devices = (
             cls._parse_device_list(device_arg, count, mode)
@@ -560,9 +561,15 @@ class CoordServer:
     @staticmethod
     def send_cleanup_done(conn):
         try:
+            conn.settimeout(COORD_CLEANUP_SEND_TIMEOUT_S)
             conn.sendall(bytes([COORD_MSG_CLEANUP_DONE]))
         except OSError as exc:
-            fail(f"Call api:socket.sendall failed, ret:{exc}, param:cleanup confirmation")
+            LOG.error(
+                "Call api:socket.sendall failed, ret:%s, param:cleanup confirmation, timeout:%.0fs",
+                exc, COORD_CLEANUP_SEND_TIMEOUT_S,
+            )
+            return False
+        return True
 
     def close(self):
         self._server.close()
@@ -610,24 +617,24 @@ class CoordClient:
 
     def send_done(self):
         try:
-            self._sock.settimeout(COORD_CLEANUP_TIMEOUT_S)
+            self._sock.settimeout(COORD_CLEANUP_SEND_TIMEOUT_S)
             self._sock.sendall(bytes([COORD_MSG_DONE]))
         except OSError as exc:
             LOG.error(
                 "Call api:socket.sendall failed, ret:%s, param:done message, timeout:%.0fs",
-                exc, COORD_CLEANUP_TIMEOUT_S,
+                exc, COORD_CLEANUP_SEND_TIMEOUT_S,
             )
             return False
         return True
 
     def wait_cleanup_done(self):
         try:
-            self._sock.settimeout(COORD_CLEANUP_TIMEOUT_S)
+            self._sock.settimeout(COORD_CLEANUP_RECV_TIMEOUT_S)
             message = _recv_exact(self._sock, 1)
         except (OSError, ConnectionError) as exc:
             LOG.error(
                 "Call api:socket.recv failed, ret:%s, param:cleanup confirmation, timeout:%.0fs",
-                exc, COORD_CLEANUP_TIMEOUT_S,
+                exc, COORD_CLEANUP_RECV_TIMEOUT_S,
             )
             return False
         if message[0] != COORD_MSG_CLEANUP_DONE:
