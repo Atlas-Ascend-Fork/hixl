@@ -458,11 +458,14 @@ bool TCPClient::ConnectToServer(const std::string &host, uint16_t port, uint32_t
   server_.sin_family = AF_INET;
   server_.sin_port = htons(port);
 
-  if (inet_addr(host.c_str()) == INADDR_NONE) {
+  const in_addr_t server_ip = inet_addr(host.c_str());
+  if (server_ip == INADDR_NONE) {
     BENCH_LOGE("Invalid server ip: %s\n", host.c_str());
-  } else {
-    server_.sin_addr.s_addr = inet_addr(host.c_str());
+    (void)close(sock_);
+    sock_ = -1;
+    return false;
   }
+  server_.sin_addr.s_addr = server_ip;
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int64_t>(timeout_ms));
   uint32_t attempt = 0U;
@@ -482,6 +485,8 @@ bool TCPClient::ConnectToServer(const std::string &host, uint16_t port, uint32_t
     std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
   }
   BENCH_LOGE("Connect to tcp server failed after %u attempt(s), timeout_ms=%u\n", attempt, timeout_ms);
+  (void)close(sock_);
+  sock_ = -1;
   return false;
 }
 
@@ -595,6 +600,8 @@ bool TCPServer::StartServer(uint16_t port, int listen_backlog) {
   // Configure socket reuse options before bind.
   if (setsockopt(server_fd_, SOL_SOCKET, SO_REUSEADDR | SO_REUSEPORT, &opt_, sizeof(opt_))) {
     BENCH_LOGE("Set socket option failed\n");
+    (void)close(server_fd_);
+    server_fd_ = -1;
     return false;
   }
 
@@ -605,6 +612,8 @@ bool TCPServer::StartServer(uint16_t port, int listen_backlog) {
   // Bind the socket to the requested port.
   if (bind(server_fd_, reinterpret_cast<sockaddr *>(&address_), sizeof(address_)) < 0) {
     BENCH_LOGE("Bind port failed\n");
+    (void)close(server_fd_);
+    server_fd_ = -1;
     return false;
   }
 
@@ -616,6 +625,8 @@ bool TCPServer::StartServer(uint16_t port, int listen_backlog) {
   const int backlog = std::max(1, std::min(listen_backlog, kSysMax));
   if (listen(server_fd_, backlog) < 0) {
     BENCH_LOGE("Listen port failed\n");
+    (void)close(server_fd_);
+    server_fd_ = -1;
     return false;
   }
 
