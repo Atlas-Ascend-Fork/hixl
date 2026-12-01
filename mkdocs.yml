@@ -1,0 +1,103 @@
+site_name: HIXL
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, "http://127.0.0.1:8000"]
+site_author: HIXL Team
+site_description: HIXL（Huawei Xfer Library）面向昇腾集群的单边通信库项目文档
+docs_dir: docs/zh
+repo_url: https://gitcode.com/cann/hixl
+repo_name: HIXL
+
+theme:
+  name: material
+  language: zh
+  logo: assets/cann_logo.png
+  favicon: assets/cann_logo.png
+  font:
+    text: Roboto
+    code: false
+  icon:
+    repo: fontawesome/brands/git-alt
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: 切换到亮色模式
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: white
+      toggle:
+        icon: material/brightness-7
+        name: 切换到暗色模式
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      toggle:
+        icon: material/brightness-2
+        name: 跟随系统
+  features:
+    - navigation.instant
+    - navigation.instant.progress
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.path
+    - content.action.edit
+    - content.code.copy
+    - content.tabs.link
+    - search.highlight
+    - search.share
+    - search.suggest
+    - toc.follow
+
+hooks:
+  - scripts/mkdocs/hooks/repo_link.py
+  - scripts/mkdocs/hooks/lang_switch.py
+
+plugins:
+  - search
+  - awesome-nav:
+      filename: .nav.yaml
+  - glightbox
+  - git-revision-date-localized:
+      enable_creation_date: true
+      enable_git_follow: false
+  - minify:
+      minify_html: true
+
+markdown_extensions:
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.caret
+  - pymdownx.mark
+  - pymdownx.tilde
+  - pymdownx.keys
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+
+extra_css:
+  - assets/extra.css
+  - assets/navigation.css

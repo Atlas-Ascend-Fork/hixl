@@ -1,0 +1,57 @@
+/* Make navigation group labels easier to distinguish from their child pages. */
+.md-nav--primary .md-nav__item--nested > .md-nav__link {
+    margin-top: 0.65rem;
+    color: var(--md-default-fg-color);
+    font-weight: 700;
+}
+
+/* Emphasize top-level documentation sections and standalone pages. */
+.md-nav--primary > .md-nav__list > .md-nav__item > .md-nav__link {
+    margin: 0 0 0.8rem;
+    padding: 0.2rem 0.6rem;
+    border-left: 0.2rem solid var(--md-accent-fg-color);
+    color: var(--md-default-fg-color);
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+.md-nav--primary > .md-nav__list > .md-nav__item--active > .md-nav > .md-nav__title {
+    color: var(--md-default-fg-color);
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+/* Center the homepage hero title. */
+.md-typeset h1.hixl-home-title {
+    text-align: center;
+    margin-bottom: 1rem;
+}
+
+/* Slightly enlarge the CANN logo in the header (Material default: 1.2rem). */
+.md-header__button.md-logo img {
+    height: 1.8rem;
+}
+
+/* Replace the top-right repository text shortcut with the HIXL wordmark. */
+.md-header__source .md-source__icon {
+    display: none;
+}
+
+/* The git icon is hidden, so drop its 2rem padding/negative-margin hack that
+   pulls the wordmark over the search box, and shrink the reserved repo area. */
+.md-header__source {
+    width: auto;
+    max-width: none;
+}
+
+.md-header__source .md-source .md-source__icon + .md-source__repository {
+    margin-left: 0;
+    padding-left: 0;
+    max-width: none;
+    width: 1.8rem;
+    height: 1.8rem;
+    background: url("hixl_logo.png") center / contain no-repeat;
+    font-size: 0;
+}

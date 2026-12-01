@@ -8,7 +8,7 @@
   English · <a href="./README.md">简体中文</a>
 </p>
 
-[![Documentation](https://img.shields.io/badge/docs-HIXL_Bookshelf-brightgreen)](https://gitcode.com/cann/hixl/blob/master/docs/README_en.md)
+[![Documentation](https://img.shields.io/badge/docs-Online_Docs-brightgreen)](https://hixl.readthedocs.io/en/latest)
 [![SIG](https://img.shields.io/badge/SIG-hccl-yellow)](https://gitcode.com/cann/community/tree/master/CANN/sigs/hccl)
 [![meeting](https://img.shields.io/badge/meeting-Community_Meeting-yellow)](https://meeting.osinfra.cn/cann?sig=sig-hccl)
 [![contributing](https://img.shields.io/badge/CONTRIBUTING-Contribution_Guide-teal)](https://gitcode.com/cann/hixl/blob/master/CONTRIBUTING_en.md)

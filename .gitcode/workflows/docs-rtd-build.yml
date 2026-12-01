@@ -1,0 +1,167 @@
+name: Docs Build (Read the Docs)
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'docs/zh/**'
+      - 'docs/en/**'
+      - 'scripts/mkdocs/**'
+      - 'mkdocs.yml'
+      - 'mkdocs.en.yml'
+      - '.readthedocs.yaml'
+  workflow_dispatch:
+
+concurrency:
+  enable: true
+  max: 1
+  exceed-action: QUEUE
+  preemption:
+    enable: false
+
+permissions:
+  repository: read
+
+env:
+  RTD_HOST: https://app.readthedocs.org
+  RTD_VERSION: latest
+  RTD_BUILD_DEADLINE: "600"
+  RTD_POLL_INTERVAL: "10"
+  RTD_BACKOFF_BASE: "15"
+  RTD_BACKOFF_MAX: "240"
+
+jobs:
+  trigger-rtd:
+    name: Trigger Read the Docs build
+    runs-on: default
+    env:
+      RTD_PROJECTS: ${{ vars.RTD_PROJECT_SLUGS }}
+    steps:
+      - name: Trigger, wait and retry Read the Docs builds
+        run: |
+          # no -e: a failed build is retried below instead of aborting the step
+          set -uo pipefail
+
+          RTD_TOKEN='${{ secrets.RTD_API_TOKEN }}'
+          RTD_PROJECTS="${RTD_PROJECTS:-hixl hixl-en}"
+          if [ -z "${RTD_TOKEN}" ]; then
+            echo "ERROR: RTD_TOKEN is empty. Set repository secret RTD_API_TOKEN."
+            exit 1
+          fi
+
+          RESP=rtd_resp.json
+
+          log() {
+            printf '[%s] %s\n' "$(date -u '+%H:%M:%S')" "$*"
+          }
+
+          # first scalar value of "<key>": ..., "null" becomes empty
+          json_get() {
+            grep -oE "\"$2\"[[:space:]]*:[[:space:]]*(\"[^\"]*\"|[^,}[:space:]]+)" "$1" 2>/dev/null \
+              | head -n 1 \
+              | sed -E 's/^"[^"]*"[[:space:]]*:[[:space:]]*//; s/^"//; s/"$//; s/^null$//'
+          }
+
+          trigger_build() {
+            local i=1 id
+            while [ "${i}" -le 3 ]; do
+              CODE=$(curl -sS --connect-timeout 10 --max-time 30 -o "${RESP}" -w '%{http_code}' \
+                -X POST "${TRIGGER_URL}" \
+                -H "Authorization: Token ${RTD_TOKEN}" \
+                -H "Content-Type: application/json" \
+                -H "Accept: application/json" \
+                -d '{}') || CODE="000"
+              log "trigger HTTP ${CODE} (attempt ${i}/3)"
+              case "${CODE}" in
+                2??)
+                  id=$(json_get "${RESP}" id)
+                  [ -n "${id}" ] || id=$(json_get "${RESP}" build \
+                    | sed -nE 's#.*/builds/([0-9]+)/?$#\1#p')
+                  [ -n "${id}" ] && { BUILD_ID="${id}"; return 0; }
+                  log "ERROR: trigger returned no build id."
+                  return 1
+                  ;;
+                000|429|5??)
+                  [ "${i}" -lt 3 ] && sleep 10
+                  ;;
+                *)
+                  break
+                  ;;
+              esac
+              i=$((i + 1))
+            done
+            log "ERROR: Read the Docs trigger failed with HTTP ${CODE}."
+            cat "${RESP}" 2>/dev/null
+            return 1
+          }
+
+          poll_build() {
+            local state success
+            while [ $(( DEADLINE - $(date +%s) )) -gt 0 ]; do
+              CODE=$(curl -sS --connect-timeout 10 --max-time 30 -o "${RESP}" -w '%{http_code}' \
+                "${API}/builds/${BUILD_ID}/" \
+                -H "Authorization: Token ${RTD_TOKEN}" \
+                -H "Accept: application/json") || CODE="000"
+              if [ "${CODE}" != "200" ]; then
+                log "WARN: poll build ${BUILD_ID} HTTP ${CODE}"
+                sleep "${RTD_POLL_INTERVAL}"
+                continue
+              fi
+              state=$(json_get "${RESP}" code)
+              success=$(json_get "${RESP}" success)
+              log "build ${BUILD_ID}: state=${state:-unknown} success=${success:-pending}"
+              [ "${success}" = "true" ] && return 0
+              case "${state}" in
+                finished|cancelled|skipped) return 1 ;;
+              esac
+              sleep "${RTD_POLL_INTERVAL}"
+            done
+            return 2
+          }
+
+          build_project() {
+            local project="$1" attempt=0 rc build_url
+            API="${RTD_HOST}/api/v3/projects/${project}"
+            TRIGGER_URL="${API}/versions/${RTD_VERSION}/builds/"
+            DEADLINE=$(( $(date +%s) + RTD_BUILD_DEADLINE ))
+            BACKOFF="${RTD_BACKOFF_BASE}"
+            while :; do
+              attempt=$((attempt + 1))
+              log "=== attempt ${attempt}: trigger build ${project}/${RTD_VERSION} ==="
+              trigger_build || return 1
+              poll_build
+              rc=$?
+              build_url=$(json_get "${RESP}" build)
+              case "${rc}" in
+                0)
+                  log "SUCCESS: ${project} build ${BUILD_ID} succeeded"
+                  return 0
+                  ;;
+                2)
+                  log "ERROR: ${project} build ${BUILD_ID} did not finish within ${RTD_BUILD_DEADLINE}s."
+                  [ -n "${build_url}" ] && log "build url: ${build_url}"
+                  return 1
+                  ;;
+              esac
+              log "${project} build ${BUILD_ID} failed: $(json_get "${RESP}" error)"
+              [ -n "${build_url}" ] && log "build url: ${build_url}"
+              if [ $(( DEADLINE - $(date +%s) )) -le "${BACKOFF}" ]; then
+                log "ERROR: ${project} build keeps failing and the ${RTD_BUILD_DEADLINE}s budget is exhausted."
+                return 1
+              fi
+              log "retry $((attempt + 1)) in ${BACKOFF}s"
+              sleep "${BACKOFF}"
+              BACKOFF=$((BACKOFF * 2))
+              [ "${BACKOFF}" -gt "${RTD_BACKOFF_MAX}" ] && BACKOFF="${RTD_BACKOFF_MAX}"
+            done
+          }
+
+          FAILED=""
+          for PROJECT in ${RTD_PROJECTS}; do
+            build_project "${PROJECT}" || FAILED="${FAILED} ${PROJECT}"
+          done
+          if [ -n "${FAILED}" ]; then
+            log "ERROR: Read the Docs build failed for:${FAILED}"
+            exit 1
+          fi

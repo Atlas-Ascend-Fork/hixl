@@ -1,0 +1,73 @@
+nav:
+  - Home: index.md
+  - Quick Start:
+      - quick_start.md
+      - Build from Source: build.md
+  - User Manual:
+      - manual/index.md
+      - Understanding HIXL: manual/introduction.md
+      - Calling HIXL Directly: manual/direct_usage.md
+      - Ecosystem Integration: manual/ecosystem.md
+      - FabricMem Mode: FabricMem.md
+      - Troubleshooting: manual/troubleshooting.md
+      - Performance Analysis and Tuning: manual/performance.md
+      - Appendix: manual/appendix.md
+  - API Reference:
+      - C++ API:
+          - api/cpp/README.md
+          - Header Files and Library Files: api/cpp/header_files_and_library_files.md
+          - Overview: api/cpp/brief.md
+          - HIXL APIs: api/cpp/HIXL-interface.md
+          - HIXL Data Structures: api/cpp/HIXL-data-structure.md
+          - HIXL Error Codes: api/cpp/HIXL-error-code.md
+          - HIXL_CS APIs: api/cpp/HIXL_CS-interface.md
+          - LLM-DataDist APIs: api/cpp/LLM-DataDist-interface.md
+          - LLM-DataDist Data Structures: api/cpp/LLM-DataDist-data-structure.md
+          - LLM-DataDist Error Codes: api/cpp/LLM-DataDist-error-code.md
+          - Unsupported APIs: api/cpp/unsupported-interface.md
+          - Deprecated APIs:
+              - ADXL APIs (To Be Deprecated): api/cpp/deprecated_ADXL-interface.md
+              - ADXL Data Structures (To Be Deprecated): api/cpp/deprecated_ADXL-data-structure.md
+              - ADXL Error Codes (To Be Deprecated): api/cpp/deprecated_ADXL-error-code.md
+      - Python API:
+          - api/python/README.md
+          - Overview: api/python/brief.md
+          - HIXL Engine:
+              - api/python/HIXL_Engine.md
+              - HIXL APIs: api/python/HIXL-interface.md
+              - HIXL Data Structures: api/python/HIXL-data-structure.md
+              - HIXL Error Codes: api/python/HIXL-error-code.md
+          - LLM-DataDist:
+              - api/python/LLM-DataDist.md
+              - LLMDataDist: api/python/LLMDataDist.md
+              - LLMConfig: api/python/LLMConfig.md
+              - CacheManager: api/python/CacheManager.md
+              - Cache: api/python/Cache.md
+              - LLMRole: api/python/LLMRole.md
+              - LLMClusterInfo: api/python/LLMClusterInfo.md
+              - RegisterMemStatus: api/python/RegisterMemStatus.md
+              - Placement: api/python/Placement.md
+              - CacheDesc: api/python/CacheDesc.md
+              - MemType: api/python/MemType.md
+              - MemInfo: api/python/MemInfo.md
+              - CacheKey: api/python/CacheKey.md
+              - CacheKeyByIdAndIndex: api/python/CacheKeyByIdAndIndex.md
+              - BlocksCacheKey: api/python/BlocksCacheKey.md
+              - LayerSynchronizer: api/python/LayerSynchronizer.md
+              - TransferConfig: api/python/TransferConfig.md
+              - TransferWithCacheKeyConfig: api/python/TransferWithCacheKeyConfig.md
+              - CacheTask: api/python/CacheTask.md
+              - LLMException: api/python/LLMException.md
+              - LLMStatusCode: api/python/LLMStatusCode.md
+              - DataType: api/python/DataType.md
+              - To Be Deprecated: api/python/deprecated.md
+  - Contribution Guide:
+      - pre-commit guide: contributions/precommit_guide.md
+      - Coding standards:
+          - C++ general specifications: contributions/coding_standards/cpp-general.md
+          - C++ style specifications: contributions/coding_standards/cpp-style.md
+          - C++ ABI specifications: contributions/coding_standards/cpp-abi.md
+          - C++ parameter validation specifications: contributions/coding_standards/cpp-param-validation.md
+          - C++ security specifications: contributions/coding_standards/cpp-secure.md
+          - Python security specifications: contributions/coding_standards/python-secure.md
+          - Documentation specifications: contributions/coding_standards/docs_specification.md

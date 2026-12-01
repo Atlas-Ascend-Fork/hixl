@@ -1,0 +1,26 @@
+version: 2
+
+build:
+  os: ubuntu-22.04
+  tools:
+    python: "3.11"
+  jobs:
+    post_checkout:
+      - git fetch --unshallow --no-tags --filter=blob:none || true
+      - wget -q -O git-lfs.tgz https://gitcode.com/git-lfs/git-lfs/releases/download/v3.7.0/git-lfs-linux-amd64-v3.7.0.tar.gz && tar xzf git-lfs.tgz
+      - ./git-lfs-3.7.0/git-lfs install --skip-repo
+      - ./git-lfs-3.7.0/git-lfs pull
+    pre_create_environment:
+      - pip install uv
+    create_environment:
+      - uv venv $READTHEDOCS_VIRTUALENV_PATH
+    install:
+      - uv pip install --python $READTHEDOCS_VIRTUALENV_PATH/bin/python --no-cache-dir -r scripts/mkdocs/requirements/mkdocs.txt
+    build:
+      html:
+        - |
+          if [ "$READTHEDOCS_LANGUAGE" = "en" ]; then
+            $READTHEDOCS_VIRTUALENV_PATH/bin/python -m mkdocs build -f mkdocs.en.yml -d $READTHEDOCS_OUTPUT/html
+          else
+            $READTHEDOCS_VIRTUALENV_PATH/bin/python -m mkdocs build -f mkdocs.yml -d $READTHEDOCS_OUTPUT/html
+          fi
