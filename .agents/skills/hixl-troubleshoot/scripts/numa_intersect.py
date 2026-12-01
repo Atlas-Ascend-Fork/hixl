@@ -14,13 +14,23 @@ import logging
 import os
 import re
 import shutil
-import struct
 import subprocess
+import sys
 
 logger = logging.getLogger(__name__)
 
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
 KPF_BUDDY = 10
+_KPAGEFLAG_BYTES = 8
+_KPAGEFLAGS_CHUNK_PFNS = 128 * 1024
+_BUDDY_BYTE_OFFSET = (
+    KPF_BUDDY // 8
+    if sys.byteorder == "little"
+    else _KPAGEFLAG_BYTES - 1 - KPF_BUDDY // 8
+)
+_BUDDY_BYTE_SHIFT = KPF_BUDDY % 8
+_BUDDY_BYTE_TABLE = bytes((value >> _BUDDY_BYTE_SHIFT) & 1 for value in range(256))
+_BUDDY_RUN_RE = re.compile(rb"\x01+")
 
 # Base physical addresses for target ranges (PFNs built in main).
 # The four node-local host segments start 8TiB apart and each spans 682GiB, so they do not
@@ -115,10 +125,6 @@ def get_node_blocks(node):
     return sorted(blocks)
 
 
-def is_buddy(flags):
-    return (flags >> KPF_BUDDY) & 1
-
-
 def addr_to_pfn(addr):
     return addr // PAGE_SIZE
 
@@ -135,63 +141,58 @@ def intersect(a_start, a_end, b_start, b_end):
     return None
 
 
-def _reset_run_if_block_gap(prev_end, start_pfn, merged_start, prev_state):
-    """Complete a pending free run before clearing state at a physical gap."""
-    if prev_end is None or start_pfn <= prev_end + 1:
-        return merged_start, prev_state, []
-    completed = [(merged_start, prev_end)] if prev_state else []
-    return None, None, completed
-
-
-def _apply_pfn_buddy_state(pfn, free, merged_start, prev_state):
-    """
-    Merge consecutive buddy/free PFNs. On transition out of a free run, emit one closed segment.
-    Returns (new_merged_start, new_prev_state, list of completed free (start_pfn, end_pfn)).
-    """
-    if prev_state is None:
-        return pfn, free, []
-
-    if free == prev_state:
-        return merged_start, prev_state, []
-
-    completed = []
-    if prev_state:
-        completed.append((merged_start, pfn - 1))
-    return pfn, free, completed
-
-
-def _iter_block_pfns(kpageflags_file, start_pfn, end_pfn):
-    """Sequential reads from kpageflags; caller must seek to start_pfn * 8 before calling."""
-    for pfn in range(start_pfn, end_pfn + 1):
-        data = kpageflags_file.read(8)
+def _scan_free_segments(kpf, start_pfn, end_pfn):
+    """Yield contiguous BUDDY runs in one inclusive PFN range."""
+    kpf.seek(start_pfn * _KPAGEFLAG_BYTES)
+    free_start = None
+    pfn = start_pfn
+    while pfn <= end_pfn:
+        count = min(end_pfn - pfn + 1, _KPAGEFLAGS_CHUNK_PFNS)
+        data = kpf.read(count * _KPAGEFLAG_BYTES)
         if not data:
             break
-        flags = struct.unpack("Q", data)[0]
-        yield pfn, is_buddy(flags)
+        if len(data) % _KPAGEFLAG_BYTES:
+            raise OSError("Incomplete PFN entry in /proc/kpageflags")
+
+        # Each native-endian u64 needs only the byte containing KPF_BUDDY.
+        buddy_flags = data[_BUDDY_BYTE_OFFSET::_KPAGEFLAG_BYTES].translate(
+            _BUDDY_BYTE_TABLE
+        )
+        offset = 0
+        if free_start is not None:
+            offset = buddy_flags.find(b"\x00")
+            if offset == -1:
+                pfn += len(buddy_flags)
+                continue
+            yield free_start, pfn + offset - 1
+            free_start = None
+
+        for run in _BUDDY_RUN_RE.finditer(buddy_flags, offset):
+            if run.end() == len(buddy_flags):
+                free_start = pfn + run.start()
+            else:
+                yield pfn + run.start(), pfn + run.end() - 1
+        pfn += len(buddy_flags)
+
+    if free_start is not None:
+        yield free_start, pfn - 1
 
 
-def scan_node_free_segments(node):
-    blocks = get_node_blocks(node)
-    merged_start = None
-    prev_state = None
-    prev_end = None
+def scan_node_free_segments(node, target_ranges=None):
+    blocks = merge_segments(get_node_blocks(node))
+    if target_ranges is not None:
+        blocks = merge_segments(
+            overlap
+            for start, end in blocks
+            for target_start, target_end in target_ranges
+            if (overlap := intersect(start, end, target_start, target_end)) is not None
+        )
+    if not blocks:
+        return
 
-    with open(os.path.join("/proc", "kpageflags"), "rb") as kpf:
+    with open(os.path.join("/proc", "kpageflags"), "rb", buffering=0) as kpf:
         for start_pfn, end_pfn in blocks:
-            merged_start, prev_state, done = _reset_run_if_block_gap(
-                prev_end, start_pfn, merged_start, prev_state)
-            yield from done
-
-            kpf.seek(start_pfn * 8)
-            for pfn, free in _iter_block_pfns(kpf, start_pfn, end_pfn):
-                merged_start, prev_state, done = _apply_pfn_buddy_state(
-                    pfn, free, merged_start, prev_state)
-                yield from done
-
-            prev_end = end_pfn
-
-        if prev_state:
-            yield (merged_start, prev_end)
+            yield from _scan_free_segments(kpf, start_pfn, end_pfn)
 
 
 def fmt(addr):
@@ -328,37 +329,27 @@ def run_for_node(node, min_mb, target_ranges):
     total_mb = 0
     label = "FREE∩RANGE" if target_ranges is not None else "FREE     "
 
-    for free_start, free_end in scan_node_free_segments(node):
-        if target_ranges is None:
-            segments = [(free_start, free_end)]
-        else:
-            intersections = []
-            for r_start, r_end in target_ranges:
-                inter = intersect(free_start, free_end, r_start, r_end)
-                if inter is not None:
-                    intersections.append(inter)
-            segments = merge_segments(intersections)
+    for start, end in scan_node_free_segments(node, target_ranges):
+        size_mb = (end - start + 1) * PAGE_SIZE / 1024 / 1024
 
-        for s, e in segments:
-            size_mb = (e - s + 1) * PAGE_SIZE / 1024 / 1024
+        if size_mb < min_mb:
+            continue
 
-            if size_mb < min_mb:
-                continue
+        total_mb += size_mb
 
-            total_mb += size_mb
-
-            logger.info(
-                "%s : %s - %s  size=%.2f MB",
-                label,
-                fmt(pfn_to_addr(s)),
-                fmt(pfn_to_addr(e)),
-                size_mb,
-            )
+        logger.info(
+            "%s : %s - %s  size=%.2f MB",
+            label,
+            fmt(pfn_to_addr(start)),
+            fmt(pfn_to_addr(end)),
+            size_mb,
+        )
 
     if target_ranges is not None:
         logger.info("Total intersect FREE: %.2f MB", total_mb)
     else:
         logger.info("Total FREE: %.2f MB", total_mb)
+    return total_mb
 
 
 def main():
@@ -366,7 +357,13 @@ def main():
 
     parser = argparse.ArgumentParser(description="NUMA free memory intersect tool (all nodes supported)")
     parser.add_argument("-n", "--node", type=int, help="NUMA node ID (default: all)")
-    parser.add_argument("-m", "--min-mb", type=float, default=2048)
+    parser.add_argument(
+        "-m",
+        "--min-mb",
+        type=float,
+        default=2,
+        help="Minimum contiguous free segment size in MiB (default: %(default)s)",
+    )
     parser.add_argument(
         "-s",
         "--soc",
@@ -410,8 +407,10 @@ def main():
 
     logger.info("Scanning NUMA nodes...\n")
 
-    for node in nodes:
-        run_for_node(node, args.min_mb, target_ranges)
+    total_mb = sum(run_for_node(node, args.min_mb, target_ranges) for node in nodes)
+    if args.node is None:
+        total_label = "intersect FREE" if target_ranges is not None else "FREE"
+        logger.info("\nAll NUMA nodes total %s: %.2f MB", total_label, total_mb)
 
 
 if __name__ == "__main__":
