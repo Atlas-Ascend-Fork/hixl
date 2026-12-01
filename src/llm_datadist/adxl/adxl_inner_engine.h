@@ -101,9 +101,14 @@ class AdxlInnerEngine {
   bool auto_connect_{false};
   aclrtContext aclrt_context_{nullptr};
 
+  struct PendingNotifyAck {
+    std::string channel_id;
+    bool ready{false};
+  };
+
   std::mutex notify_mutex_;
-  std::unordered_map<uint64_t, bool> notify_ack_ready_;  // Map to indicate if ack status is ready
-  std::condition_variable notify_cv_;                    // Condition variable for waiting ack
+  std::unordered_map<uint64_t, PendingNotifyAck> notify_ack_ready_;  // Map to indicate if ack status is ready
+  std::condition_variable notify_cv_;                                // Condition variable for waiting ack
   std::atomic<uint64_t> next_notify_id_{1};
   std::mutex req2channel_mutex_;
   std::map<uint64_t, hixl::TransferInfo> req_map_;

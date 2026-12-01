@@ -67,6 +67,7 @@ class HixlCSServer {
   };
   static constexpr size_t kMaxPendingHandshakes = 128U;
   static constexpr uint32_t kChannelHandshakeTimeoutSec = 30U;
+  static constexpr uint32_t kMaxCreateChannelTimeoutMs = 3600U * 1000U;
 
   template <typename T>
   static Status Serialize(const T &msg, std::string &msg_str);
@@ -77,6 +78,7 @@ class HixlCSServer {
   TrackChannelResult TrackChannelIfConnected(const CtrlMsgPluginPtr &connection, const EndpointPtr &endpoint,
                                              ChannelHandle channel);
   Status DestroyChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
+  Status HandleDestroyChannelTask(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
   Status ExportMem(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) const;
   Status DoWait();
   Status AcceptClient();
@@ -124,6 +126,7 @@ class HixlCSServer {
   std::mutex chn_mutex_;
   std::condition_variable chn_cv_;
   std::map<CtrlMsgPluginPtr, EndpointChannelInfo> channels_;
+  std::set<CtrlMsgPluginPtr> creating_channels_;
   std::map<CtrlMsgPluginPtr, std::chrono::steady_clock::time_point> channel_handshake_deadlines_;
   std::set<CtrlMsgPluginPtr> channel_handshakes_in_flight_;
   std::atomic<size_t> pending_channel_handshakes_{0U};

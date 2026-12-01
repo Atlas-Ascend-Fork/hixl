@@ -35,6 +35,8 @@ enum class ControlMsgType : int32_t {
   kNotifyAck = 5,
   kRequestDisconnect = 6,
   kRequestDisconnectResp = 7,
+  kDisconnect = 8,
+  kDisconnectResp = 9,
   kEnd
 };
 
@@ -200,6 +202,41 @@ inline void from_json(const nlohmann::json &j, RequestDisconnectResp &resp) {
   }
   j.at("can_disconnect").get_to(resp.can_disconnect);
   j.at("disconnected").get_to(resp.disconnected);
+  j.at("error_code").get_to(resp.error_code);
+  j.at("error_message").get_to(resp.error_message);
+}
+
+struct ChannelDisconnectMsg {
+  std::string channel_id;
+  uint64_t req_id{0};
+};
+
+inline void to_json(nlohmann::json &j, const ChannelDisconnectMsg &msg) {
+  j = nlohmann::json{{"channel_id", msg.channel_id}, {"req_id", msg.req_id}};
+}
+
+inline void from_json(const nlohmann::json &j, ChannelDisconnectMsg &msg) {
+  j.at("channel_id").get_to(msg.channel_id);
+  j.at("req_id").get_to(msg.req_id);
+}
+
+struct ChannelDisconnectResp {
+  std::string channel_id;
+  uint64_t req_id{0};
+  uint32_t error_code{0};
+  std::string error_message;
+};
+
+inline void to_json(nlohmann::json &j, const ChannelDisconnectResp &resp) {
+  j = nlohmann::json{{"channel_id", resp.channel_id},
+                     {"req_id", resp.req_id},
+                     {"error_code", resp.error_code},
+                     {"error_message", resp.error_message}};
+}
+
+inline void from_json(const nlohmann::json &j, ChannelDisconnectResp &resp) {
+  j.at("channel_id").get_to(resp.channel_id);
+  j.at("req_id").get_to(resp.req_id);
   j.at("error_code").get_to(resp.error_code);
   j.at("error_message").get_to(resp.error_message);
 }

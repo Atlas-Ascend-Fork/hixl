@@ -95,15 +95,6 @@ static void to_json(nlohmann::json &j, const ChannelStatus &c) {
   j["error_message"] = c.error_message;
 }
 
-static void from_json(const nlohmann::json &j, ChannelDisconnectInfo &c) {
-  j.at("channel_id").get_to(c.channel_id);
-}
-
-static void to_json(nlohmann::json &j, const ChannelDisconnectInfo &c) {
-  j = nlohmann::json{};
-  j["channel_id"] = c.channel_id;
-}
-
 template <typename T>
 Status ChannelMsgHandler::Serialize(const T &msg, std::string &msg_str) {
   try {
@@ -218,6 +209,28 @@ Status ChannelMsgHandler::Initialize(const std::map<AscendString, AscendString> 
     LLMEVENT("start daemon success, listen on %s:%u", local_ip_.c_str(), listen_port_);
   }
   segment_table_ = segment_table;
+  channel_manager_->SetChannelDisconnectResponseCallback(
+      [this](const std::string &channel_id, const ChannelDisconnectResp &resp) {
+        std::lock_guard<std::mutex> lock(pending_req_mutex_);
+        auto it = pending_channel_disconnects_.find(resp.req_id);
+        if (it == pending_channel_disconnects_.end() || it->second->expected_channel_id != channel_id) {
+          LLMLOGW("Ignore channel disconnect resp with mismatched or unknown channel:%s, req_id:%lu.",
+                  channel_id.c_str(), resp.req_id);
+          return;
+        }
+        it->second->resp = resp;
+        it->second->received = true;
+        it->second->cv.notify_one();
+      });
+  channel_manager_->SetChannelClosedCallback([this](const std::string &channel_id) {
+    std::lock_guard<std::mutex> lock(pending_req_mutex_);
+    for (auto &entry : pending_channel_disconnects_) {
+      if (entry.second->expected_channel_id == channel_id) {
+        entry.second->connection_closed = true;
+        entry.second->cv.notify_one();
+      }
+    }
+  });
   if (user_config_channel_pool_) {
     ADXL_CHK_STATUS_RET(InitChannelPool(), "Failed to Init ChannelPool.");
   }
@@ -320,6 +333,30 @@ Status ChannelMsgHandler::StopDaemon() {
   return SUCCESS;
 }
 
+Status ChannelMsgHandler::ValidateExistingServerChannel(const std::string &channel_id,
+                                                        const std::string &peer_cert_fingerprint) const {
+  auto existing = channel_manager_->GetChannel(ChannelType::kServer, channel_id);
+  if (existing == nullptr) {
+    return SUCCESS;
+  }
+  const auto config = hixl::TlsManager::GetInstance().GetConfig();
+  if (config.Enabled()) {
+    // A reconnect may only replace the link when it comes from the same peer certificate; a different
+    // certificate claiming this channel id must not tear down the existing link.
+    ADXL_CHK_BOOL_RET_STATUS(
+        PeerFingerprintMatches(existing->GetPeerCertFingerprint(), peer_cert_fingerprint), PARAM_INVALID,
+        "Reject replacing channel:%s: peer certificate fingerprint mismatch, recorded:%s, provided:%s",
+        channel_id.c_str(), existing->GetPeerCertFingerprint().c_str(), peer_cert_fingerprint.c_str());
+    return SUCCESS;
+  }
+  // Without TLS, reject replacing a server channel whose control-plane TCP long connection is still alive;
+  // allow replacement only after the previous peer has disconnected or timed out (e.g., crash-restart).
+  ADXL_CHK_BOOL_RET_STATUS(!existing->IsConnectionAlive(), PARAM_INVALID,
+                           "Reject replacing active server channel:%s while existing control connection is alive.",
+                           channel_id.c_str());
+  return SUCCESS;
+}
+
 Status ChannelMsgHandler::CreateChannel(const ChannelInfo &channel_info, bool is_client,
                                         const ChannelConnectInfo &peer_channel_info) {
   LLMLOGI("Start to create channel, channel_id:%s, local_rank:%u, peer_rank:%u, is_client:%d",
@@ -328,18 +365,9 @@ Status ChannelMsgHandler::CreateChannel(const ChannelInfo &channel_info, bool is
   if (!is_client) {
     auto existing = channel_manager_->GetChannel(channel_info.channel_type, channel_info.channel_id);
     if (existing != nullptr) {
-      const auto config = hixl::TlsManager::GetInstance().GetConfig();
-      if (config.Enabled()) {
-        // A reconnect may only replace the link when it comes from the same peer certificate; a different
-        // certificate claiming this channel id must not tear down the existing link.
-        ADXL_CHK_BOOL_RET_STATUS(
-            PeerFingerprintMatches(existing->GetPeerCertFingerprint(), channel_info.peer_cert_fingerprint),
-            PARAM_INVALID,
-            "Reject replacing channel:%s: peer certificate fingerprint mismatch, "
-            "recorded:%s, provided:%s",
-            channel_info.channel_id.c_str(), existing->GetPeerCertFingerprint().c_str(),
-            channel_info.peer_cert_fingerprint.c_str());
-      }
+      ADXL_CHK_STATUS_RET(ValidateExistingServerChannel(channel_info.channel_id, channel_info.peer_cert_fingerprint),
+                          "Existing server channel cannot be replaced, channel id:%s.",
+                          channel_info.channel_id.c_str());
       LLMEVENT("channel:%s exist, begin to destroy, local_rank:%u, peer_rank:%u.", channel_info.channel_id.c_str(),
                channel_info.local_rank_id, channel_info.peer_rank_id);
       ADXL_CHK_STATUS_RET(channel_manager_->DestroyChannel(channel_info.channel_type, channel_info.channel_id),
@@ -462,8 +490,8 @@ Status ChannelMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &co
   ChannelConnectInfo peer_connect_info{};
   ADXL_CHK_STATUS_RET(ChannelMsgHandler::Deserialize(msg, msg_len, peer_connect_info),
                       "Failed to deserialize connect msg");
-  // Capture the peer certificate identity before exchanging local info or touching any existing channel
-  // of the claimed engine. Identity is only enforced when TLS peer verification is enabled.
+  // Capture the peer certificate identity and validate existing channel ownership/liveness before exchanging
+  // local comm_res/addrs or touching any existing channel of the claimed engine.
   std::string peer_cert_fingerprint;
   const Status identity_ret = GetPeerCertFingerprint(connection, peer_cert_fingerprint);
   if (identity_ret != SUCCESS) {
@@ -474,6 +502,14 @@ Status ChannelMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &co
     status.error_message = "Peer identity validation failed";
     (void)ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
     return identity_ret;
+  }
+  const Status existing_ret = ValidateExistingServerChannel(peer_connect_info.channel_id, peer_cert_fingerprint);
+  if (existing_ret != SUCCESS) {
+    ChannelStatus status{};
+    status.error_code = static_cast<uint32_t>(existing_ret);
+    status.error_message = "Peer identity validation failed";
+    (void)ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
+    return existing_ret;
   }
   ChannelConnectInfo channel_connect_info = {};
   ADXL_CHK_STATUS_RET(FillLocalConnectInfo(channel_connect_info), "Failed to fill local connect info");
@@ -513,52 +549,16 @@ Status ChannelMsgHandler::DisconnectInfoProcess(ChannelType channel_type,
 Status ChannelMsgHandler::ProcessDisconnectRequest(const hixl::CtrlMsgPluginPtr &connection, const char *msg,
                                                    uint64_t msg_len, bool &keep_connection) {
   keep_connection = false;
-  ADXL_CHK_BOOL_RET_STATUS(msg != nullptr && msg_len > 0, PARAM_INVALID,
-                           "Failed to check disconnect msg, local engine:%s, msg_len:%lu.", listen_info_.c_str(),
-                           msg_len);
-  auto ret = SUCCESS;
-  LLM_MAKE_GUARD(send_status, ([connection, &ret]() {
-                   ChannelStatus status{};
-                   status.error_code = ret;
-                   ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
-                 }));
-
-  ChannelDisconnectInfo peer_disconnect_info{};
-  ADXL_CHK_STATUS_RET(ChannelMsgHandler::Deserialize(msg, msg_len, peer_disconnect_info),
-                      "Failed to deserialize disconnect msg");
-
-  LLMLOGI("Start to process disconnect info, local engine:%s, remote engine:%s.", listen_info_.c_str(),
-          peer_disconnect_info.channel_id.c_str());
-  // Assign ret before any early return: the send_status guard below reports ret to the peer. A disconnect
-  // may only target a server channel created by the same peer certificate.
-  std::string peer_cert_fingerprint;
-  ret = GetPeerCertFingerprint(connection, peer_cert_fingerprint);
-  if (ret != SUCCESS) {
-    LLMLOGE(ret, "Failed to get peer certificate fingerprint, local engine:%s, claimed engine:%s.",
-            listen_info_.c_str(), peer_disconnect_info.channel_id.c_str());
-    return ret;
-  }
-  const auto tls_config = hixl::TlsManager::GetInstance().GetConfig();
-  if (tls_config.Enabled()) {
-    auto target = channel_manager_->GetChannel(ChannelType::kServer, peer_disconnect_info.channel_id);
-    if (target != nullptr && !PeerFingerprintMatches(target->GetPeerCertFingerprint(), peer_cert_fingerprint)) {
-      ret = PARAM_INVALID;
-      LLMLOGE(ret,
-              "Reject disconnect: claimed channel:%s peer certificate fingerprint mismatch, recorded:%s, "
-              "provided:%s",
-              peer_disconnect_info.channel_id.c_str(), target->GetPeerCertFingerprint().c_str(),
-              peer_cert_fingerprint.c_str());
-      return ret;
-    }
-  }
-  ret = DisconnectInfoProcess(ChannelType::kServer, peer_disconnect_info);
-  if (ret == SUCCESS) {
-    LLMLOGI("Success to process disconnect info, local engine:%s, remote engine:%s.", listen_info_.c_str(),
-            peer_disconnect_info.channel_id.c_str());
-  }
-  ADXL_CHK_STATUS(ret, "Failed to process disconnect info, local engine:%s, remote engine:%s.", listen_info_.c_str(),
-                  peer_disconnect_info.channel_id.c_str());
-  return ret;
+  (void)msg;
+  LLMLOGE(PARAM_INVALID,
+          "Reject short-connection disconnect: channels must disconnect over the established control connection, "
+          "local engine:%s, msg_len:%lu.",
+          listen_info_.c_str(), msg_len);
+  ChannelStatus status{};
+  status.error_code = static_cast<uint32_t>(PARAM_INVALID);
+  status.error_message = "Short-connection disconnect is not supported";
+  (void)ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
+  return PARAM_INVALID;
 }
 
 Status ChannelMsgHandler::ConnectedProcess(const hixl::CtrlMsgPluginPtr &connection, bool &keep_connection) {
@@ -672,52 +672,6 @@ Status ChannelMsgHandler::DoConnect(const std::string &remote_engine, int32_t ti
   return SUCCESS;
 }
 
-Status ChannelMsgHandler::PrepareDisconnect(const std::string &remote_engine, int32_t timeout_in_millis,
-                                            hixl::CtrlMsgPluginPtr &connection) const {
-  std::string remote_ip;
-  int32_t remote_port = -1;
-  HIXL_CHK_STATUS_RET(hixl::ParseListenInfo(remote_engine, remote_ip, remote_port),
-                      "Disconnect prepare failed to parse listen info, remote:%s.", remote_engine.c_str());
-  auto channel = channel_manager_->GetChannel(ChannelType::kClient, remote_engine);
-  if (channel == nullptr) {
-    return NOT_CONNECTED;
-  }
-  channel->StopHeartbeat();
-  connection.reset();
-  auto new_connection = llm::MakeShared<hixl::CtrlMsgPlugin>();
-  ADXL_CHECK_NOTNULL(new_connection);
-  const auto init_ret = new_connection->Initialize();
-  if (init_ret != hixl::SUCCESS) {
-    LLMLOGW(
-        "Call api:CtrlMsgPlugin::Initialize failed during disconnect, continue local cleanup, "
-        "local:%s, remote:%s, ret:%u",
-        listen_info_.c_str(), remote_engine.c_str(), init_ret);
-    return SUCCESS;
-  }
-  const auto connect_ret = new_connection->Connect(remote_ip, static_cast<uint32_t>(remote_port), timeout_in_millis);
-  if (connect_ret != hixl::SUCCESS) {
-    ADXL_CHK_BOOL_RET_STATUS(connect_ret != hixl::PARAM_INVALID, connect_ret,
-                             "Call api:CtrlMsgPlugin::Connect failed during disconnect, local:%s, "
-                             "remote:%s, timeout:%d ms, hixl_status:%u",
-                             listen_info_.c_str(), remote_engine.c_str(), timeout_in_millis, connect_ret);
-    LLMLOGW(
-        "Call api:CtrlMsgPlugin::Connect failed during disconnect, continue local cleanup, "
-        "local:%s, remote:%s, timeout:%d ms, hixl_status:%u",
-        listen_info_.c_str(), remote_engine.c_str(), timeout_in_millis, connect_ret);
-    return SUCCESS;
-  }
-  connection = std::move(new_connection);
-  return SUCCESS;
-}
-
-void ChannelMsgHandler::SendDisconnectRequest(const hixl::CtrlMsgPluginPtr &connection, Status &send_status) const {
-  if (connection != nullptr) {
-    ChannelDisconnectInfo disconnect_info = {};
-    disconnect_info.channel_id = listen_info_;
-    send_status = SendMsg(connection, ChannelMsgType::kDisconnect, disconnect_info);
-  }
-}
-
 Status ChannelMsgHandler::CleanupDisconnectResources(const std::string &remote_engine) const {
   // Note: only remove remote channel here, local is clear when Finalize.
   if (segment_table_ != nullptr) {
@@ -726,33 +680,77 @@ Status ChannelMsgHandler::CleanupDisconnectResources(const std::string &remote_e
   return SUCCESS;
 }
 
-Status ChannelMsgHandler::ValidateDisconnectResponse(const hixl::CtrlMsgPluginPtr &connection, Status send_status,
-                                                     int32_t timeout_ms) const {
+Status ChannelMsgHandler::WaitLongConnectionDisconnect(const ChannelPtr &channel, const std::string &remote_engine,
+                                                       int32_t timeout_in_millis, Status &send_status, bool &received,
+                                                       bool &conn_closed, ChannelDisconnectResp &resp) {
+  const uint64_t req_id = next_req_id_.fetch_add(1ULL, std::memory_order_acq_rel);
+  auto pending = std::make_shared<PendingChannelDisconnectRequest>();
+  pending->expected_channel_id = remote_engine;
+  {
+    std::lock_guard<std::mutex> lock(pending_req_mutex_);
+    pending_channel_disconnects_[req_id] = pending;
+  }
+  LLM_MAKE_GUARD(erase_pending, ([this, req_id]() {
+                   std::lock_guard<std::mutex> lock(pending_req_mutex_);
+                   pending_channel_disconnects_.erase(req_id);
+                 }));
+  ChannelDisconnectMsg req_msg{listen_info_, req_id};
+  constexpr uint64_t kMillisToMicros = 1000ULL;
+  const uint64_t send_timeout_us = static_cast<uint64_t>(std::max(timeout_in_millis, 1)) * kMillisToMicros;
+  send_status = channel->SendControlMsg([&req_msg, send_timeout_us](const hixl::CtrlMsgPluginPtr &conn) {
+    return ControlMsgHandler::SendMsg(conn, ControlMsgType::kDisconnect, req_msg, send_timeout_us);
+  });
   if (send_status != SUCCESS) {
-    // Peer may already be down; local cleanup is done, skip recv.
+    LLMLOGW("Long-connection disconnect send failed, peer may be down, continue local cleanup, local:%s, remote:%s.",
+            listen_info_.c_str(), remote_engine.c_str());
     return SUCCESS;
   }
-  ChannelStatus status{};
-  ADXL_CHK_STATUS_RET(RecvMsg(connection, ChannelMsgType::kStatus, status, timeout_ms),
-                      "Disconnect failed to recv peer status response, local:%s, timeout:%d ms.", listen_info_.c_str(),
-                      timeout_ms);
-  if (status.error_code != SUCCESS) {
-    LLMLOGE(status.error_code, "Disconnect rejected by peer, local:%s, connection:%s, peer_error_code:%u, peer_msg:%s.",
-            listen_info_.c_str(), connection->Desc().c_str(), status.error_code, status.error_message.c_str());
-    return static_cast<Status>(status.error_code);
+  std::unique_lock<std::mutex> lock(pending_req_mutex_);
+  // Peer EOF can land after the caller checked IsPeerDisconnected and before this wait starts.
+  (void)pending->cv.wait_for(lock, std::chrono::milliseconds(std::max(timeout_in_millis, 0)), [&pending, &channel]() {
+    return pending->received || pending->connection_closed || channel->IsPeerDisconnected();
+  });
+  received = pending->received;
+  conn_closed = pending->connection_closed || channel->IsPeerDisconnected();
+  if (received) {
+    resp = pending->resp;
   }
   return SUCCESS;
 }
 
-Status ChannelMsgHandler::CheckPrepareDisconnectResult(Status prepare_ret, const std::string &remote_engine,
-                                                       int32_t timeout_in_millis) const {
-  ADXL_CHK_BOOL_RET_STATUS(prepare_ret != NOT_CONNECTED, NOT_CONNECTED,
-                           "Disconnect failed, client channel not found, local:%s, remote:%s", listen_info_.c_str(),
-                           remote_engine.c_str());
-  if (prepare_ret != SUCCESS) {
-    LLMLOGE(prepare_ret, "Disconnect failed at prepare, local:%s, remote:%s, timeout:%d ms.", listen_info_.c_str(),
-            remote_engine.c_str(), timeout_in_millis);
-    return prepare_ret;
+Status ChannelMsgHandler::DisconnectOverLongConnection(const ChannelPtr &channel, const std::string &remote_engine,
+                                                       int32_t timeout_in_millis) {
+  channel->StopHeartbeat();
+  Status send_status = FAILED;
+  bool received = false;
+  bool conn_closed = false;
+  ChannelDisconnectResp resp{};
+  const auto long_conn = channel->Connection();
+  if (!channel->IsPeerDisconnected() && long_conn != nullptr && long_conn->IsUsable()) {
+    (void)WaitLongConnectionDisconnect(channel, remote_engine, timeout_in_millis, send_status, received, conn_closed,
+                                       resp);
+  }
+  ADXL_CHK_STATUS_RET(CleanupDisconnectResources(remote_engine),
+                      "Disconnect failed at cleanup_resources, local:%s, remote:%s.", listen_info_.c_str(),
+                      remote_engine.c_str());
+  ChannelDisconnectInfo local_info{};
+  local_info.channel_id = remote_engine;
+  ADXL_CHK_STATUS_RET(DisconnectInfoProcess(ChannelType::kClient, local_info),
+                      "Disconnect failed at destroy_channel, local:%s, remote:%s.", listen_info_.c_str(),
+                      remote_engine.c_str());
+  if (!received) {
+    if (send_status == SUCCESS && !conn_closed) {
+      LLMLOGW(
+          "Long-connection disconnect did not receive response, local channel closed; peer cleans up on EOF, "
+          "local:%s, remote:%s.",
+          listen_info_.c_str(), remote_engine.c_str());
+    }
+    return SUCCESS;
+  }
+  if (resp.error_code != SUCCESS) {
+    LLMLOGE(resp.error_code, "Disconnect rejected by peer, local:%s, remote:%s, peer_error_code:%u, peer_msg:%s.",
+            listen_info_.c_str(), remote_engine.c_str(), resp.error_code, resp.error_message.c_str());
+    return static_cast<Status>(resp.error_code);
   }
   return SUCCESS;
 }
@@ -760,45 +758,20 @@ Status ChannelMsgHandler::CheckPrepareDisconnectResult(Status prepare_ret, const
 Status ChannelMsgHandler::Disconnect(const std::string &remote_engine, int32_t timeout_in_millis) {
   LLMEVENT("Start to disconnect, local engine:%s, remote engine:%s, timeout:%d ms.", listen_info_.c_str(),
            remote_engine.c_str(), timeout_in_millis);
-  hixl::CtrlMsgPluginPtr connection;
-  LLM_MAKE_GUARD(close_connection, ([&connection]() {
-                   if (connection != nullptr) {
-                     (void)connection->Close();
-                   }
-                 }));
-  const Status prepare_ret = PrepareDisconnect(remote_engine, timeout_in_millis, connection);
-  const Status check_ret = CheckPrepareDisconnectResult(prepare_ret, remote_engine, timeout_in_millis);
-  if (check_ret != SUCCESS) {
-    return check_ret;
-  }
-  Status send_status = FAILED;
-  SendDisconnectRequest(connection, send_status);
-  if (connection != nullptr && send_status != SUCCESS) {
-    LLMLOGE(send_status,
-            "Disconnect failed at send_disconnect_msg, peer may be down, continue local cleanup, local:%s, "
-            "remote:%s, connection:%s.",
-            listen_info_.c_str(), remote_engine.c_str(), connection->Desc().c_str());
-  }
-  const Status cleanup_ret = CleanupDisconnectResources(remote_engine);
-  if (cleanup_ret != SUCCESS) {
-    LLMLOGE(cleanup_ret, "Disconnect failed at cleanup_resources, local:%s, remote:%s.", listen_info_.c_str(),
+  std::string remote_ip;
+  int32_t remote_port = -1;
+  HIXL_CHK_STATUS_RET(hixl::ParseListenInfo(remote_engine, remote_ip, remote_port),
+                      "Disconnect failed to parse listen info, remote:%s.", remote_engine.c_str());
+  auto channel = channel_manager_->GetChannel(ChannelType::kClient, remote_engine);
+  if (channel == nullptr) {
+    (void)CleanupDisconnectResources(remote_engine);
+    LLMLOGE(NOT_CONNECTED, "Disconnect failed, client channel not found, local:%s, remote:%s", listen_info_.c_str(),
             remote_engine.c_str());
-    return cleanup_ret;
+    return NOT_CONNECTED;
   }
-  ChannelDisconnectInfo local_disconnect_info = {};
-  local_disconnect_info.channel_id = remote_engine;
-  const Status destroy_ret = DisconnectInfoProcess(ChannelType::kClient, local_disconnect_info);
-  if (destroy_ret != SUCCESS) {
-    LLMLOGE(destroy_ret, "Disconnect failed at destroy_channel, local:%s, remote:%s.", listen_info_.c_str(),
-            remote_engine.c_str());
-    return destroy_ret;
-  }
-  const Status validate_ret = ValidateDisconnectResponse(connection, send_status, timeout_in_millis);
-  if (validate_ret != SUCCESS) {
-    LLMLOGE(validate_ret, "Disconnect failed at validate_peer_response, local:%s, remote:%s.", listen_info_.c_str(),
-            remote_engine.c_str());
-    return validate_ret;
-  }
+  ADXL_CHK_STATUS_RET(DisconnectOverLongConnection(channel, remote_engine, timeout_in_millis),
+                      "Disconnect failed over control connection, local:%s, remote:%s.", listen_info_.c_str(),
+                      remote_engine.c_str());
   LLMEVENT("Success to disconnect, local engine:%s, remote engine:%s, timeout:%d ms.", listen_info_.c_str(),
            remote_engine.c_str(), timeout_in_millis);
   return SUCCESS;
@@ -838,15 +811,19 @@ Status ChannelMsgHandler::SetupChannelManagerCallbacks() {
     return SUCCESS;
   });
 
-  channel_manager_->SetDisconnectResponseCallback([this](const RequestDisconnectResp &resp) {
-    std::lock_guard<std::mutex> lock(pending_req_mutex_);
-    auto it = pending_disconnect_requests_.find(resp.req_id);
-    if (it != pending_disconnect_requests_.end()) {
-      it->second->resp = resp;
-      it->second->received = true;
-      it->second->cv.notify_one();
-    }
-  });
+  channel_manager_->SetDisconnectResponseCallback(
+      [this](const std::string &channel_id, const RequestDisconnectResp &resp) {
+        std::lock_guard<std::mutex> lock(pending_req_mutex_);
+        auto it = pending_disconnect_requests_.find(resp.req_id);
+        if (it == pending_disconnect_requests_.end() || it->second->expected_channel_id != channel_id) {
+          LLMLOGW("Ignore request disconnect resp with mismatched or unknown channel:%s, req_id:%lu.",
+                  channel_id.c_str(), resp.req_id);
+          return;
+        }
+        it->second->resp = resp;
+        it->second->received = true;
+        it->second->cv.notify_one();
+      });
   return SUCCESS;
 }
 
@@ -990,6 +967,7 @@ Status ChannelMsgHandler::ProcessServerEviction(const std::string &channel_id, C
   }
   uint64_t req_id = next_req_id_.fetch_add(1ULL, std::memory_order_acq_rel);
   auto pending_req = std::make_shared<PendingDisconnectRequest>();
+  pending_req->expected_channel_id = channel_id;
   {
     std::lock_guard<std::mutex> lock(pending_req_mutex_);
     pending_disconnect_requests_[req_id] = pending_req;

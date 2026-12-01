@@ -11,6 +11,8 @@
 #include "hixl_utils.h"
 
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <cinttypes>
 #include <endian.h>
@@ -476,6 +478,73 @@ bool IsIntraRoceEnabled() {
 
 const char *IntraRoceEnableStatusStr() {
   return IsIntraRoceEnabled() ? "HCCL_INTRA_ROCE_ENABLE is set" : "HCCL_INTRA_ROCE_ENABLE is not set";
+}
+
+bool IsSocketPeerAlive(int32_t fd) {
+  if (fd < 0) {
+    return false;
+  }
+  struct pollfd pfd {};
+  pfd.fd = fd;
+#ifdef POLLRDHUP
+  pfd.events = POLLIN | POLLRDHUP | POLLERR | POLLHUP;
+#else
+  pfd.events = POLLIN | POLLERR | POLLHUP;
+#endif
+  int poll_ret = poll(&pfd, 1U, 0);
+  if (poll_ret < 0 && errno == EINTR) {
+    poll_ret = poll(&pfd, 1U, 0);
+  }
+  if (poll_ret < 0) {
+    return false;
+  }
+  if (poll_ret == 0) {
+    return true;
+  }
+#ifdef POLLRDHUP
+  const short closed_mask = POLLERR | POLLHUP | POLLRDHUP | POLLNVAL;
+#else
+  const short closed_mask = POLLERR | POLLHUP | POLLNVAL;
+#endif
+  if ((pfd.revents & closed_mask) != 0) {
+    return false;
+  }
+  if ((pfd.revents & POLLIN) != 0) {
+    char peek_byte = 0;
+    const ssize_t peek_ret = recv(fd, &peek_byte, sizeof(peek_byte), MSG_PEEK | MSG_DONTWAIT);
+    if (peek_ret == 0) {
+      return false;
+    }
+    if (peek_ret < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Status EnableTcpKeepAlive(int32_t fd) {
+  if (fd < 0) {
+    HIXL_LOGW("Skip TCP keepalive, invalid fd:%d.", fd);
+    return FAILED;
+  }
+  const int32_t keepalive = 1;
+  if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepalive, sizeof(keepalive)) != 0) {
+    HIXL_LOGW("Failed to enable SO_KEEPALIVE on fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
+    return FAILED;
+  }
+  if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &kTcpKeepIdleSec, sizeof(kTcpKeepIdleSec)) != 0) {
+    HIXL_LOGW("Failed to set TCP_KEEPIDLE on fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
+    return FAILED;
+  }
+  if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &kTcpKeepIntvlSec, sizeof(kTcpKeepIntvlSec)) != 0) {
+    HIXL_LOGW("Failed to set TCP_KEEPINTVL on fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
+    return FAILED;
+  }
+  if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &kTcpKeepCnt, sizeof(kTcpKeepCnt)) != 0) {
+    HIXL_LOGW("Failed to set TCP_KEEPCNT on fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
+    return FAILED;
+  }
+  return SUCCESS;
 }
 
 }  // namespace hixl

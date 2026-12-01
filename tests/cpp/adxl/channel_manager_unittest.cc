@@ -24,6 +24,7 @@
 #include "depends/ctrl_msg_test_helper.h"
 
 #include "common/ctrl_msg_plugin.h"
+#include "common/scope_guard.h"
 #include "common/tls/tls_manager.h"
 #include "cpp/hixl/common/tls/tls_test_helper.h"
 
@@ -581,6 +582,163 @@ TEST_F(ChannelManagerUnitTest, DestructorExceptionsStillCloseEpollFd) {
   // Finalize() 已关闭 fd 时 catch 仍可能再调一次，重复调用必须安全。
   manager_.CloseEpollFd();
   EXPECT_EQ(manager_.epoll_fd_, -1);
+}
+
+TEST_F(ChannelManagerUnitTest, HandleDisconnectMessageRejectsMismatchedOrClientChannel) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  HIXL_MAKE_GUARD(close_fds, ([&fds]() {
+                    close(fds[0]);
+                    close(fds[1]);
+                  }));
+
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(info);
+  channel->connection_ = hixl::test::Connection(fds[0]);
+  HIXL_MAKE_GUARD(clear_conn, ([&channel]() { channel->connection_.reset(); }));
+
+  ChannelDisconnectMsg forged{};
+  forged.channel_id = "other_victim_channel";
+  forged.req_id = 11U;
+  std::string body;
+  ASSERT_EQ(ControlMsgHandler::Serialize(forged, body), SUCCESS);
+
+  EXPECT_EQ(manager_.HandleDisconnectMessage(channel, body), SUCCESS);
+  EXPECT_FALSE(channel->IsPeerDisconnected());
+
+  ProtocolHeader header{};
+  ASSERT_EQ(read(fds[1], &header, sizeof(header)), static_cast<ssize_t>(sizeof(header)));
+  EXPECT_EQ(header.magic, kMagicNumber);
+  int32_t msg_type = 0;
+  ASSERT_EQ(read(fds[1], &msg_type, sizeof(msg_type)), static_cast<ssize_t>(sizeof(msg_type)));
+  EXPECT_EQ(msg_type, static_cast<int32_t>(ControlMsgType::kDisconnectResp));
+  std::string resp_body(header.body_size - sizeof(ControlMsgType), '\0');
+  ASSERT_EQ(read(fds[1], resp_body.data(), resp_body.size()), static_cast<ssize_t>(resp_body.size()));
+  ChannelDisconnectResp resp{};
+  ASSERT_EQ(ControlMsgHandler::Deserialize(resp_body.c_str(), resp), SUCCESS);
+  EXPECT_EQ(resp.req_id, 11U);
+  EXPECT_EQ(resp.error_code, static_cast<uint32_t>(PARAM_INVALID));
+}
+
+TEST_F(ChannelManagerUnitTest, HandleDisconnectMessageCompletesPeerDisconnectOnServerChannel) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  HIXL_MAKE_GUARD(close_peer, ([&fds]() { close(fds[1]); }));
+  manager_.epoll_fd_ = epoll_create1(0);
+  ASSERT_GE(manager_.epoll_fd_, 0);
+
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(info);
+  auto server_conn = hixl::CtrlMsgPluginTestAccess::Own(fds[0]);
+  ASSERT_EQ(channel->SetSocketNonBlocking(server_conn), SUCCESS);
+  manager_.channels_[{ChannelType::kServer, kChannelId}] = channel;
+  ASSERT_EQ(manager_.AddSocketToEpoll(server_conn, channel), SUCCESS);
+
+  ChannelDisconnectMsg req{};
+  req.channel_id = kChannelId;
+  req.req_id = 42U;
+  ASSERT_EQ(ControlMsgHandler::SendMsg(hixl::test::Connection(fds[1]), ControlMsgType::kDisconnect, req, 1000000U),
+            SUCCESS);
+
+  ASSERT_EQ(manager_.HandleEpoolEvents(), SUCCESS);
+  EXPECT_EQ(manager_.GetChannel(ChannelType::kServer, kChannelId), nullptr);
+  EXPECT_TRUE(channel->IsFinalized());
+  EXPECT_EQ(server_conn->Fd(), -1);
+
+  ProtocolHeader header{};
+  ASSERT_EQ(read(fds[1], &header, sizeof(header)), static_cast<ssize_t>(sizeof(header)));
+  EXPECT_EQ(header.magic, kMagicNumber);
+  int32_t msg_type = 0;
+  ASSERT_EQ(read(fds[1], &msg_type, sizeof(msg_type)), static_cast<ssize_t>(sizeof(msg_type)));
+  EXPECT_EQ(msg_type, static_cast<int32_t>(ControlMsgType::kDisconnectResp));
+  std::string resp_body(header.body_size - sizeof(ControlMsgType), '\0');
+  ASSERT_EQ(read(fds[1], resp_body.data(), resp_body.size()), static_cast<ssize_t>(resp_body.size()));
+  ChannelDisconnectResp resp{};
+  ASSERT_EQ(ControlMsgHandler::Deserialize(resp_body.c_str(), resp), SUCCESS);
+  EXPECT_EQ(resp.req_id, 42U);
+  EXPECT_EQ(resp.error_code, static_cast<uint32_t>(SUCCESS));
+}
+
+TEST_F(ChannelManagerUnitTest, HandleReadEventCleansServerChannelOnPlaintextEof) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  manager_.epoll_fd_ = epoll_create1(0);
+  ASSERT_GE(manager_.epoll_fd_, 0);
+
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(info);
+  auto server_conn = hixl::CtrlMsgPluginTestAccess::Own(fds[0]);
+  ASSERT_EQ(channel->SetSocketNonBlocking(server_conn), SUCCESS);
+  manager_.channels_[{ChannelType::kServer, kChannelId}] = channel;
+  ASSERT_EQ(manager_.AddSocketToEpoll(server_conn, channel), SUCCESS);
+
+  close(fds[1]);
+  ASSERT_EQ(manager_.HandleEpoolEvents(), SUCCESS);
+  EXPECT_EQ(manager_.GetChannel(ChannelType::kServer, kChannelId), nullptr);
+  EXPECT_TRUE(channel->IsPeerDisconnected());
+  EXPECT_TRUE(channel->IsFinalized());
+}
+
+TEST_F(ChannelManagerUnitTest, HandleNotifyAckPassesReceivingChannelId) {
+  std::string received_channel_id;
+  uint64_t received_req_id = 0U;
+  manager_.RegisterNotifyAckCallback([&](const std::string &channel_id, uint64_t req_id) {
+    received_channel_id = channel_id;
+    received_req_id = req_id;
+  });
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kClient;
+  info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(info);
+  NotifyAck ack{99U};
+  std::string body;
+  ASSERT_EQ(ControlMsgHandler::Serialize(ack, body), SUCCESS);
+
+  EXPECT_EQ(manager_.HandleNotifyAckMessage(channel, body), SUCCESS);
+  EXPECT_EQ(received_channel_id, kChannelId);
+  EXPECT_EQ(received_req_id, 99U);
+}
+
+TEST_F(ChannelManagerUnitTest, HandleSocketEventKeepsServerChannelAliveWhenNotifyQueueFull) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  hixl::ScopeGuard close_peer([&fds]() {
+    if (fds[1] >= 0) {
+      close(fds[1]);
+    }
+  });
+  manager_.epoll_fd_ = epoll_create1(0);
+  ASSERT_GE(manager_.epoll_fd_, 0);
+
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(info);
+  auto server_conn = hixl::CtrlMsgPluginTestAccess::Own(fds[0]);
+  ASSERT_EQ(channel->SetSocketNonBlocking(server_conn), SUCCESS);
+  manager_.channels_[{ChannelType::kServer, kChannelId}] = channel;
+  ASSERT_EQ(manager_.AddSocketToEpoll(server_conn, channel), SUCCESS);
+
+  for (size_t i = 0; i < kMaxNotifyStorageSize; ++i) {
+    channel->notify_messages_.push_back(NotifyMsg{i, "n", "m"});
+  }
+
+  NotifyMsg extra_notify{kMaxNotifyStorageSize, "overflow", "msg"};
+  ASSERT_EQ(ControlMsgHandler::SendMsg(hixl::test::Connection(fds[1]), ControlMsgType::kNotify, extra_notify, 1000000U),
+            SUCCESS);
+
+  // Recoverable per-message error (full notify queue) must drop only the message and keep the server channel alive.
+  EXPECT_EQ(manager_.HandleSocketEvent(server_conn->Fd()), SUCCESS);
+  EXPECT_EQ(manager_.GetChannel(ChannelType::kServer, kChannelId), channel);
+  EXPECT_FALSE(channel->IsPeerDisconnected());
+  EXPECT_FALSE(channel->IsFinalized());
+  EXPECT_EQ(channel->notify_messages_.size(), kMaxNotifyStorageSize);
 }
 }  // namespace
 }  // namespace adxl

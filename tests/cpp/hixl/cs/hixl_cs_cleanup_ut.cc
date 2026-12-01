@@ -420,4 +420,81 @@ TEST_F(HixlCSCleanupUt, FinalizeInterruptsActiveReceiveBeforeJoiningWorkers) {
   EXPECT_TRUE(server_->clients_.empty());
   EXPECT_TRUE(server_->disconnected_clients_.empty());
 }
+
+TEST_F(HixlCSCleanupUt, WireDestroyChannelReqRejectedWithoutPoisoningClientMap) {
+  CtrlMsgPluginPtr connection;
+  int peer_fd = -1;
+  {
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    connection = CtrlMsgPluginTestAccess::Own(fds[0]);
+    peer_fd = fds[1];
+  }
+  HIXL_MAKE_GUARD(close_peer, ([peer_fd]() { close(peer_fd); }));
+  ASSERT_EQ(connection->AddToEpoll(server_->epoll_fd_), SUCCESS);
+  auto receiver = std::make_shared<MsgReceiver>(connection);
+  {
+    std::lock_guard<std::mutex> lock(server_->client_mutex_);
+    server_->clients_.emplace(connection->Fd(), receiver);
+  }
+
+  CtrlMsgHeader header{};
+  header.magic = kMagicNumber;
+  header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType));
+  const CtrlMsgType forged_type = CtrlMsgType::kDestroyChannelReq;
+  ASSERT_EQ(send(peer_fd, &header, sizeof(header), 0), static_cast<ssize_t>(sizeof(header)));
+  ASSERT_EQ(send(peer_fd, &forged_type, sizeof(forged_type), 0), static_cast<ssize_t>(sizeof(forged_type)));
+
+  // ProClientMsg must reject network-originated kDestroyChannelReq and trigger clean Disconnect.
+  EXPECT_EQ(server_->ProClientMsg(connection, receiver), PARAM_INVALID);
+
+  // Defense-in-depth: direct processor invocation for a still-active connection must not close it.
+  const auto processor = server_->msg_handler_.processors_.at(CtrlMsgType::kDestroyChannelReq);
+  EXPECT_EQ(processor(connection, nullptr, 0U), PARAM_INVALID);
+  EXPECT_GE(connection->Fd(), 0);
+
+  // Normal CleanupClient removes fd from clients_ and schedules cleanup cleanly.
+  server_->CleanupClient(connection);
+  EXPECT_TRUE(server_->clients_.empty());
+  EXPECT_EQ(server_->Finalize(), SUCCESS);
+}
+
+TEST_F(HixlCSCleanupUt, DuplicateCreateChannelOnNonHandshakeEndpointRejectedWithoutLeak) {
+  CtrlMsgPluginPtr connection;
+  ASSERT_NO_FATAL_FAILURE(AddClient(connection));
+  CreateChannelReq request{};
+  request.src = endpoint_->GetEndpoint();
+  request.dst_ep_handle = reinterpret_cast<uintptr_t>(endpoint_handle_);
+  request.timeout_ms = 1000U;
+  ASSERT_EQ(server_->CreateChannel(connection, reinterpret_cast<const char *>(&request), sizeof(request)), SUCCESS);
+  ASSERT_EQ(endpoint_->channels_.size(), 1U);
+
+  // A second kCreateChannelReq on the same connection must be rejected before creating a duplicate handle.
+  EXPECT_EQ(server_->CreateChannel(connection, reinterpret_cast<const char *>(&request), sizeof(request)),
+            ALREADY_CONNECTED);
+  EXPECT_EQ(endpoint_->channels_.size(), 1U);
+
+  gate_->Open();
+  EXPECT_EQ(server_->Finalize(), SUCCESS);
+}
+
+TEST_F(HixlCSCleanupUt, CreateChannelRejectsOverflowTimeoutAndClampsLargeValidTimeout) {
+  CtrlMsgPluginPtr connection;
+  ASSERT_NO_FATAL_FAILURE(AddClient(connection));
+  CreateChannelReq request{};
+  request.src = endpoint_->GetEndpoint();
+  request.dst_ep_handle = reinterpret_cast<uintptr_t>(endpoint_handle_);
+  request.timeout_ms = static_cast<uint32_t>(INT32_MAX) + 1U;
+  EXPECT_EQ(server_->CreateChannel(connection, reinterpret_cast<const char *>(&request), sizeof(request)),
+            PARAM_INVALID);
+  EXPECT_TRUE(endpoint_->channels_.empty());
+
+  // Legitimate client timeout within int32_t range (> server cap) is clamped instead of rejected.
+  request.timeout_ms = HixlCSServer::kMaxCreateChannelTimeoutMs + 1000U;
+  EXPECT_EQ(server_->CreateChannel(connection, reinterpret_cast<const char *>(&request), sizeof(request)), SUCCESS);
+  EXPECT_EQ(endpoint_->channels_.size(), 1U);
+
+  gate_->Open();
+  EXPECT_EQ(server_->Finalize(), SUCCESS);
+}
 }  // namespace hixl

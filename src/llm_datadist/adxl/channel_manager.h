@@ -23,7 +23,7 @@
 
 namespace adxl {
 
-using NotifyAckCallback = std::function<void(uint64_t req_id)>;
+using NotifyAckCallback = std::function<void(const std::string &channel_id, uint64_t req_id)>;
 
 class ChannelManager {
  public:
@@ -53,8 +53,17 @@ class ChannelManager {
     disconnect_callback_ = callback;
   }
 
-  void SetDisconnectResponseCallback(std::function<void(const RequestDisconnectResp &)> callback) {
-    disconnect_response_callback_ = callback;
+  void SetDisconnectResponseCallback(std::function<void(const std::string &, const RequestDisconnectResp &)> callback) {
+    disconnect_response_callback_ = std::move(callback);
+  }
+
+  void SetChannelDisconnectResponseCallback(
+      std::function<void(const std::string &, const ChannelDisconnectResp &)> callback) {
+    channel_disconnect_response_callback_ = std::move(callback);
+  }
+
+  void SetChannelClosedCallback(std::function<void(const std::string &)> callback) {
+    channel_closed_callback_ = std::move(callback);
   }
 
   void SetAutoConnect(bool auto_connect);
@@ -82,8 +91,10 @@ class ChannelManager {
   Status HandleSocketEvent(int32_t fd);
   Status HandleSocketEventLocked(int32_t fd);
   void CleanupUnusableChannel(const ChannelPtr &channel);
+  bool CompletePeerDisconnect(const ChannelPtr &channel);
   Status DestroyChannelLocked(ChannelType channel_type, const std::string &channel_id);
   Status HandleReadEvent(const ChannelPtr &channel) const;
+  void NotifyConnectionBroken(const ChannelPtr &channel) const;
   Status ProcessReceivedData(const ChannelPtr &channel) const;
   Status HandleControlMessage(const ChannelPtr &channel) const;
   Status HandleHeartBeatMessage(const ChannelPtr &channel) const;
@@ -97,6 +108,8 @@ class ChannelManager {
 
   Status HandleRequestDisconnectMessage(const ChannelPtr &channel, const std::string &msg_str) const;
   Status HandleRequestDisconnectRespMessage(const ChannelPtr &channel, const std::string &msg_str) const;
+  Status HandleDisconnectMessage(const ChannelPtr &channel, const std::string &msg_str) const;
+  Status HandleDisconnectRespMessage(const ChannelPtr &channel, const std::string &msg_str) const;
   static void ResetRecvState(const ChannelPtr &channel);
   static Status ShiftRecvBuffer(const ChannelPtr &channel, size_t src_offset, size_t remaining);
 
@@ -122,7 +135,9 @@ class ChannelManager {
   aclrtContext aclrt_context_{nullptr};
 
   std::function<Status(const ChannelPtr &, int32_t)> disconnect_callback_;
-  std::function<void(const RequestDisconnectResp &)> disconnect_response_callback_;
+  std::function<void(const std::string &, const RequestDisconnectResp &)> disconnect_response_callback_;
+  std::function<void(const std::string &, const ChannelDisconnectResp &)> channel_disconnect_response_callback_;
+  std::function<void(const std::string &)> channel_closed_callback_;
   bool auto_connect_{false};
 };
 }  // namespace adxl

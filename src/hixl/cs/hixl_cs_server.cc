@@ -309,16 +309,28 @@ Status HixlCSServer::RegisterMsgProcessors() {
                       "Failed to register processor, msg type:%d", static_cast<int32_t>(CtrlMsgType::kGetRemoteMemReq));
   HIXL_CHK_STATUS_RET(RegProc(CtrlMsgType::kDestroyChannelReq,
                               [this](const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) -> Status {
-                                const Status close_ret = connection->Close();
-                                const Status destroy_ret = this->DestroyChannel(connection, msg, msg_len);
-                                HIXL_CHK_STATUS_RET(close_ret, "Failed to close disconnected client");
-                                HIXL_CHK_STATUS_RET(destroy_ret, "Failed to destroy disconnected client channel");
-                                std::lock_guard<std::mutex> lock(client_mutex_);
-                                disconnected_clients_.erase(connection);
-                                return SUCCESS;
+                                return this->HandleDestroyChannelTask(connection, msg, msg_len);
                               }),
                       "Failed to register processor, msg type:%d",
                       static_cast<int32_t>(CtrlMsgType::kDestroyChannelReq));
+  return SUCCESS;
+}
+
+Status HixlCSServer::HandleDestroyChannelTask(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {
+  {
+    std::lock_guard<std::mutex> lock(client_mutex_);
+    if (disconnected_clients_.count(connection) == 0U) {
+      HIXL_LOGW("[HixlServer] ignore unexpected destroy channel task for active connection:%s",
+                connection->Desc().c_str());
+      return PARAM_INVALID;
+    }
+  }
+  const Status close_ret = connection->Close();
+  const Status destroy_ret = DestroyChannel(connection, msg, msg_len);
+  HIXL_CHK_STATUS_RET(close_ret, "Failed to close disconnected client");
+  HIXL_CHK_STATUS_RET(destroy_ret, "Failed to destroy disconnected client channel");
+  std::lock_guard<std::mutex> lock(client_mutex_);
+  disconnected_clients_.erase(connection);
   return SUCCESS;
 }
 
@@ -593,6 +605,15 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
   HIXL_CHK_BOOL_RET_STATUS(req.qos == kQosUnset || req.qos <= kQosMax, PARAM_INVALID,
                            "invalid req qos:%u of create channel, must in range= [%u, %u] or unset", req.qos, kQosMin,
                            kQosMax);
+  HIXL_CHK_BOOL_RET_STATUS(req.timeout_ms <= static_cast<uint32_t>(INT32_MAX), PARAM_INVALID,
+                           "invalid req timeout_ms:%u of create channel, max supported:%d ms", req.timeout_ms,
+                           INT32_MAX);
+  uint32_t effective_timeout_ms = req.timeout_ms;
+  if (effective_timeout_ms > kMaxCreateChannelTimeoutMs) {
+    HIXL_LOGW("CreateChannel req timeout_ms:%u exceeds server cap:%u ms, clamping.", effective_timeout_ms,
+              kMaxCreateChannelTimeoutMs);
+    effective_timeout_ms = kMaxCreateChannelTimeoutMs;
+  }
   EndpointHandle handle = reinterpret_cast<EndpointHandle>(static_cast<uintptr_t>(req.dst_ep_handle));
   auto ep = endpoint_store_.GetEndpoint(handle);
   HIXL_CHECK_NOTNULL(ep);
@@ -609,20 +630,27 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
   channel_desc.configurable_transfer_supported =
       ep->Capabilities().supports_configurable_transfer || configurable_transfer_supported_;
   const bool uses_handshake = ep->Capabilities().uses_channel_handshake;
-  if (uses_handshake) {
+  {
     std::lock_guard<std::mutex> lock(chn_mutex_);
-    HIXL_CHK_BOOL_RET_STATUS(channels_.find(connection) == channels_.end() &&
-                                 channel_handshake_deadlines_.find(connection) == channel_handshake_deadlines_.end(),
-                             ALREADY_CONNECTED,
-                             "Control connection already has a channel or pending handshake, connection:%s",
-                             connection->Desc().c_str());
-    HIXL_CHK_BOOL_RET_STATUS(channel_handshake_deadlines_.size() < kMaxPendingHandshakes, RESOURCE_EXHAUSTED,
-                             "Pending channel handshake limit reached, limit:%zu, connection:%s", kMaxPendingHandshakes,
-                             connection->Desc().c_str());
-    channel_handshake_deadlines_[connection] =
-        std::chrono::steady_clock::now() + std::chrono::seconds(kChannelHandshakeTimeoutSec);
-    pending_channel_handshakes_.store(channel_handshake_deadlines_.size(), std::memory_order_release);
+    HIXL_CHK_BOOL_RET_STATUS(
+        channels_.find(connection) == channels_.end() && creating_channels_.count(connection) == 0U &&
+            channel_handshake_deadlines_.find(connection) == channel_handshake_deadlines_.end(),
+        ALREADY_CONNECTED, "Control connection already has a channel or pending creation, connection:%s",
+        connection->Desc().c_str());
+    if (uses_handshake) {
+      HIXL_CHK_BOOL_RET_STATUS(channel_handshake_deadlines_.size() < kMaxPendingHandshakes, RESOURCE_EXHAUSTED,
+                               "Pending channel handshake limit reached, limit:%zu, connection:%s",
+                               kMaxPendingHandshakes, connection->Desc().c_str());
+      channel_handshake_deadlines_[connection] =
+          std::chrono::steady_clock::now() + std::chrono::seconds(kChannelHandshakeTimeoutSec);
+      pending_channel_handshakes_.store(channel_handshake_deadlines_.size(), std::memory_order_release);
+    }
+    creating_channels_.insert(connection);
   }
+  ScopeGuard creating_guard([this, &connection]() {
+    std::lock_guard<std::mutex> lock(chn_mutex_);
+    creating_channels_.erase(connection);
+  });
   HIXL_DISMISSABLE_GUARD(reserve_guard, ([this, &connection, uses_handshake]() {
                            if (!uses_handshake) {
                              return;
@@ -635,7 +663,8 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
                          }));
   auto ctx_guard = GetContextGuard();
   (void)ctx_guard;
-  HIXL_CHK_STATUS_RET(ep->CreateChannel(channel_desc, channel_handle, req.timeout_ms), "Failed to create channel");
+  HIXL_CHK_STATUS_RET(ep->CreateChannel(channel_desc, channel_handle, effective_timeout_ms),
+                      "Failed to create channel");
   const TrackChannelResult tracked = TrackChannelIfConnected(connection, ep, channel_handle);
   if (tracked != TrackChannelResult::kTracked) {
     // 仅在 client 已断开时跳过错误回包；若活跃连接因重复或超限被拒，保留 failed guard 向对端回错。
@@ -746,9 +775,11 @@ HixlCSServer::TrackChannelResult HixlCSServer::TrackChannelIfConnected(const Ctr
     return TrackChannelResult::kDisconnected;
   }
   std::lock_guard<std::mutex> chn_lock(chn_mutex_);
+  if (channels_.find(connection) != channels_.end()) {
+    return TrackChannelResult::kRejected;
+  }
   if (endpoint->Capabilities().uses_channel_handshake) {
-    if (channels_.find(connection) != channels_.end() ||
-        channel_handshake_deadlines_.find(connection) == channel_handshake_deadlines_.end()) {
+    if (channel_handshake_deadlines_.find(connection) == channel_handshake_deadlines_.end()) {
       return TrackChannelResult::kRejected;
     }
     channel_handshake_deadlines_[connection] =
@@ -875,7 +906,12 @@ Status HixlCSServer::RegProc(CtrlMsgType msg_type, MsgProcessor proc) {
 Status HixlCSServer::ProClientMsg(const CtrlMsgPluginPtr &connection, std::shared_ptr<MsgReceiver> receiver) {
   std::vector<CtrlMsgPtr> msgs;
   const Status ret = receiver->IRecv(msgs);
-  for (auto msg : msgs) {
+  for (const auto &msg : msgs) {
+    if (msg->msg_type == CtrlMsgType::kDestroyChannelReq) {
+      HIXL_LOGW("[HixlServer] reject internal destroy channel msg from network, connection:%s",
+                connection->Desc().c_str());
+      return PARAM_INVALID;
+    }
     msg_handler_.SubmitMsg(connection, msg);
   }
   return ret;
@@ -925,6 +961,7 @@ void HixlCSServer::CloseAllClients() {
   {
     std::lock_guard<std::mutex> lock(chn_mutex_);
     channels_.clear();
+    creating_channels_.clear();
     channel_handshake_deadlines_.clear();
     channel_handshakes_in_flight_.clear();
     pending_channel_handshakes_.store(0U, std::memory_order_release);

@@ -24,8 +24,10 @@
 #include <vector>
 
 #include "depends/ctrl_msg_test_helper.h"
+#include "common/hixl_utils.h"
 #include "common/scope_guard.h"
 #include "cpp/hixl/common/tls/tls_test_helper.h"
+#include "nlohmann/json.hpp"
 
 #define private public
 #include "common/msg_handler_plugin.h"
@@ -92,6 +94,87 @@ int ConnectClient(const uint16_t port) {
 bool IsOpen(const int fd) {
   errno = 0;
   return fd >= 0 && fcntl(fd, F_GETFD) != -1;
+}
+
+void CloseFd(int &fd) {
+  if (fd < 0) {
+    return;
+  }
+  (void)close(fd);
+  fd = -1;
+}
+
+void CloseSocketPair(int (&fds)[2]) {
+  CloseFd(fds[0]);
+  CloseFd(fds[1]);
+}
+
+bool OpenSocketPair(int (&fds)[2]) {
+  fds[0] = -1;
+  fds[1] = -1;
+  return socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0;
+}
+
+std::vector<char> BuildConnectMsg(uint64_t cluster_id, bool force_link) {
+  nlohmann::json body;
+  body["cache_table_addr"] = 0;
+  body["cache_table_size"] = 0;
+  body["req_addr"] = 0;
+  body["req_size"] = 0;
+  body["resp_addr"] = 0;
+  body["resp_size"] = 0;
+  body["cluster_id"] = cluster_id;
+  body["comm_res"] = "dummy";
+  body["timeout"] = kReadTimeoutMs;
+  body["force_link"] = force_link;
+  const std::string text = body.dump();
+  return std::vector<char>(text.begin(), text.end());
+}
+
+llm::EntityPtr AddIdleEntity(llm::CommEntityManager &entity_mgr, uint64_t cluster_id) {
+  auto entity = std::make_shared<llm::CommEntity>(1U, cluster_id, 0U, 0U, 0U);
+  entity->cur_state_.store(llm::FsmState::FSM_IDLE_STATE, std::memory_order_release);
+  if (entity_mgr.AddEntity(cluster_id, entity) != ge::SUCCESS) {
+    return nullptr;
+  }
+  return entity;
+}
+
+bool RecvLinkStatusCode(const hixl::CtrlMsgPluginPtr &peer, uint32_t &error_code, int32_t timeout_ms) {
+  int32_t msg_type = 0;
+  std::vector<char> body;
+  if (llm::MsgHandlerPlugin::RecvMsg(peer, msg_type, body, timeout_ms) != ge::SUCCESS) {
+    return false;
+  }
+  if (msg_type != static_cast<int32_t>(llm::LinkMsgType::kStatus)) {
+    return false;
+  }
+  try {
+    const auto status = nlohmann::json::parse(body.begin(), body.end());
+    error_code = status.at("error_code").get<uint32_t>();
+  } catch (const nlohmann::json::exception &) {
+    return false;
+  }
+  return true;
+}
+
+ge::Status SendDisconnectMsg(const hixl::CtrlMsgPluginPtr &peer, uint64_t cluster_id) {
+  const std::string body = nlohmann::json{{"cluster_id", cluster_id}, {"timeout", kReadTimeoutMs}}.dump();
+  return llm::MsgHandlerPlugin::SendMsg(peer, static_cast<int32_t>(llm::LinkMsgType::kDisconnect), body);
+}
+
+bool WaitUntilServerControlRemoved(llm::LinkMsgHandler &handler, uint64_t cluster_id) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (!handler.IsServerControlConnectionAlive(cluster_id)) {
+      std::lock_guard<std::mutex> lock(handler.ctrl_conn_mutex_);
+      if (handler.server_connections_.empty()) {
+        return true;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
 }
 }  // namespace
 
@@ -408,3 +491,393 @@ TEST_P(MsgHandlerReadTimeoutTest, LinkServerReceivesDelayedRequest) {
 }
 
 INSTANTIATE_TEST_SUITE_P(PlaintextAndTls, MsgHandlerReadTimeoutTest, ::testing::Bool());
+
+TEST(LinkMsgHandlerSecurityTest, ProcessDisconnectRejectsShortConnectionWithoutTouchingEntity) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(fds));
+  HIXL_MAKE_GUARD(close_fds, ([&fds]() { CloseSocketPair(fds); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kVictimClusterId = 1001U;
+  const auto entity = AddIdleEntity(entity_mgr, kVictimClusterId);
+  ASSERT_NE(entity, nullptr);
+
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  auto server_conn = hixl::test::Connection(fds[0]);
+  auto peer_conn = hixl::test::Connection(fds[1]);
+  ASSERT_NE(server_conn, nullptr);
+  ASSERT_NE(peer_conn, nullptr);
+  const std::string disconnect_str =
+      nlohmann::json{{"cluster_id", kVictimClusterId}, {"timeout", kReadTimeoutMs}}.dump();
+  const std::vector<char> disconnect_msg(disconnect_str.begin(), disconnect_str.end());
+  EXPECT_EQ(handler.ProcessDisconnectRequest(server_conn, disconnect_msg), ge::LLM_PARAM_INVALID);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kVictimClusterId), entity);
+  EXPECT_EQ(entity->GetCurState(), llm::FsmState::FSM_IDLE_STATE);
+
+  uint32_t error_code = 0U;
+  ASSERT_TRUE(RecvLinkStatusCode(peer_conn, error_code, kReadTimeoutMs));
+  EXPECT_EQ(error_code, static_cast<uint32_t>(ge::LLM_PARAM_INVALID));
+}
+
+TEST(LinkMsgHandlerSecurityTest, ProcessConnectRejectsExistingLinkBeforeExposingLocalAddrs) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  HIXL_MAKE_GUARD(close_fds, ([&fds]() {
+                    close(fds[0]);
+                    close(fds[1]);
+                  }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kVictimClusterId = 2002U;
+  auto entity = std::make_shared<llm::CommEntity>(2U, kVictimClusterId, 1U, 0U, 0U);
+  entity->cur_state_.store(llm::FsmState::FSM_IDLE_STATE, std::memory_order_release);
+  ASSERT_EQ(entity_mgr.AddEntity(kVictimClusterId, entity), ge::SUCCESS);
+
+  // cache_manager_ is nullptr: if validation ran AFTER SendMsg(kConnect), dereferencing cache_manager_ would crash.
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  const auto connect_msg = BuildConnectMsg(kVictimClusterId, false);
+  bool keep_connection = true;
+  EXPECT_EQ(handler.ProcessConnectRequest(hixl::test::Connection(fds[0]), connect_msg, keep_connection),
+            ge::LLM_ALREADY_LINK);
+  EXPECT_FALSE(keep_connection);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kVictimClusterId), entity);
+
+  int32_t msg_type = 0;
+  std::vector<char> resp;
+  ASSERT_EQ(llm::MsgHandlerPlugin::RecvMsg(hixl::test::Connection(fds[1]), msg_type, resp, kReadTimeoutMs),
+            ge::SUCCESS);
+  EXPECT_EQ(msg_type, static_cast<int32_t>(llm::LinkMsgType::kStatus));
+}
+
+TEST(LinkMsgHandlerSecurityTest, NonTlsForceLinkRejectsLiveServerControlConnectionAndAllowsDeadPeer) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int control_fds[2] = {-1, -1};
+  int request_fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(control_fds));
+  ASSERT_TRUE(OpenSocketPair(request_fds));
+  HIXL_MAKE_GUARD(close_control, ([&control_fds]() { CloseSocketPair(control_fds); }));
+  HIXL_MAKE_GUARD(close_request, ([&request_fds]() { CloseSocketPair(request_fds); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kVictimClusterId = 303U;
+  const auto entity = AddIdleEntity(entity_mgr, kVictimClusterId);
+  ASSERT_NE(entity, nullptr);
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  auto control_conn = hixl::test::Connection(control_fds[0]);
+  ASSERT_NE(control_conn, nullptr);
+  handler.server_connections_[kVictimClusterId] = control_conn;
+  ASSERT_TRUE(handler.IsServerControlConnectionAlive(kVictimClusterId));
+
+  const auto connect_msg = BuildConnectMsg(kVictimClusterId, true);
+  bool keep_connection = true;
+  EXPECT_EQ(handler.ProcessConnectRequest(hixl::test::Connection(request_fds[0]), connect_msg, keep_connection),
+            ge::LLM_PARAM_INVALID);
+  EXPECT_FALSE(keep_connection);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kVictimClusterId), entity);
+  EXPECT_EQ(entity->GetCurState(), llm::FsmState::FSM_IDLE_STATE);
+
+  CloseFd(control_fds[1]);
+  llm::LLMExchangeInfo recovery_info{};
+  recovery_info.cluster_id = kVictimClusterId;
+  recovery_info.force_link = true;
+  EXPECT_EQ(handler.ValidateConnectRequestOwner(recovery_info, ""), ge::SUCCESS);
+
+  int error_fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(error_fds));
+  HIXL_MAKE_GUARD(close_error, ([&error_fds]() { CloseSocketPair(error_fds); }));
+  auto error_conn = hixl::test::Connection(error_fds[0]);
+  ASSERT_NE(error_conn, nullptr);
+  handler.server_connections_[kVictimClusterId] = error_conn;
+  entity->MarkEntityError();
+  EXPECT_TRUE(handler.IsServerControlConnectionAlive(kVictimClusterId));
+  EXPECT_EQ(handler.ValidateConnectRequestOwner(recovery_info, ""), ge::SUCCESS);
+}
+
+TEST(LinkMsgHandlerSecurityTest, ServerControlMonitorHandlesLongConnectionDisconnectAndRejectsMismatchedClusterId) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(fds));
+  HIXL_MAKE_GUARD(close_fds, ([&fds]() { CloseSocketPair(fds); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kVictimClusterId = 505U;
+  const auto entity = AddIdleEntity(entity_mgr, kVictimClusterId);
+  ASSERT_NE(entity, nullptr);
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  ASSERT_EQ(handler.StartControlMonitor(), ge::SUCCESS);
+  auto server_conn = hixl::test::Connection(fds[0]);
+  auto peer_conn = hixl::test::Connection(fds[1]);
+  ASSERT_NE(server_conn, nullptr);
+  ASSERT_NE(peer_conn, nullptr);
+  HIXL_MAKE_GUARD(stop_monitor, ([&handler]() { handler.StopControlMonitor(); }));
+  ASSERT_EQ(handler.RegisterServerControlConnection(kVictimClusterId, server_conn), ge::SUCCESS);
+
+  constexpr int32_t kMonitorTimeoutMs = 3000;
+  ASSERT_EQ(SendDisconnectMsg(peer_conn, kVictimClusterId + 1U), ge::SUCCESS);
+  uint32_t error_code = 0U;
+  ASSERT_TRUE(RecvLinkStatusCode(peer_conn, error_code, kMonitorTimeoutMs));
+  EXPECT_EQ(error_code, static_cast<uint32_t>(ge::LLM_PARAM_INVALID));
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kVictimClusterId), entity);
+
+  ASSERT_EQ(SendDisconnectMsg(peer_conn, kVictimClusterId), ge::SUCCESS);
+  ASSERT_TRUE(RecvLinkStatusCode(peer_conn, error_code, kMonitorTimeoutMs));
+  EXPECT_EQ(error_code, static_cast<uint32_t>(ge::SUCCESS));
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kVictimClusterId), nullptr);
+  {
+    std::lock_guard<std::mutex> lock(handler.ctrl_conn_mutex_);
+    EXPECT_TRUE(handler.server_connections_.find(kVictimClusterId) == handler.server_connections_.end());
+  }
+  handler.StopControlMonitor();
+}
+
+TEST(LinkMsgHandlerSecurityTest, ServerControlMonitorRemovesClosedConnectionOnPeerEof) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(fds));
+  HIXL_MAKE_GUARD(close_fds, ([&fds]() { CloseSocketPair(fds); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kVictimClusterId = 606U;
+  const auto entity = AddIdleEntity(entity_mgr, kVictimClusterId);
+  ASSERT_NE(entity, nullptr);
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  ASSERT_EQ(handler.StartControlMonitor(), ge::SUCCESS);
+  auto server_conn = hixl::test::Connection(fds[0]);
+  ASSERT_NE(server_conn, nullptr);
+  HIXL_MAKE_GUARD(stop_monitor, ([&handler]() { handler.StopControlMonitor(); }));
+  ASSERT_EQ(handler.RegisterServerControlConnection(kVictimClusterId, server_conn), ge::SUCCESS);
+  ASSERT_TRUE(handler.IsServerControlConnectionAlive(kVictimClusterId));
+
+  // Drop the only peer-end descriptor. Passive EOF must not destroy the CommEntity.
+  CloseFd(fds[1]);
+  EXPECT_TRUE(WaitUntilServerControlRemoved(handler, kVictimClusterId));
+  EXPECT_FALSE(handler.IsServerControlConnectionAlive(kVictimClusterId));
+  {
+    std::lock_guard<std::mutex> lock(handler.ctrl_conn_mutex_);
+    EXPECT_TRUE(handler.server_connections_.empty());
+  }
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kVictimClusterId), entity);
+  EXPECT_EQ(entity->GetCurState(), llm::FsmState::FSM_IDLE_STATE);
+  handler.StopControlMonitor();
+}
+
+TEST(LinkMsgHandlerSecurityTest, NonTlsForceLinkRejectsLiveClientControlConnectionAndAllowsDeadPeer) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int client_fds[2] = {-1, -1};
+  int request_fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(client_fds));
+  ASSERT_TRUE(OpenSocketPair(request_fds));
+  HIXL_MAKE_GUARD(close_client, ([&client_fds]() { CloseSocketPair(client_fds); }));
+  HIXL_MAKE_GUARD(close_request, ([&request_fds]() { CloseSocketPair(request_fds); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kVictimClusterId = 707U;
+  const auto entity = AddIdleEntity(entity_mgr, kVictimClusterId);
+  ASSERT_NE(entity, nullptr);
+
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  auto client_conn = hixl::test::Connection(client_fds[0]);
+  ASSERT_NE(client_conn, nullptr);
+  handler.StoreClientControlConnection("127.0.0.1:28707", kVictimClusterId, client_conn);
+  ASSERT_TRUE(handler.IsClientControlConnectionAlive(kVictimClusterId));
+
+  const auto connect_msg = BuildConnectMsg(kVictimClusterId, true);
+  bool keep_connection = true;
+  EXPECT_EQ(handler.ProcessConnectRequest(hixl::test::Connection(request_fds[0]), connect_msg, keep_connection),
+            ge::LLM_PARAM_INVALID);
+  EXPECT_FALSE(keep_connection);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kVictimClusterId), entity);
+  EXPECT_EQ(entity->GetCurState(), llm::FsmState::FSM_IDLE_STATE);
+
+  CloseFd(client_fds[1]);
+  EXPECT_FALSE(handler.IsClientControlConnectionAlive(kVictimClusterId));
+  llm::LLMExchangeInfo recovery_info{};
+  recovery_info.cluster_id = kVictimClusterId;
+  recovery_info.force_link = true;
+  EXPECT_EQ(handler.ValidateConnectRequestOwner(recovery_info, ""), ge::SUCCESS);
+}
+
+TEST(LinkMsgHandlerSecurityTest, ServerSideUnlinkCleansUpServerConnectionAndResidualEntity) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int active_fds[2] = {-1, -1};
+  int force_fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(active_fds));
+  ASSERT_TRUE(OpenSocketPair(force_fds));
+  HIXL_MAKE_GUARD(close_active, ([&active_fds]() { CloseSocketPair(active_fds); }));
+  HIXL_MAKE_GUARD(close_force, ([&force_fds]() { CloseSocketPair(force_fds); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kActiveServerCluster = 801U;
+  constexpr uint64_t kResidualCluster = 802U;
+  constexpr uint64_t kForceServerCluster = 803U;
+  ASSERT_NE(AddIdleEntity(entity_mgr, kActiveServerCluster), nullptr);
+  ASSERT_NE(AddIdleEntity(entity_mgr, kResidualCluster), nullptr);
+  ASSERT_NE(AddIdleEntity(entity_mgr, kForceServerCluster), nullptr);
+
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  ASSERT_EQ(handler.StartControlMonitor(), ge::SUCCESS);
+  HIXL_MAKE_GUARD(stop_monitor, ([&handler]() { handler.StopControlMonitor(); }));
+  auto active_conn = hixl::test::Connection(active_fds[0]);
+  auto force_conn = hixl::test::Connection(force_fds[0]);
+  ASSERT_NE(active_conn, nullptr);
+  ASSERT_NE(force_conn, nullptr);
+  ASSERT_EQ(handler.RegisterServerControlConnection(kActiveServerCluster, active_conn), ge::SUCCESS);
+  ASSERT_EQ(handler.RegisterServerControlConnection(kForceServerCluster, force_conn), ge::SUCCESS);
+
+  llm::ClusterInfo active_cluster{};
+  active_cluster.remote_cluster_id = kActiveServerCluster;
+  active_cluster.remote_ip_infos.push_back({0x0100007FU, 28801});
+  EXPECT_EQ(handler.UnlinkCluster(active_cluster, kReadTimeoutMs, false), ge::SUCCESS);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kActiveServerCluster), nullptr);
+  EXPECT_FALSE(handler.IsServerControlConnectionAlive(kActiveServerCluster));
+
+  llm::ClusterInfo residual_cluster{};
+  residual_cluster.remote_cluster_id = kResidualCluster;
+  residual_cluster.remote_ip_infos.push_back({0x0100007FU, 28802});
+  EXPECT_EQ(handler.UnlinkCluster(residual_cluster, kReadTimeoutMs, false), ge::SUCCESS);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kResidualCluster), nullptr);
+
+  llm::ClusterInfo force_cluster{};
+  force_cluster.remote_cluster_id = kForceServerCluster;
+  EXPECT_EQ(handler.UnlinkCluster(force_cluster, kReadTimeoutMs, true), ge::SUCCESS);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kForceServerCluster), nullptr);
+  EXPECT_FALSE(handler.IsServerControlConnectionAlive(kForceServerCluster));
+
+  handler.StopControlMonitor();
+}
+
+TEST(LinkMsgHandlerSecurityTest, DeadClientControlConnectionUnlinkRemovesLocalEntityAndFails) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int client_fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(client_fds));
+  HIXL_MAKE_GUARD(close_client, ([&client_fds]() { CloseSocketPair(client_fds); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kClusterId = 911U;
+  ASSERT_NE(AddIdleEntity(entity_mgr, kClusterId), nullptr);
+
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  auto client_conn = hixl::test::Connection(client_fds[0]);
+  ASSERT_NE(client_conn, nullptr);
+  handler.StoreClientControlConnection("127.0.0.1:28811", kClusterId, client_conn);
+  ASSERT_TRUE(handler.IsClientControlConnectionAlive(kClusterId));
+
+  CloseFd(client_fds[1]);
+  ASSERT_FALSE(handler.IsClientControlConnectionAlive(kClusterId));
+
+  llm::ClusterInfo cluster{};
+  cluster.remote_cluster_id = kClusterId;
+  cluster.remote_ip_infos.push_back({0x0100007FU, 28811});
+  EXPECT_EQ(handler.UnlinkCluster(cluster, kReadTimeoutMs, false), ge::LLM_UNLINK_FAILED);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kClusterId), nullptr);
+  EXPECT_FALSE(handler.IsClientControlConnectionAlive(kClusterId));
+}
+
+TEST_F(MsgHandlerPluginTest, TryDecodeMsgAssemblesSplitFrameAndRejectsBadMagic) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  HIXL_MAKE_GUARD(close_fds, ([&fds]() { CloseSocketPair(fds); }));
+  ASSERT_EQ(SendDisconnectMsg(hixl::test::Connection(fds[0]), 42U), ge::SUCCESS);
+
+  std::vector<uint8_t> frame(512U);
+  const ssize_t nread = recv(fds[1], frame.data(), frame.size(), 0);
+  ASSERT_GT(nread, 1);
+  frame.resize(static_cast<size_t>(nread));
+
+  std::vector<uint8_t> pending;
+  int32_t msg_type = 0;
+  std::vector<char> msg;
+  for (size_t i = 0; i + 1U < frame.size(); ++i) {
+    pending.push_back(frame[i]);
+    EXPECT_EQ(llm::MsgHandlerPlugin::TryDecodeMsg(pending, msg_type, msg), llm::MsgFrameStatus::kNeedMore);
+  }
+  pending.push_back(frame.back());
+  EXPECT_EQ(llm::MsgHandlerPlugin::TryDecodeMsg(pending, msg_type, msg), llm::MsgFrameStatus::kReady);
+  EXPECT_EQ(msg_type, static_cast<int32_t>(llm::LinkMsgType::kDisconnect));
+  EXPECT_TRUE(pending.empty());
+
+  std::vector<uint8_t> short_header(sizeof(uint32_t) + sizeof(uint64_t) - 1U, 0U);
+  EXPECT_EQ(llm::MsgHandlerPlugin::TryDecodeMsg(short_header, msg_type, msg), llm::MsgFrameStatus::kNeedMore);
+  short_header.push_back(0U);
+  EXPECT_EQ(llm::MsgHandlerPlugin::TryDecodeMsg(short_header, msg_type, msg), llm::MsgFrameStatus::kFatal);
+}
+
+TEST(LinkMsgHandlerSecurityTest, PartialControlFrameDoesNotBlockOtherConnectionsOrFinalize) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  int stalled_fds[2] = {-1, -1};
+  int active_fds[2] = {-1, -1};
+  ASSERT_TRUE(OpenSocketPair(stalled_fds));
+  ASSERT_TRUE(OpenSocketPair(active_fds));
+  HIXL_MAKE_GUARD(close_stalled, ([&stalled_fds]() { CloseSocketPair(stalled_fds); }));
+  HIXL_MAKE_GUARD(close_active, ([&active_fds]() { CloseSocketPair(active_fds); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kStalledClusterId = 921U;
+  constexpr uint64_t kActiveClusterId = 922U;
+  ASSERT_NE(AddIdleEntity(entity_mgr, kStalledClusterId), nullptr);
+  ASSERT_NE(AddIdleEntity(entity_mgr, kActiveClusterId), nullptr);
+
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  ASSERT_EQ(handler.StartControlMonitor(), ge::SUCCESS);
+  HIXL_MAKE_GUARD(stop_monitor, ([&handler]() { handler.StopControlMonitor(); }));
+  auto stalled_conn = hixl::test::Connection(stalled_fds[0]);
+  auto active_conn = hixl::test::Connection(active_fds[0]);
+  auto active_peer = hixl::test::Connection(active_fds[1]);
+  ASSERT_NE(stalled_conn, nullptr);
+  ASSERT_NE(active_conn, nullptr);
+  ASSERT_NE(active_peer, nullptr);
+  ASSERT_EQ(handler.RegisterServerControlConnection(kStalledClusterId, stalled_conn), ge::SUCCESS);
+  ASSERT_EQ(handler.RegisterServerControlConnection(kActiveClusterId, active_conn), ge::SUCCESS);
+
+  const uint8_t partial = 0x11U;
+  ASSERT_EQ(write(stalled_fds[1], &partial, sizeof(partial)), static_cast<ssize_t>(sizeof(partial)));
+  const auto partial_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  bool saw_partial = false;
+  while (std::chrono::steady_clock::now() < partial_deadline) {
+    {
+      std::lock_guard<std::mutex> lock(handler.ctrl_conn_mutex_);
+      const auto it = handler.fd_to_server_conn_.find(stalled_conn->Fd());
+      if (it != handler.fd_to_server_conn_.end() && !it->second.rx_buf.empty()) {
+        saw_partial = true;
+      }
+    }
+    if (saw_partial) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(saw_partial);
+
+  ASSERT_EQ(SendDisconnectMsg(active_peer, kActiveClusterId), ge::SUCCESS);
+  uint32_t error_code = 0U;
+  ASSERT_TRUE(RecvLinkStatusCode(active_peer, error_code, kReadTimeoutMs));
+  EXPECT_EQ(error_code, static_cast<uint32_t>(ge::SUCCESS));
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kActiveClusterId), nullptr);
+  EXPECT_NE(entity_mgr.GetEntityByRemoteClusterId(kStalledClusterId), nullptr);
+
+  const auto stop_began = std::chrono::steady_clock::now();
+  handler.StopControlMonitor();
+  const auto stop_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stop_began).count();
+  EXPECT_LT(stop_ms, 1000);
+}

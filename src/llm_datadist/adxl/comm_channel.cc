@@ -573,6 +573,24 @@ void CommChannel::StopHeartbeat() {
   disconnect_flag_.store(true, std::memory_order_release);
 }
 
+hixl::CtrlMsgPluginPtr CommChannel::DetachConnection() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  with_heartbeat_.store(false, std::memory_order_release);
+  hixl::CtrlMsgPluginPtr conn = std::move(connection_);
+  return conn;
+}
+
+bool CommChannel::IsConnectionAlive() const {
+  if (IsFinalized() || IsPeerDisconnected() || IsHeartbeatTimeout()) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (connection_ == nullptr || !connection_->IsUsable()) {
+    return false;
+  }
+  return hixl::IsSocketPeerAlive(connection_->Fd());
+}
+
 Status CommChannel::CommWithFd(const std::function<Status(const hixl::CtrlMsgPluginPtr &)> &func) const {
   std::lock_guard<std::mutex> lock(mutex_);
   if (connection_ == nullptr) {

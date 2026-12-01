@@ -15,6 +15,7 @@
 #include <limits>
 #include <vector>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -24,6 +25,7 @@
 #include "depends/ctrl_msg_test_helper.h"
 
 #include "common/ctrl_msg_plugin.h"
+#include "common/hixl_utils.h"
 #include "common/scope_guard.h"
 
 namespace hixl {
@@ -387,6 +389,46 @@ TEST_F(CtrlMsgPluginTest, FailedListenPreservesExistingSocket) {
   EXPECT_EQ(listener.Listen("127.0.0.1", ntohs(addr.sin_port), 8), FAILED);
   EXPECT_EQ(listener.Fd(), listen_fd);
   EXPECT_NE(fcntl(listen_fd, F_GETFD), -1);
+}
+
+TEST_F(CtrlMsgPluginTest, SetTcpKeepAliveUsesControlPlaneProbeTimers) {
+  EXPECT_EQ(EnableTcpKeepAlive(-1), FAILED);
+
+  CtrlMsgPlugin listener;
+  ASSERT_EQ(listener.Initialize(), SUCCESS);
+  ASSERT_EQ(listener.Listen("127.0.0.1", 0, 1), SUCCESS);
+  sockaddr_in address{};
+  socklen_t size = sizeof(address);
+  ASSERT_EQ(getsockname(listener.Fd(), reinterpret_cast<sockaddr *>(&address), &size), 0);
+
+  CtrlMsgPlugin client;
+  ASSERT_EQ(client.Initialize(), SUCCESS);
+  ASSERT_EQ(client.Connect("127.0.0.1", ntohs(address.sin_port), 1000), SUCCESS);
+  CtrlMsgPluginPtr accepted;
+  ASSERT_EQ(listener.Accept(accepted), SUCCESS);
+  ASSERT_NE(accepted, nullptr);
+  ASSERT_EQ(accepted->SetTcpKeepAlive(), SUCCESS);
+
+  const int fd = accepted->Fd();
+  int keepalive = 0;
+  socklen_t opt_len = sizeof(keepalive);
+  ASSERT_EQ(getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepalive, &opt_len), 0);
+  EXPECT_NE(keepalive, 0);
+
+  int keep_idle = 0;
+  opt_len = sizeof(keep_idle);
+  ASSERT_EQ(getsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &keep_idle, &opt_len), 0);
+  EXPECT_EQ(keep_idle, kTcpKeepIdleSec);
+
+  int keep_intvl = 0;
+  opt_len = sizeof(keep_intvl);
+  ASSERT_EQ(getsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &keep_intvl, &opt_len), 0);
+  EXPECT_EQ(keep_intvl, kTcpKeepIntvlSec);
+
+  int keep_cnt = 0;
+  opt_len = sizeof(keep_cnt);
+  ASSERT_EQ(getsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &keep_cnt, &opt_len), 0);
+  EXPECT_EQ(keep_cnt, kTcpKeepCnt);
 }
 
 }  // namespace hixl

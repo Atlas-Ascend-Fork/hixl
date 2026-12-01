@@ -188,41 +188,6 @@ TEST_F(ChannelMsgHandlerUnitTest, ConnectToPeerPublishesInitializedConnection) {
   EXPECT_TRUE(connection->IsUsable());
 }
 
-TEST_F(ChannelMsgHandlerUnitTest, PrepareDisconnectAllowsUnavailablePeerForLocalCleanup) {
-  int fd = -1;
-  HIXL_MAKE_GUARD(close_fd, ([&fd]() { (void)close(fd); }));
-  std::string remote_engine;
-  ASSERT_NO_FATAL_FAILURE(BindUnavailablePeer(fd, remote_engine));
-  ChannelInfo info{};
-  info.channel_type = ChannelType::kClient;
-  info.channel_id = remote_engine;
-  channel_manager_.channels_[{ChannelType::kClient, remote_engine}] = std::make_shared<CommChannel>(info);
-  HIXL_MAKE_GUARD(clear_channels, ([this]() { channel_manager_.channels_.clear(); }));
-  auto connection = hixl::test::Connection(sockets_[0]);
-  EXPECT_EQ(handler_->PrepareDisconnect(remote_engine, kTimeoutMs, connection), SUCCESS);
-  EXPECT_EQ(connection, nullptr);
-  Status send_status = FAILED;
-  handler_->SendDisconnectRequest(connection, send_status);
-  EXPECT_EQ(handler_->ValidateDisconnectResponse(connection, send_status, kTimeoutMs), SUCCESS);
-}
-
-TEST_F(ChannelMsgHandlerUnitTest, PrepareDisconnectPublishesConnectionWhenPeerIsAvailable) {
-  int fd = -1;
-  HIXL_MAKE_GUARD(close_fd, ([&fd]() { (void)close(fd); }));
-  std::string remote_engine;
-  ASSERT_NO_FATAL_FAILURE(BindUnavailablePeer(fd, remote_engine));
-  ASSERT_EQ(listen(fd, 1), 0);
-  ChannelInfo info{};
-  info.channel_type = ChannelType::kClient;
-  info.channel_id = remote_engine;
-  channel_manager_.channels_[{ChannelType::kClient, remote_engine}] = std::make_shared<CommChannel>(info);
-  HIXL_MAKE_GUARD(clear_channels, ([this]() { channel_manager_.channels_.clear(); }));
-  hixl::CtrlMsgPluginPtr connection;
-  ASSERT_EQ(handler_->PrepareDisconnect(remote_engine, kTimeoutMs, connection), SUCCESS);
-  ASSERT_NE(connection, nullptr);
-  EXPECT_TRUE(connection->IsUsable());
-}
-
 TEST_F(ChannelMsgHandlerUnitTest, DisconnectCleansLocalResourcesAfterConnectionTimeout) {
   int fd = -1;
   HIXL_MAKE_GUARD(close_fd, ([&fd]() { (void)close(fd); }));
@@ -244,6 +209,37 @@ TEST_F(ChannelMsgHandlerUnitTest, DisconnectCleansLocalResourcesAfterConnectionT
   EXPECT_EQ(handler_->Disconnect(remote_engine, 0), SUCCESS);
   EXPECT_EQ(channel_manager_.GetChannel(ChannelType::kClient, remote_engine), nullptr);
   EXPECT_EQ(segments.FindSegment(remote_engine, kRemoteAddrStart, kRemoteAddrEnd), nullptr);
+  EXPECT_TRUE(channel->IsFinalized());
+}
+
+TEST_F(ChannelMsgHandlerUnitTest, DisconnectDoesNotWaitWhenClientPeerAlreadyDisconnected) {
+  int socket_pair[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, socket_pair), 0);
+  HIXL_MAKE_GUARD(close_sockets, ([&socket_pair]() {
+                    if (socket_pair[0] >= 0) {
+                      close(socket_pair[0]);
+                    }
+                    if (socket_pair[1] >= 0) {
+                      close(socket_pair[1]);
+                    }
+                  }));
+
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kClient;
+  info.channel_id = kRemoteEngine;
+  auto channel = std::make_shared<CommChannel>(info);
+  channel->connection_ = hixl::test::Connection(socket_pair[0]);
+  ASSERT_NE(channel->Connection(), nullptr);
+  ASSERT_TRUE(channel->Connection()->IsUsable());
+  channel->MarkPeerDisconnected();
+  channel_manager_.channels_[{ChannelType::kClient, kRemoteEngine}] = channel;
+
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(handler_->Disconnect(kRemoteEngine, 5000), SUCCESS);
+  const auto elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  EXPECT_LT(elapsed_ms, 1000);
+  EXPECT_EQ(channel_manager_.GetChannel(ChannelType::kClient, kRemoteEngine), nullptr);
   EXPECT_TRUE(channel->IsFinalized());
 }
 
@@ -271,10 +267,11 @@ TEST(ChannelMsgHandlerLifecycleTest, InitializationFailureKeepsDisconnectCleanup
   ChannelInfo info{};
   info.channel_type = ChannelType::kClient;
   info.channel_id = kRemoteEngine;
-  channel_manager.channels_[{ChannelType::kClient, kRemoteEngine}] = std::make_shared<CommChannel>(info);
-  HIXL_MAKE_GUARD(clear_channels, ([&channel_manager]() { channel_manager.channels_.clear(); }));
-  EXPECT_EQ(handler.PrepareDisconnect(kRemoteEngine, kTimeoutMs, connection), SUCCESS);
-  EXPECT_EQ(connection, nullptr);
+  auto channel = std::make_shared<CommChannel>(info);
+  channel_manager.channels_[{ChannelType::kClient, kRemoteEngine}] = channel;
+  EXPECT_EQ(handler.Disconnect(kRemoteEngine, kTimeoutMs), SUCCESS);
+  EXPECT_EQ(channel_manager.GetChannel(ChannelType::kClient, kRemoteEngine), nullptr);
+  EXPECT_TRUE(channel->IsFinalized());
   EXPECT_FALSE(hixl::TlsManager::GetInstance().IsInitialized());
 }
 
@@ -302,17 +299,6 @@ TEST_F(ChannelMsgHandlerUnitTest, ExchangeConnectInfoUsesCallerTimeout) {
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   EXPECT_GE(elapsed, 40);
   EXPECT_LT(elapsed, 2000);
-}
-
-TEST_F(ChannelMsgHandlerUnitTest, DisconnectResponseUsesCallerTimeout) {
-  const auto connection = hixl::test::Connection(sockets_[0]);
-  const auto start = std::chrono::steady_clock::now();
-  EXPECT_EQ(handler_->ValidateDisconnectResponse(connection, SUCCESS, 50), FAILED);
-  const auto elapsed =
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-  EXPECT_GE(elapsed, 40);
-  EXPECT_LT(elapsed, 2000);
-  EXPECT_EQ(handler_->ValidateDisconnectResponse(connection, FAILED, 50), SUCCESS);
 }
 
 TEST_F(ChannelMsgHandlerUnitTest, ServerReceivesDelayedRequest) {
@@ -364,40 +350,40 @@ TEST_F(ChannelMsgHandlerUnitTest, SerializeConnectInfoWritesAdxlConnectInfo) {
 // Deserialization must stop at msg_len even when the buffer is not null-terminated, so a malformed
 // peer frame can never make the JSON parser scan past the received payload.
 TEST_F(ChannelMsgHandlerUnitTest, DeserializeStopsAtMsgLenWithoutNullTerminator) {
-  const std::string disconnect_json = BuildDisconnectJson();
-  std::vector<char> buffer(disconnect_json.begin(), disconnect_json.end());
+  const std::string connect_json = BuildConnectInfoJson().dump();
+  std::vector<char> buffer(connect_json.begin(), connect_json.end());
   const std::string garbage = "GARBAGE_NOT_JSON";
   buffer.insert(buffer.end(), garbage.begin(), garbage.end());
 
-  ChannelDisconnectInfo info{};
-  EXPECT_EQ(ChannelMsgHandler::Deserialize(buffer.data(), disconnect_json.size(), info), SUCCESS);
+  ChannelConnectInfo info{};
+  EXPECT_EQ(ChannelMsgHandler::Deserialize(buffer.data(), connect_json.size(), info), SUCCESS);
   EXPECT_EQ(info.channel_id, kRemoteEngine);
 }
 
 // MsgHandlerPlugin::RecvMsg appends a null terminator inside the received buffer; passing a msg_len
 // that covers this byte must still parse successfully.
 TEST_F(ChannelMsgHandlerUnitTest, DeserializeAcceptsTrailingNullWithinMsgLen) {
-  const std::string disconnect_json = BuildDisconnectJson();
-  std::vector<char> buffer(disconnect_json.begin(), disconnect_json.end());
+  const std::string connect_json = BuildConnectInfoJson().dump();
+  std::vector<char> buffer(connect_json.begin(), connect_json.end());
   buffer.push_back('\0');
 
-  ChannelDisconnectInfo info{};
+  ChannelConnectInfo info{};
   EXPECT_EQ(ChannelMsgHandler::Deserialize(buffer.data(), buffer.size(), info), SUCCESS);
   EXPECT_EQ(info.channel_id, kRemoteEngine);
 }
 
 TEST_F(ChannelMsgHandlerUnitTest, DeserializeRejectsTruncatedMsgLen) {
-  const std::string disconnect_json = BuildDisconnectJson();
-  ChannelDisconnectInfo info{};
-  EXPECT_EQ(ChannelMsgHandler::Deserialize(disconnect_json.c_str(), disconnect_json.size() - 1, info), PARAM_INVALID);
+  const std::string connect_json = BuildConnectInfoJson().dump();
+  ChannelConnectInfo info{};
+  EXPECT_EQ(ChannelMsgHandler::Deserialize(connect_json.c_str(), connect_json.size() - 1, info), PARAM_INVALID);
 }
 
 TEST_F(ChannelMsgHandlerUnitTest, DeserializeRejectsNullptrAndEmptyMsgLen) {
-  ChannelDisconnectInfo info{};
+  ChannelConnectInfo info{};
   EXPECT_EQ(ChannelMsgHandler::Deserialize(nullptr, 0, info), PARAM_INVALID);
 
-  const std::string disconnect_json = BuildDisconnectJson();
-  EXPECT_EQ(ChannelMsgHandler::Deserialize(disconnect_json.c_str(), 0, info), PARAM_INVALID);
+  const std::string connect_json = BuildConnectInfoJson().dump();
+  EXPECT_EQ(ChannelMsgHandler::Deserialize(connect_json.c_str(), 0, info), PARAM_INVALID);
 }
 
 TEST_F(ChannelMsgHandlerUnitTest, ProcessDisconnectRequestRejectsInvalidMsg) {
@@ -631,5 +617,109 @@ TEST_F(ChannelMsgHandlerUnitTest, PeerCertFingerprintSkippedWithoutTlsVerificati
   std::string fingerprint = "stale";
   EXPECT_EQ(handler_->GetPeerCertFingerprint(connection, fingerprint), SUCCESS);
   EXPECT_TRUE(fingerprint.empty());
+}
+
+TEST_F(ChannelMsgHandlerUnitTest, ProcessDisconnectRequestAlwaysRejectsShortConnectionDisconnect) {
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kRemoteEngine;
+  auto victim = std::make_shared<CommChannel>(info);
+  channel_manager_.channels_[{ChannelType::kServer, kRemoteEngine}] = victim;
+  HIXL_MAKE_GUARD(clear_channels, ([this]() { channel_manager_.channels_.clear(); }));
+
+  // Any short-connection disconnect request must be rejected without touching the active server channel;
+  // ADXL channels disconnect exclusively over their established control long connection (or on EOF).
+  int forged_fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, forged_fds), 0);
+  HIXL_MAKE_GUARD(close_forged, ([&forged_fds]() {
+                    close(forged_fds[0]);
+                    close(forged_fds[1]);
+                  }));
+  bool keep_connection = true;
+  const std::string forged_json = BuildDisconnectJson();
+  EXPECT_EQ(handler_->ProcessDisconnectRequest(hixl::test::Connection(forged_fds[0]), forged_json.c_str(),
+                                               forged_json.size(), keep_connection),
+            PARAM_INVALID);
+  EXPECT_FALSE(keep_connection);
+  EXPECT_EQ(channel_manager_.GetChannel(ChannelType::kServer, kRemoteEngine), victim);
+  EXPECT_FALSE(victim->IsFinalized());
+}
+
+TEST_F(ChannelMsgHandlerUnitTest, ProcessConnectRequestRejectsHijackingLiveChannelWithoutTls) {
+  int live_fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, live_fds), 0);
+  HIXL_MAKE_GUARD(close_live, ([&live_fds]() {
+                    close(live_fds[0]);
+                    close(live_fds[1]);
+                  }));
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kRemoteEngine;
+  auto victim = std::make_shared<CommChannel>(info);
+  victim->connection_ = hixl::test::Connection(live_fds[0]);
+  channel_manager_.channels_[{ChannelType::kServer, kRemoteEngine}] = victim;
+  HIXL_MAKE_GUARD(clear_channels, ([this, &victim]() {
+                    victim->connection_.reset();
+                    channel_manager_.channels_.clear();
+                  }));
+
+  const std::string connect_json = BuildConnectInfoJson().dump();
+  bool keep_connection = true;
+  EXPECT_EQ(handler_->ProcessConnectRequest(hixl::test::Connection(sockets_[0]), connect_json.c_str(),
+                                            connect_json.size(), keep_connection),
+            PARAM_INVALID);
+  EXPECT_EQ(channel_manager_.GetChannel(ChannelType::kServer, kRemoteEngine), victim);
+  EXPECT_FALSE(victim->IsFinalized());
+
+  // Server must reply with kStatus (error), NOT kConnect (no local_comm_res_/addrs leaked).
+  int32_t msg_type = 0;
+  std::vector<char> resp_body;
+  ASSERT_EQ(llm::MsgHandlerPlugin::RecvMsg(hixl::test::Connection(sockets_[1]), msg_type, resp_body, kTimeoutMs),
+            ge::SUCCESS);
+  EXPECT_EQ(msg_type, static_cast<int32_t>(ChannelMsgType::kStatus));
+}
+
+TEST_F(ChannelMsgHandlerUnitTest, ValidateExistingServerChannelAllowsReplacingDeadPeerWithoutTls) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kRemoteEngine;
+  auto channel = std::make_shared<CommChannel>(info);
+  channel->connection_ = hixl::test::Connection(fds[0]);
+  channel_manager_.channels_[{ChannelType::kServer, kRemoteEngine}] = channel;
+  HIXL_MAKE_GUARD(cleanup, ([&]() {
+                    channel->connection_.reset();
+                    channel_manager_.channels_.clear();
+                    close(fds[0]);
+                  }));
+
+  EXPECT_EQ(handler_->ValidateExistingServerChannel(kRemoteEngine, ""), PARAM_INVALID);
+  // Simulate peer process crash / Finalize closing the TCP socket (FIN).
+  close(fds[1]);
+  EXPECT_EQ(handler_->ValidateExistingServerChannel(kRemoteEngine, ""), SUCCESS);
+}
+
+TEST_F(ChannelMsgHandlerUnitTest, DisconnectResponseCallbackIgnoresMismatchedChannel) {
+  ASSERT_EQ(handler_->SetupChannelManagerCallbacks(), SUCCESS);
+  constexpr uint64_t kReqId = 77U;
+  auto pending = std::make_shared<PendingDisconnectRequest>();
+  pending->expected_channel_id = kRemoteEngine;
+  handler_->pending_disconnect_requests_[kReqId] = pending;
+  HIXL_MAKE_GUARD(clear_pending, ([this]() { handler_->pending_disconnect_requests_.clear(); }));
+
+  RequestDisconnectResp resp{};
+  resp.req_id = kReqId;
+  resp.channel_id = kRemoteEngine;
+  resp.can_disconnect = true;
+  resp.error_code = 0U;
+
+  // Mismatched source channel must be ignored.
+  channel_manager_.disconnect_response_callback_("127.0.0.1:29999", resp);
+  EXPECT_FALSE(pending->received);
+
+  // Matching source channel wakes the pending request.
+  channel_manager_.disconnect_response_callback_(kRemoteEngine, resp);
+  EXPECT_TRUE(pending->received);
 }
 }  // namespace adxl

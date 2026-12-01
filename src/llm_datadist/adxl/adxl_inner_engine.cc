@@ -192,10 +192,15 @@ Status AdxlInnerEngine::Initialize(const std::map<AscendString, AscendString> &o
   channel_manager_.SetAutoConnect(auto_connect_);
   channel_manager_.SetSlotPool(slot_pool_.get());
   channel_manager_.SetFailFastEnabled(auto_connect_ || !user_config_channel_pool_);
-  channel_manager_.RegisterNotifyAckCallback([this](uint64_t req_id) {
+  channel_manager_.RegisterNotifyAckCallback([this](const std::string &channel_id, uint64_t req_id) {
     std::lock_guard<std::mutex> lock(notify_mutex_);
-    notify_ack_ready_[req_id] = true;
-    notify_cv_.notify_all();  // Notify all waiting threads, but only the one with matching req_id will continue
+    auto it = notify_ack_ready_.find(req_id);
+    if (it == notify_ack_ready_.end() || it->second.channel_id != channel_id) {
+      LLMLOGW("Ignore notify ack with mismatched or unknown channel:%s, req_id:%lu.", channel_id.c_str(), req_id);
+      return;
+    }
+    it->second.ready = true;
+    notify_cv_.notify_all();
   });
 
   StatisticManager::GetInstance().StartPeriodicDumpIfNeeded();
@@ -619,6 +624,14 @@ Status AdxlInnerEngine::SendNotify(const AscendString &remote_engine, const Noti
   notify_msg.req_id = next_notify_id_++;
   notify_msg.name = notify.name.GetString();
   notify_msg.notify_msg = notify.notify_msg.GetString();
+  {
+    std::lock_guard<std::mutex> lock(notify_mutex_);
+    notify_ack_ready_[notify_msg.req_id] = PendingNotifyAck{remote_engine.GetString(), false};
+  }
+  LLM_MAKE_GUARD(erase_notify_ack, ([this, req_id = notify_msg.req_id]() {
+                   std::lock_guard<std::mutex> lock(notify_mutex_);
+                   notify_ack_ready_.erase(req_id);
+                 }));
 
   auto send_callback = [&notify_msg, timeout_in_millis](const hixl::CtrlMsgPluginPtr &connection) -> Status {
     return ControlMsgHandler::SendMsg(connection, ControlMsgType::kNotify, notify_msg, timeout_in_millis);
@@ -628,12 +641,10 @@ Status AdxlInnerEngine::SendNotify(const AscendString &remote_engine, const Noti
   auto wait_result =
       notify_cv_.wait_for(lock, std::chrono::milliseconds(timeout_in_millis), [this, req_id = notify_msg.req_id] {
         auto it_ready = notify_ack_ready_.find(req_id);
-        return (it_ready != notify_ack_ready_.end() && it_ready->second);
+        return (it_ready != notify_ack_ready_.end() && it_ready->second.ready);
       });
 
-  Status result_status = wait_result ? SUCCESS : TIMEOUT;
-  notify_ack_ready_.erase(notify_msg.req_id);
-  return result_status;
+  return wait_result ? SUCCESS : TIMEOUT;
 }
 
 Status AdxlInnerEngine::GetNotifies(std::vector<NotifyDesc> &notifies) const {

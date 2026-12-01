@@ -26,6 +26,8 @@
 namespace llm {
 constexpr int32_t kServerReadTimeoutMs = 60000;
 
+enum class MsgFrameStatus { kNeedMore, kReady, kFatal };
+
 using ConnectedProcess = std::function<void(const hixl::CtrlMsgPluginPtr &connection, bool &keep_connection)>;
 class MsgHandlerPlugin {
  public:
@@ -38,6 +40,8 @@ class MsgHandlerPlugin {
   static ge::Status SendMsg(const hixl::CtrlMsgPluginPtr &connection, int32_t msg_type, const std::string &msg_str);
   static ge::Status RecvMsg(const hixl::CtrlMsgPluginPtr &connection, int32_t &msg_type, std::vector<char> &msg,
                             int32_t timeout_ms);
+  // Consume one frame from a partial buffer. kNeedMore leaves pending unchanged.
+  static MsgFrameStatus TryDecodeMsg(std::vector<uint8_t> &pending, int32_t &msg_type, std::vector<char> &msg);
 
  private:
   void ListenClose();

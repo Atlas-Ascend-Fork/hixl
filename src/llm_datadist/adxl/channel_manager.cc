@@ -236,9 +236,13 @@ Status ChannelManager::HandleSocketEvent(int32_t fd) {
 }
 
 void ChannelManager::CleanupUnusableChannel(const ChannelPtr &channel) {
+  if (CompletePeerDisconnect(channel)) {
+    return;
+  }
   const auto connection = channel->Connection();
+  const bool server_peer_closed = (channel->GetChannelType() == ChannelType::kServer) && channel->IsPeerDisconnected();
   // DestroyChannel takes fd_mutex_; callers must release it before owner cleanup.
-  if (connection != nullptr && !connection->IsUsable()) {
+  if ((connection != nullptr && !connection->IsUsable()) || server_peer_closed) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = channels_.find({channel->GetChannelType(), channel->GetChannelId()});
     if (it == channels_.end() || it->second != channel) {
@@ -248,6 +252,43 @@ void ChannelManager::CleanupUnusableChannel(const ChannelPtr &channel) {
                     "Failed to destroy channel with unusable control connection, channel:%s",
                     channel->GetChannelId().c_str());
   }
+}
+
+bool ChannelManager::CompletePeerDisconnect(const ChannelPtr &channel) {
+  uint64_t req_id = 0U;
+  if (!channel->TakePendingDisconnectReqId(req_id)) {
+    return false;
+  }
+  hixl::CtrlMsgPluginPtr conn;
+  Status destroy_ret = SUCCESS;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = channels_.find({channel->GetChannelType(), channel->GetChannelId()});
+    if (it != channels_.end() && it->second == channel) {
+      conn = channel->DetachConnection();
+      destroy_ret = channel->Finalize();
+      channels_.erase(it);
+      const bool is_client = (channel->GetChannelType() == ChannelType::kClient);
+      StatisticManager::GetInstance().RemoveStatisticChannel(channel->GetChannelId(), is_client);
+    } else {
+      conn = channel->DetachConnection();
+    }
+  }
+  if (conn != nullptr) {
+    ChannelDisconnectResp resp{};
+    resp.channel_id = channel->GetChannelId();
+    resp.req_id = req_id;
+    resp.error_code = static_cast<uint32_t>(destroy_ret);
+    const Status send_ret = ControlMsgHandler::SendMsg(conn, ControlMsgType::kDisconnectResp, resp, kSendMsgTimeout);
+    if (send_ret != SUCCESS) {
+      LLMLOGW("Failed to send channel disconnect response, channel:%s, req_id:%lu, ret:%u.",
+              channel->GetChannelId().c_str(), req_id, send_ret);
+    }
+    (void)conn->Close();
+  }
+  LLMLOGI("Completed peer-initiated long-connection disconnect, channel:%s, req_id:%lu, ret:%u.",
+          channel->GetChannelId().c_str(), req_id, destroy_ret);
+  return true;
 }
 
 Status ChannelManager::HandleSocketEventLocked(int32_t fd) {
@@ -266,6 +307,13 @@ Status ChannelManager::HandleSocketEventLocked(int32_t fd) {
   return ret;
 }
 
+void ChannelManager::NotifyConnectionBroken(const ChannelPtr &channel) const {
+  channel->MarkPeerDisconnected();
+  if (channel->GetChannelType() == ChannelType::kClient && channel_closed_callback_) {
+    channel_closed_callback_(channel->GetChannelId());
+  }
+}
+
 Status ChannelManager::HandleReadEvent(const ChannelPtr &channel) const {
   int fd = channel->GetFd();
   if (channel->recv_buffer_.size() < channel->bytes_received_ + kRecvChunkSize) {
@@ -278,6 +326,7 @@ Status ChannelManager::HandleReadEvent(const ChannelPtr &channel) const {
                            channel->GetChannelId().c_str(), static_cast<uint32_t>(recv_ret));
   if (n == 0) {
     LLMLOGI("Connection closed by peer, fd: %d, channel:%s.", fd, channel->GetChannelId().c_str());
+    NotifyConnectionBroken(channel);
     ResetRecvState(channel);
     return FAILED;
   }
@@ -286,6 +335,7 @@ Status ChannelManager::HandleReadEvent(const ChannelPtr &channel) const {
       return SUCCESS;
     }
     LLMLOGE(FAILED, "recv error on channel:%s, errno:%s", channel->GetChannelId().c_str(), strerror(errno));
+    NotifyConnectionBroken(channel);
     ResetRecvState(channel);
     return FAILED;
   }
@@ -301,17 +351,20 @@ Status ChannelManager::ProcessReceivedData(const ChannelPtr &channel) const {
       }
       auto *header = llm::PtrToPtr<char, ProtocolHeader>(channel->recv_buffer_.data());
       const auto validate_ret = ValidateProtocolHeader(*header, channel->GetChannelId());
-      if (validate_ret != SUCCESS) {
+      if (validate_ret != SUCCESS || header->body_size < sizeof(ControlMsgType)) {
+        NotifyConnectionBroken(channel);
         ResetRecvState(channel);
-        return validate_ret;
+        return FAILED;
       }
       channel->expected_body_size_ = header->body_size;
       channel->recv_state_ = RecvState::WAITING_FOR_BODY;
-
       if (channel->bytes_received_ > sizeof(ProtocolHeader)) {
         const size_t remaining = channel->bytes_received_ - sizeof(ProtocolHeader);
-        ADXL_CHK_STATUS_RET(ShiftRecvBuffer(channel, sizeof(ProtocolHeader), remaining),
-                            "Failed to shift recv buffer after header on channel:%s.", channel->GetChannelId().c_str());
+        if (ShiftRecvBuffer(channel, sizeof(ProtocolHeader), remaining) != SUCCESS) {
+          NotifyConnectionBroken(channel);
+          ResetRecvState(channel);
+          return FAILED;
+        }
       } else {
         channel->bytes_received_ = 0;
       }
@@ -322,14 +375,21 @@ Status ChannelManager::ProcessReceivedData(const ChannelPtr &channel) const {
       }
       const auto handle_ret = HandleControlMessage(channel);
       if (handle_ret != SUCCESS) {
-        ResetRecvState(channel);
-        return handle_ret;
+        if (channel->HasPendingDisconnect()) {
+          ResetRecvState(channel);
+          return handle_ret;
+        }
+        // Frame boundaries were valid; drop only this message instead of tearing down a healthy channel.
+        LLMLOGW("Failed to handle control msg on channel:%s, ret:%u, dropping frame.", channel->GetChannelId().c_str(),
+                handle_ret);
       }
-
       if (channel->bytes_received_ > channel->expected_body_size_) {
         const size_t remaining = channel->bytes_received_ - channel->expected_body_size_;
-        ADXL_CHK_STATUS_RET(ShiftRecvBuffer(channel, channel->expected_body_size_, remaining),
-                            "Failed to shift recv buffer after body on channel:%s.", channel->GetChannelId().c_str());
+        if (ShiftRecvBuffer(channel, channel->expected_body_size_, remaining) != SUCCESS) {
+          NotifyConnectionBroken(channel);
+          ResetRecvState(channel);
+          return FAILED;
+        }
         channel->recv_state_ = RecvState::WAITING_FOR_HEADER;
       } else {
         channel->bytes_received_ = 0;
@@ -366,6 +426,10 @@ Status ChannelManager::HandleControlMessage(const ChannelPtr &channel) const {
       return HandleRequestDisconnectMessage(channel, msg_str);
     case ControlMsgType::kRequestDisconnectResp:
       return HandleRequestDisconnectRespMessage(channel, msg_str);
+    case ControlMsgType::kDisconnect:
+      return HandleDisconnectMessage(channel, msg_str);
+    case ControlMsgType::kDisconnectResp:
+      return HandleDisconnectRespMessage(channel, msg_str);
     default:
       LLMLOGW("Unsupported msg type: %d", static_cast<int>(msg_type));
       return SUCCESS;
@@ -461,6 +525,9 @@ Status ChannelManager::HandleRequestDisconnectMessage(const ChannelPtr &channel,
 Status ChannelManager::HandleNotifyMessage(const ChannelPtr &channel, const std::string &msg_str) const {
   NotifyMsg notify_msg{};
   ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.c_str(), notify_msg), "Failed to deserialize notify msg");
+  const uint64_t req_id = notify_msg.req_id;
+  LLMLOGI("Recv notify msg from channel:%s, req_id:%lu, name:%s, msg:%s", channel->GetChannelId().c_str(), req_id,
+          notify_msg.name.c_str(), notify_msg.notify_msg.c_str());
   {
     std::lock_guard<std::mutex> lock(channel->notify_message_mutex_);
     ADXL_CHK_BOOL_RET_STATUS(channel->notify_messages_.size() < kMaxNotifyStorageSize, FAILED,
@@ -470,11 +537,9 @@ Status ChannelManager::HandleNotifyMessage(const ChannelPtr &channel, const std:
     channel->notify_messages_.push_back(std::move(notify_msg));
   }
 
-  LLMLOGI("Recv notify msg from channel:%s, req_id:%lu, name:%s, msg:%s", channel->GetChannelId().c_str(),
-          notify_msg.req_id, notify_msg.name.c_str(), notify_msg.notify_msg.c_str());
   AckMsg ack_msg;
   ack_msg.channel = channel;
-  ack_msg.req_id = notify_msg.req_id;
+  ack_msg.req_id = req_id;
 
   {
     std::lock_guard<std::mutex> lock(ack_queue_mutex_);
@@ -490,7 +555,7 @@ Status ChannelManager::HandleNotifyAckMessage(const ChannelPtr &channel, const s
   ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.c_str(), ack_msg), "Failed to deserialize notify ack msg");
   LLMLOGI("Recv notify ack from channel:%s, req_id:%lu", channel->GetChannelId().c_str(), ack_msg.req_id);
   if (notify_ack_callback_) {
-    notify_ack_callback_(ack_msg.req_id);
+    notify_ack_callback_(channel->GetChannelId(), ack_msg.req_id);
   }
   return SUCCESS;
 }
@@ -502,7 +567,45 @@ Status ChannelManager::HandleRequestDisconnectRespMessage(const ChannelPtr &chan
   LLMLOGI("Recv disconnect response for channel:%s, req_id=%lu, disconnected=%d", channel->GetChannelId().c_str(),
           resp.req_id, resp.disconnected);
   if (disconnect_response_callback_) {
-    disconnect_response_callback_(resp);
+    disconnect_response_callback_(channel->GetChannelId(), resp);
+  }
+  return SUCCESS;
+}
+
+Status ChannelManager::HandleDisconnectMessage(const ChannelPtr &channel, const std::string &msg_str) const {
+  ChannelDisconnectMsg req_msg{};
+  ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.c_str(), req_msg),
+                      "Failed to deserialize ChannelDisconnectMsg");
+  LLMLOGI("Recv channel disconnect msg on channel:%s, claimed:%s, req_id:%lu.", channel->GetChannelId().c_str(),
+          req_msg.channel_id.c_str(), req_msg.req_id);
+  if (channel->GetChannelType() != ChannelType::kServer || req_msg.channel_id != channel->GetChannelId()) {
+    LLMLOGW("Reject channel disconnect msg: receiving channel:%s (type:%d) mismatches claimed:%s, req_id:%lu.",
+            channel->GetChannelId().c_str(), static_cast<int32_t>(channel->GetChannelType()),
+            req_msg.channel_id.c_str(), req_msg.req_id);
+    ChannelDisconnectResp resp{};
+    resp.channel_id = req_msg.channel_id;
+    resp.req_id = req_msg.req_id;
+    resp.error_code = static_cast<uint32_t>(PARAM_INVALID);
+    resp.error_message = "Requested channel id does not match the receiving server channel";
+    (void)channel->SendControlMsg([&resp](const hixl::CtrlMsgPluginPtr &connection) {
+      return ControlMsgHandler::SendMsg(connection, ControlMsgType::kDisconnectResp, resp, kSendMsgTimeout);
+    });
+    return SUCCESS;
+  }
+  // Defer teardown until fd_mutex_ is released in HandleSocketEvent / ProcessPendingMsg.
+  channel->SetPendingDisconnectReqId(req_msg.req_id);
+  channel->MarkPeerDisconnected();
+  return FAILED;
+}
+
+Status ChannelManager::HandleDisconnectRespMessage(const ChannelPtr &channel, const std::string &msg_str) const {
+  ChannelDisconnectResp resp{};
+  ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.c_str(), resp),
+                      "Failed to deserialize ChannelDisconnectResp");
+  LLMLOGI("Recv channel disconnect resp on channel:%s, req_id:%lu, error_code:%u.", channel->GetChannelId().c_str(),
+          resp.req_id, resp.error_code);
+  if (channel_disconnect_response_callback_) {
+    channel_disconnect_response_callback_(channel->GetChannelId(), resp);
   }
   return SUCCESS;
 }

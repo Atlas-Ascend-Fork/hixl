@@ -11,8 +11,12 @@
 #ifndef CANN_GRAPH_ENGINE_RUNTIME_LLM_DATADIST_V2_LINK_MSG_HANDLER_H_
 #define CANN_GRAPH_ENGINE_RUNTIME_LLM_DATADIST_V2_LINK_MSG_HANDLER_H_
 
-#include <vector>
+#include <atomic>
+#include <map>
 #include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
 #include "llm_datadist/llm_error_codes.h"
 #include "common/llm_inner_types.h"
 #include "comm_entity_manager.h"
@@ -80,11 +84,34 @@ class LinkMsgHandler {
   ge::Status ConnectedProcess(const hixl::CtrlMsgPluginPtr &connection, bool &keep_connection);
   ge::Status ExchangeInfoProcess(const LLMExchangeInfo &peer_exchange_info, int32_t timeout, bool force_link,
                                  const std::string &peer_cert_fingerprint, EntityMemInfoPtr &mem_info_ptr) const;
+  ge::Status ValidateConnectRequestOwner(const LLMExchangeInfo &peer_exchange_info,
+                                         const std::string &requester_fingerprint) const;
+  ge::Status SendServerConnectExchangeInfo(const hixl::CtrlMsgPluginPtr &connection,
+                                           const EntityMemInfoPtr &mem_info_ptr) const;
+  ge::Status StartControlMonitor();
+  void StopControlMonitor();
+  void ControlMonitorLoop();
+  ge::Status RegisterServerControlConnection(uint64_t remote_cluster_id, const hixl::CtrlMsgPluginPtr &connection);
+  void RemoveServerControlConnection(uint64_t remote_cluster_id, const hixl::CtrlMsgPluginPtr &connection);
+  bool CloseServerControlConnection(uint64_t remote_cluster_id) const;
+  // Drop epoll ownership without closing. The accept path still owns the socket.
+  void DetachServerControlConnection(uint64_t remote_cluster_id, const hixl::CtrlMsgPluginPtr &connection);
+  bool IsServerControlConnectionAlive(uint64_t remote_cluster_id) const;
+  bool IsClientControlConnectionAlive(uint64_t remote_cluster_id) const;
+  void HandleServerControlEvent(int32_t fd, uint32_t events);
+  void HandleServerLongConnMessage(uint64_t bound_cluster_id, const hixl::CtrlMsgPluginPtr &connection,
+                                   int32_t msg_type, const std::vector<char> &msg, bool &keep_open);
+  void StoreClientControlConnection(const std::string &peer_key, uint64_t remote_cluster_id,
+                                    const hixl::CtrlMsgPluginPtr &connection) const;
+  hixl::CtrlMsgPluginPtr TakeClientControlConnection(uint64_t remote_cluster_id, const std::string &peer_key) const;
+  void CloseClientControlConnection(const ClusterInfo &cluster) const;
+  void CloseAllClientControlConnections() const;
   ge::Status GenerateRankInfo(const std::string &peer_comm_res, std::string &rank_table, int32_t &local_rank_id,
                               int32_t &peer_rank_id) const;
   ge::Status DisconnectInfoProcess(const LLMDisconnectInfo &peer_disconnect_info) const;
   ge::Status ProcessDisconnectRequest(const hixl::CtrlMsgPluginPtr &connection, const std::vector<char> &msg) const;
-  ge::Status ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection, const std::vector<char> &msg);
+  ge::Status ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection, const std::vector<char> &msg,
+                                   bool &keep_connection);
   // Reads the peer certificate fingerprint when TLS peer verification is enabled; returns SUCCESS with an
   // empty fingerprint when identity is not enforced. The error code and log fields live here so both daemon
   // entry points stay consistent.
@@ -115,6 +142,20 @@ class LinkMsgHandler {
   std::string local_ip_;
   std::string local_comm_res_;
   GetMemHandles mem_handles_callback_;
+  int32_t ctrl_epoll_fd_{-1};
+  int32_t ctrl_wakeup_fd_{-1};
+  std::atomic<bool> ctrl_monitor_running_{false};
+  std::thread ctrl_monitor_thread_;
+  struct ServerControlSlot {
+    uint64_t cluster_id{0U};
+    hixl::CtrlMsgPluginPtr connection;
+    std::vector<uint8_t> rx_buf;
+  };
+  mutable std::mutex ctrl_conn_mutex_;
+  mutable std::map<uint64_t, hixl::CtrlMsgPluginPtr> server_connections_;
+  mutable std::map<int32_t, ServerControlSlot> fd_to_server_conn_;
+  mutable std::map<std::string, hixl::CtrlMsgPluginPtr> client_connections_;
+  mutable std::map<uint64_t, std::string> client_cluster_to_peer_key_;
 };
 }  // namespace llm
 #endif  // CANN_GRAPH_ENGINE_RUNTIME_LLM_DATADIST_V2_LINK_MSG_HANDLER_H_

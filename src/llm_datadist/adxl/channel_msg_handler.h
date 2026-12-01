@@ -57,9 +57,18 @@ struct EvictItem {
 };
 
 struct PendingDisconnectRequest {
+  std::string expected_channel_id;
   std::condition_variable cv;
   bool received{false};
   RequestDisconnectResp resp;
+};
+
+struct PendingChannelDisconnectRequest {
+  std::string expected_channel_id;
+  std::condition_variable cv;
+  bool received{false};
+  bool connection_closed{false};
+  ChannelDisconnectResp resp;
 };
 
 using CallbackProcessor = std::function<Status(const hixl::CtrlMsgPluginPtr &connection, const char *msg,
@@ -114,6 +123,12 @@ class ChannelMsgHandler {
                         int32_t &peer_rank_id) const;
   Status ConnectInfoProcess(const ChannelConnectInfo &peer_channel_info, int32_t timeout, bool is_client,
                             const std::string &peer_cert_fingerprint = "");
+  Status ValidateExistingServerChannel(const std::string &channel_id, const std::string &peer_cert_fingerprint) const;
+  Status DisconnectOverLongConnection(const ChannelPtr &channel, const std::string &remote_engine,
+                                      int32_t timeout_in_millis);
+  Status WaitLongConnectionDisconnect(const ChannelPtr &channel, const std::string &remote_engine,
+                                      int32_t timeout_in_millis, Status &send_status, bool &received, bool &conn_closed,
+                                      ChannelDisconnectResp &resp);
   Status ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len,
                                bool &keep_connection);
   Status DisconnectInfoProcess(ChannelType channel_type, const ChannelDisconnectInfo &peer_disconnect_info);
@@ -138,19 +153,12 @@ class ChannelMsgHandler {
                        hixl::CtrlMsgPluginPtr &connection) const;
   Status ExchangeConnectInfo(const hixl::CtrlMsgPluginPtr &connection, int32_t timeout_in_millis,
                              ChannelConnectInfo &peer_connect_info) const;
-  Status PrepareDisconnect(const std::string &remote_engine, int32_t timeout_in_millis,
-                           hixl::CtrlMsgPluginPtr &connection) const;
-  Status CheckPrepareDisconnectResult(Status prepare_ret, const std::string &remote_engine,
-                                      int32_t timeout_in_millis) const;
-  void SendDisconnectRequest(const hixl::CtrlMsgPluginPtr &connection, Status &send_status) const;
   Status CleanupDisconnectResources(const std::string &remote_engine) const;
   // Reads the peer TLS certificate fingerprint when TLS peer verification is enabled. Returns SUCCESS with
   // an empty fingerprint when TLS is disabled.
   Status GetPeerCertFingerprint(const hixl::CtrlMsgPluginPtr &connection, std::string &fingerprint) const;
   // Two daemon connections belong to the same peer only when both record a non-empty, equal fingerprint.
   static bool PeerFingerprintMatches(const std::string &recorded, const std::string &provided);
-  Status ValidateDisconnectResponse(const hixl::CtrlMsgPluginPtr &connection, Status send_status,
-                                    int32_t timeout_ms) const;
   Status InitChannelPool();
 
   int32_t GetTotalChannelCount() const;
@@ -178,6 +186,7 @@ class ChannelMsgHandler {
   std::thread eviction_thread_;
   std::mutex pending_req_mutex_;
   std::map<uint64_t, std::shared_ptr<PendingDisconnectRequest>> pending_disconnect_requests_;
+  std::map<uint64_t, std::shared_ptr<PendingChannelDisconnectRequest>> pending_channel_disconnects_;
   std::atomic<uint64_t> next_req_id_{1};
 
   std::string listen_info_;

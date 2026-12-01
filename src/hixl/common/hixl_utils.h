@@ -123,6 +123,15 @@ const char *IntraRoceEnableStatusStr();
 int32_t GetHcommVersion();
 bool IsHcommConfigurableTransferSupported();
 
+// Non-blocking liveness probe on a connected socket fd (returns false on EOF, peer close, or socket error).
+bool IsSocketPeerAlive(int32_t fd);
+// Probe an idle control connection after 60s, then every 10s, and drop it after 6 failed probes.
+// Returns FAILED when fd is invalid or any setsockopt fails. Callers that only need best-effort may ignore it.
+constexpr int32_t kTcpKeepIdleSec = 60;
+constexpr int32_t kTcpKeepIntvlSec = 10;
+constexpr int32_t kTcpKeepCnt = 6;
+Status EnableTcpKeepAlive(int32_t fd);
+
 class TemporaryRtContext {
  public:
   explicit TemporaryRtContext(aclrtContext context);

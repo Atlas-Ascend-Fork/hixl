@@ -196,6 +196,40 @@ ge::Status MsgHandlerPlugin::RecvMsg(const hixl::CtrlMsgPluginPtr &connection, i
   return ge::SUCCESS;
 }
 
+MsgFrameStatus MsgHandlerPlugin::TryDecodeMsg(std::vector<uint8_t> &pending, int32_t &msg_type,
+                                              std::vector<char> &msg) {
+  constexpr size_t kMagicBytes = sizeof(uint32_t);
+  constexpr size_t kLengthBytes = sizeof(uint64_t);
+  constexpr size_t kHeaderBytes = kMagicBytes + kLengthBytes;
+  constexpr size_t kMaxLength = 1ULL << 20;
+  if (pending.size() < kHeaderBytes) {
+    return MsgFrameStatus::kNeedMore;
+  }
+  uint32_t magic = 0U;
+  uint64_t length = 0U;
+  (void)memcpy(&magic, pending.data(), sizeof(magic));
+  (void)memcpy(&length, pending.data() + kMagicBytes, sizeof(length));
+  if (magic != kMagicNumber || length < sizeof(int32_t) || length > kMaxLength) {
+    return MsgFrameStatus::kFatal;
+  }
+  const size_t frame_bytes = kHeaderBytes + static_cast<size_t>(length);
+  if (pending.size() < frame_bytes) {
+    return MsgFrameStatus::kNeedMore;
+  }
+  int32_t type = 0;
+  (void)memcpy(&type, pending.data() + kHeaderBytes, sizeof(type));
+  const size_t body_bytes = static_cast<size_t>(length) - sizeof(int32_t);
+  msg.resize(body_bytes + 1U);
+  if (body_bytes > 0U) {
+    (void)memcpy(msg.data(), pending.data() + kHeaderBytes + sizeof(type), body_bytes);
+  }
+  msg[body_bytes] = '\0';
+  using Diff = std::vector<uint8_t>::difference_type;
+  pending.erase(pending.begin(), pending.begin() + static_cast<Diff>(frame_bytes));
+  msg_type = type;
+  return MsgFrameStatus::kReady;
+}
+
 MsgHandlerPlugin::~MsgHandlerPlugin() {
   if (listener_running_) {
     Finalize();

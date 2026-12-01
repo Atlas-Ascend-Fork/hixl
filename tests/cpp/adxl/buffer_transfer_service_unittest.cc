@@ -435,4 +435,55 @@ TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsBufferLensOverflow) {
   resp.total_buffer_len = 0U;
   EXPECT_EQ(service_->HandleBufferResp(channel, resp), PARAM_INVALID);
 }
+
+TEST_F(BufferTransferServiceUTest, ValidatePeerBufferReqRejectsNullAndOverflowDstAddrs) {
+  BufferReq null_req{};
+  null_req.transfer_type = TransferType::kWriteH2RH;
+  null_req.dst_addrs = {0U};
+  null_req.buffer_lens = {64U};
+  null_req.total_buffer_len = 64U;
+  EXPECT_EQ(service_->ValidatePeerBufferReq(null_req), PARAM_INVALID);
+
+  BufferReq overflow_req{};
+  overflow_req.transfer_type = TransferType::kWriteH2RH;
+  overflow_req.dst_addrs = {std::numeric_limits<uintptr_t>::max() - 16U};
+  overflow_req.buffer_lens = {64U};
+  overflow_req.total_buffer_len = 64U;
+  EXPECT_EQ(service_->ValidatePeerBufferReq(overflow_req), PARAM_INVALID);
+}
+
+TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsMismatchedChannelAndTransferType) {
+  auto channel_a = CreateChannel();
+  ChannelInfo other_info{};
+  other_info.channel_id = "other_attacker_channel";
+  auto channel_b = std::make_shared<CommChannel>(other_info);
+
+  void *fake_buf = reinterpret_cast<void *>(0x4000);
+  service_->buff_addr_idles_.resize(1U);
+  service_->buff_addr_idles_[0U][fake_buf] = false;
+  service_->req_id_buffers_[88U].insert(fake_buf);
+  service_->req_buffer_contexts_[{88U, fake_buf}] =
+      BufferTransferService::BufferReqContext{channel_a, TransferType::kWriteH2RH, {}, {64U}, 64U};
+
+  BufferResp resp{};
+  resp.req_id = 88U;
+  resp.buffer_addr = reinterpret_cast<uintptr_t>(fake_buf);
+  resp.transfer_type = TransferType::kWriteH2RH;
+  resp.timeout = 10000U;
+
+  // Cross-channel response must be rejected.
+  EXPECT_EQ(service_->HandleBufferResp(channel_b, resp), PARAM_INVALID);
+  EXPECT_EQ(service_->req_id_buffers_[88U].count(fake_buf), 1U);
+
+  // Mismatched transfer_type on the same channel must be rejected.
+  resp.transfer_type = TransferType::kReadRH2H;
+  EXPECT_EQ(service_->HandleBufferResp(channel_a, resp), PARAM_INVALID);
+  EXPECT_EQ(service_->req_id_buffers_[88U].count(fake_buf), 1U);
+
+  // Matching channel and transfer_type succeeds and clears context.
+  resp.transfer_type = TransferType::kWriteH2RH;
+  EXPECT_EQ(service_->HandleBufferResp(channel_a, resp), SUCCESS);
+  EXPECT_EQ(service_->req_id_buffers_[88U].count(fake_buf), 0U);
+  EXPECT_EQ(service_->req_buffer_contexts_.count({88U, fake_buf}), 0U);
+}
 }  // namespace adxl

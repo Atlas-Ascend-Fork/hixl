@@ -9,6 +9,12 @@
  */
 
 #include "link_msg_handler.h"
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include "nlohmann/json.hpp"
 #include "llm_datadist/llm_datadist.h"
 #include "common/def_types.h"
@@ -27,6 +33,53 @@ constexpr const char kOptionRdmaTrafficClass[] = "llm.RdmaTrafficClass";
 constexpr const char kOptionRdmaServiceLevel[] = "llm.RdmaServiceLevel";
 constexpr uint64_t kDefaultReqBufferSize = 112U * 1024U;
 constexpr uint64_t kDefaultRespBufferSize = 16U * 1024U;
+constexpr int32_t kMaxControlEpollEvents = 32;
+constexpr size_t kMaxControlRxBytes = sizeof(uint32_t) + sizeof(uint64_t) + (1ULL << 20);
+
+enum class ControlReadResult { kOpen, kPeerClosed, kIoError };
+
+bool SetControlSocketNonBlocking(int32_t fd) {
+  const int flags = fcntl(fd, F_GETFL, 0);
+  if (flags < 0) {
+    return false;
+  }
+  return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+ControlReadResult DrainAvailable(const hixl::CtrlMsgPluginPtr &connection, std::vector<uint8_t> &rx_buf) {
+  constexpr size_t kChunkBytes = 4096U;
+  uint8_t chunk[kChunkBytes];
+  bool retried_pending = false;
+  while (true) {
+    ssize_t nread = -1;
+    const auto ret = connection->Recv(chunk, sizeof(chunk), nread);
+    if (ret != hixl::SUCCESS) {
+      return ControlReadResult::kIoError;
+    }
+    if (nread > 0) {
+      retried_pending = false;
+      if (rx_buf.size() + static_cast<size_t>(nread) > kMaxControlRxBytes) {
+        return ControlReadResult::kIoError;
+      }
+      rx_buf.insert(rx_buf.end(), chunk, chunk + nread);
+      continue;
+    }
+    if (nread == 0) {
+      return ControlReadResult::kPeerClosed;
+    }
+    if (errno == EINTR) {
+      continue;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      if (connection->HasPending() && !retried_pending) {
+        retried_pending = true;
+        continue;
+      }
+      return ControlReadResult::kOpen;
+    }
+    return ControlReadResult::kIoError;
+  }
+}
 
 ge::Status ParseControlTlsConfig(const std::string &text, hixl::TlsConfig &config) {
   try {
@@ -228,7 +281,8 @@ ge::Status LinkMsgHandler::InitializeControlListener(const std::map<ge::AscendSt
 }
 
 void LinkMsgHandler::Finalize() {
-  handler_plugin_.Finalize();
+  (void)StopDaemon();
+  CloseAllClientControlConnections();
   if (tls_initialized_) {
     tls_initialized_ = false;
     hixl::TlsManager::GetInstance().Finalize();
@@ -237,15 +291,115 @@ void LinkMsgHandler::Finalize() {
   cache_manager_ = nullptr;
 }
 
+ge::Status LinkMsgHandler::StartControlMonitor() {
+  if (ctrl_monitor_running_.load(std::memory_order_acquire)) {
+    return ge::SUCCESS;
+  }
+  ctrl_epoll_fd_ = epoll_create1(EPOLL_CLOEXEC);
+  LLM_CHK_BOOL_RET_STATUS(ctrl_epoll_fd_ >= 0, ge::FAILED, "Failed to create control epoll fd, errno:%d, msg:%s.",
+                          errno, strerror(errno));
+  ctrl_wakeup_fd_ = eventfd(0U, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (ctrl_wakeup_fd_ < 0) {
+    LLMLOGE(ge::FAILED, "Failed to create control wakeup eventfd, errno:%d, msg:%s.", errno, strerror(errno));
+    (void)close(ctrl_epoll_fd_);
+    ctrl_epoll_fd_ = -1;
+    return ge::FAILED;
+  }
+  struct epoll_event ev {};
+  ev.events = EPOLLIN;
+  ev.data.fd = ctrl_wakeup_fd_;
+  if (epoll_ctl(ctrl_epoll_fd_, EPOLL_CTL_ADD, ctrl_wakeup_fd_, &ev) != 0) {
+    LLMLOGE(ge::FAILED, "Failed to add wakeup fd to control epoll, errno:%d, msg:%s.", errno, strerror(errno));
+    (void)close(ctrl_wakeup_fd_);
+    ctrl_wakeup_fd_ = -1;
+    (void)close(ctrl_epoll_fd_);
+    ctrl_epoll_fd_ = -1;
+    return ge::FAILED;
+  }
+  ctrl_monitor_running_.store(true, std::memory_order_release);
+  ctrl_monitor_thread_ = std::thread([this]() { ControlMonitorLoop(); });
+  return ge::SUCCESS;
+}
+
+void LinkMsgHandler::StopControlMonitor() {
+  ctrl_monitor_running_.store(false, std::memory_order_release);
+  if (ctrl_wakeup_fd_ >= 0) {
+    const uint64_t wake_val = 1ULL;
+    const ssize_t written = write(ctrl_wakeup_fd_, &wake_val, sizeof(wake_val));
+    if (written < 0 && errno != EAGAIN && errno != EINTR) {
+      LLMLOGW("Failed to write control wakeup fd:%d, errno:%d, msg:%s.", ctrl_wakeup_fd_, errno, strerror(errno));
+    }
+  }
+  if (ctrl_monitor_thread_.joinable()) {
+    ctrl_monitor_thread_.join();
+  }
+  std::vector<hixl::CtrlMsgPluginPtr> to_close;
+  {
+    std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+    for (auto &entry : server_connections_) {
+      to_close.push_back(std::move(entry.second));
+    }
+    server_connections_.clear();
+    fd_to_server_conn_.clear();
+    if (ctrl_wakeup_fd_ >= 0) {
+      (void)close(ctrl_wakeup_fd_);
+      ctrl_wakeup_fd_ = -1;
+    }
+    if (ctrl_epoll_fd_ >= 0) {
+      (void)close(ctrl_epoll_fd_);
+      ctrl_epoll_fd_ = -1;
+    }
+  }
+  for (auto &conn : to_close) {
+    if (conn != nullptr) {
+      (void)conn->Close();
+    }
+  }
+}
+
+void LinkMsgHandler::ControlMonitorLoop() {
+  if (aclrt_context_ != nullptr) {
+    (void)aclrtSetCurrentContext(aclrt_context_);
+  }
+  epoll_event events[kMaxControlEpollEvents]{};
+  while (ctrl_monitor_running_.load(std::memory_order_acquire)) {
+    const int n = epoll_wait(ctrl_epoll_fd_, events, kMaxControlEpollEvents, -1);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      LLMLOGW("Control epoll_wait exited with errno:%d, msg:%s.", errno, strerror(errno));
+      break;
+    }
+    for (int i = 0; i < n; ++i) {
+      const int32_t fd = events[i].data.fd;
+      if (fd == ctrl_wakeup_fd_) {
+        uint64_t drained = 0ULL;
+        const ssize_t nread = read(ctrl_wakeup_fd_, &drained, sizeof(drained));
+        if (nread < 0 && errno != EAGAIN && errno != EINTR) {
+          LLMLOGW("Failed to drain control wakeup fd:%d, errno:%d, msg:%s.", ctrl_wakeup_fd_, errno, strerror(errno));
+        }
+        continue;
+      }
+      HandleServerControlEvent(fd, events[i].events);
+    }
+  }
+}
+
 ge::Status LinkMsgHandler::StartDaemon(const std::string &ip, uint32_t listen_port) {
+  LLM_CHK_STATUS_RET(StartControlMonitor(), "Failed to start control connection monitor");
+  LLM_DISMISSABLE_GUARD(stop_monitor, ([this]() { StopControlMonitor(); }));
   handler_plugin_.RegisterConnectedProcess([this](const hixl::CtrlMsgPluginPtr &connection, bool &keep_connection) {
     (void)ConnectedProcess(connection, keep_connection);
   });
-  return handler_plugin_.StartDaemon(ip, listen_port);
+  LLM_CHK_STATUS_RET(handler_plugin_.StartDaemon(ip, listen_port), "Failed to start link msg daemon");
+  LLM_DISMISS_GUARD(stop_monitor);
+  return ge::SUCCESS;
 }
 
 ge::Status LinkMsgHandler::StopDaemon() {
   handler_plugin_.Finalize();
+  StopControlMonitor();
   return ge::SUCCESS;
 }
 
@@ -285,10 +439,295 @@ ge::Status LinkMsgHandler::GetPeerCertFingerprint(const hixl::CtrlMsgPluginPtr &
   return ge::SUCCESS;
 }
 
-ge::Status LinkMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection,
-                                                 const std::vector<char> &msg) {
-  EntityMemInfoPtr mem_info_ptr = nullptr;
-  LLM_CHK_STATUS_RET(CreateEntityMemInfo(mem_info_ptr), "Failed to create entity mem info");
+ge::Status LinkMsgHandler::RegisterServerControlConnection(uint64_t remote_cluster_id,
+                                                           const hixl::CtrlMsgPluginPtr &connection) {
+  LLM_CHECK_NOTNULL(connection);
+  const int32_t fd = connection->Fd();
+  LLM_CHK_BOOL_RET_STATUS(fd >= 0, ge::FAILED, "Invalid control fd for remote cluster id:%lu.", remote_cluster_id);
+  (void)hixl::EnableTcpKeepAlive(fd);
+  if (!SetControlSocketNonBlocking(fd)) {
+    const int saved_errno = errno;
+    LLMLOGE(ge::FAILED, "Failed to set O_NONBLOCK on server control fd:%d, errno:%d, msg:%s.", fd, saved_errno,
+            strerror(saved_errno));
+    return ge::FAILED;
+  }
+  hixl::CtrlMsgPluginPtr old_conn;
+  bool added = false;
+  {
+    std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+    if (ctrl_epoll_fd_ < 0 || !ctrl_monitor_running_.load(std::memory_order_acquire)) {
+      LLMLOGE(ge::FAILED, "Control monitor is not running, remote cluster id:%lu.", remote_cluster_id);
+    } else {
+      auto old_it = server_connections_.find(remote_cluster_id);
+      if (old_it != server_connections_.end()) {
+        old_conn = std::move(old_it->second);
+        if (old_conn != nullptr && old_conn->Fd() >= 0) {
+          (void)epoll_ctl(ctrl_epoll_fd_, EPOLL_CTL_DEL, old_conn->Fd(), nullptr);
+          fd_to_server_conn_.erase(old_conn->Fd());
+        }
+        server_connections_.erase(old_it);
+      }
+      struct epoll_event ev {};
+      ev.events = EPOLLIN | EPOLLERR | EPOLLHUP;
+#ifdef EPOLLRDHUP
+      ev.events |= EPOLLRDHUP;
+#endif
+      ev.data.fd = fd;
+      if (epoll_ctl(ctrl_epoll_fd_, EPOLL_CTL_ADD, fd, &ev) != 0) {
+        const int saved_errno = errno;
+        LLMLOGE(ge::FAILED, "Failed to add server control fd:%d to epoll, errno:%d, msg:%s.", fd, saved_errno,
+                strerror(saved_errno));
+      } else {
+        server_connections_[remote_cluster_id] = connection;
+        fd_to_server_conn_[fd] = ServerControlSlot{remote_cluster_id, connection, {}};
+        added = true;
+      }
+    }
+  }
+  if (old_conn != nullptr && old_conn != connection) {
+    (void)old_conn->Close();
+  }
+  return added ? ge::SUCCESS : ge::FAILED;
+}
+
+void LinkMsgHandler::RemoveServerControlConnection(uint64_t remote_cluster_id,
+                                                   const hixl::CtrlMsgPluginPtr &connection) {
+  std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+  const auto it = server_connections_.find(remote_cluster_id);
+  if (it != server_connections_.end() && it->second == connection) {
+    server_connections_.erase(it);
+  }
+}
+
+bool LinkMsgHandler::CloseServerControlConnection(uint64_t remote_cluster_id) const {
+  hixl::CtrlMsgPluginPtr conn;
+  bool can_close = false;
+  {
+    std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+    const auto it = server_connections_.find(remote_cluster_id);
+    if (it == server_connections_.end()) {
+      return false;
+    }
+    conn = std::move(it->second);
+    server_connections_.erase(it);
+    bool owned_by_epoll = false;
+    if (conn != nullptr && conn->Fd() >= 0) {
+      const auto fd_it = fd_to_server_conn_.find(conn->Fd());
+      if (fd_it != fd_to_server_conn_.end() && fd_it->second.connection == conn) {
+        if (ctrl_epoll_fd_ >= 0) {
+          (void)epoll_ctl(ctrl_epoll_fd_, EPOLL_CTL_DEL, conn->Fd(), nullptr);
+        }
+        fd_to_server_conn_.erase(fd_it);
+        owned_by_epoll = true;
+      }
+    }
+    // Only close directly if we reclaimed ownership from epoll (or monitor is not running);
+    // otherwise HandleServerControlEvent owns the active recv/send and will close it on exit.
+    can_close = owned_by_epoll || !ctrl_monitor_running_.load(std::memory_order_acquire);
+  }
+  if (can_close && conn != nullptr) {
+    (void)conn->Close();
+  }
+  return true;
+}
+
+void LinkMsgHandler::DetachServerControlConnection(uint64_t remote_cluster_id,
+                                                   const hixl::CtrlMsgPluginPtr &connection) {
+  std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+  const auto it = server_connections_.find(remote_cluster_id);
+  if (it != server_connections_.end() && it->second == connection) {
+    server_connections_.erase(it);
+  }
+  if (connection == nullptr || connection->Fd() < 0) {
+    return;
+  }
+  const auto fd_it = fd_to_server_conn_.find(connection->Fd());
+  if (fd_it == fd_to_server_conn_.end() || fd_it->second.connection != connection) {
+    return;
+  }
+  if (ctrl_epoll_fd_ >= 0) {
+    (void)epoll_ctl(ctrl_epoll_fd_, EPOLL_CTL_DEL, connection->Fd(), nullptr);
+  }
+  fd_to_server_conn_.erase(fd_it);
+}
+
+bool LinkMsgHandler::IsServerControlConnectionAlive(uint64_t remote_cluster_id) const {
+  std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+  const auto it = server_connections_.find(remote_cluster_id);
+  if (it == server_connections_.end() || it->second == nullptr || !it->second->IsUsable()) {
+    return false;
+  }
+  return hixl::IsSocketPeerAlive(it->second->Fd());
+}
+
+bool LinkMsgHandler::IsClientControlConnectionAlive(uint64_t remote_cluster_id) const {
+  std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+  const auto key_it = client_cluster_to_peer_key_.find(remote_cluster_id);
+  if (key_it == client_cluster_to_peer_key_.end()) {
+    return false;
+  }
+  const auto conn_it = client_connections_.find(key_it->second);
+  if (conn_it == client_connections_.end() || conn_it->second == nullptr || !conn_it->second->IsUsable()) {
+    return false;
+  }
+  return hixl::IsSocketPeerAlive(conn_it->second->Fd());
+}
+
+void LinkMsgHandler::HandleServerLongConnMessage(uint64_t bound_cluster_id, const hixl::CtrlMsgPluginPtr &connection,
+                                                 int32_t msg_type, const std::vector<char> &msg, bool &keep_open) {
+  keep_open = true;
+  if (static_cast<LinkMsgType>(msg_type) != LinkMsgType::kDisconnect) {
+    LLMLOGW("Reject unsupported msg type:%d on server control connection, bound cluster id:%lu.", msg_type,
+            bound_cluster_id);
+    LLMLinkStatus status{static_cast<uint32_t>(ge::LLM_PARAM_INVALID), "Unsupported msg type on control connection"};
+    (void)SendMsg(connection, LinkMsgType::kStatus, status);
+    return;
+  }
+  LLMDisconnectInfo peer_disconnect_info{};
+  if (LinkMsgHandler::Deserialize(msg, peer_disconnect_info) != ge::SUCCESS ||
+      peer_disconnect_info.cluster_id != bound_cluster_id) {
+    LLMLOGW("Reject long-connection disconnect: claimed cluster id:%lu mismatches bound cluster id:%lu.",
+            peer_disconnect_info.cluster_id, bound_cluster_id);
+    LLMLinkStatus status{static_cast<uint32_t>(ge::LLM_PARAM_INVALID),
+                         "Requested cluster id does not match the control connection"};
+    (void)SendMsg(connection, LinkMsgType::kStatus, status);
+    return;
+  }
+  const ge::Status ret = DisconnectInfoProcess(peer_disconnect_info);
+  RemoveServerControlConnection(bound_cluster_id, connection);
+  LLMLinkStatus status{static_cast<uint32_t>(ret), ""};
+  (void)SendMsg(connection, LinkMsgType::kStatus, status);
+  keep_open = false;
+  LLMLOGI("Completed long-connection disconnect, local cluster_id:%lu, remote cluster_id:%lu, ret:%u.", cluster_id_,
+          bound_cluster_id, ret);
+}
+
+void LinkMsgHandler::HandleServerControlEvent(int32_t fd, uint32_t events) {
+  ServerControlSlot slot;
+  {
+    std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+    const auto it = fd_to_server_conn_.find(fd);
+    if (it == fd_to_server_conn_.end()) {
+      return;
+    }
+    slot = std::move(it->second);
+    fd_to_server_conn_.erase(it);
+    if (ctrl_epoll_fd_ >= 0) {
+      (void)epoll_ctl(ctrl_epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
+    }
+  }
+  hixl::CtrlMsgPluginPtr connection = slot.connection;
+  const uint64_t bound_cluster_id = slot.cluster_id;
+  auto close_record = [this, bound_cluster_id, &connection](const char *reason) {
+    RemoveServerControlConnection(bound_cluster_id, connection);
+    if (connection != nullptr) {
+      (void)connection->Close();
+    }
+    LLMLOGI("%s, local cluster_id:%lu, remote cluster_id:%lu.", reason, cluster_id_, bound_cluster_id);
+  };
+  if (connection == nullptr) {
+    return;
+  }
+  const bool readable = ((events & EPOLLIN) != 0U) || connection->HasPending();
+  if (!readable) {
+    close_record("Server control connection closed by peer");
+    return;
+  }
+  const ControlReadResult read_result = DrainAvailable(connection, slot.rx_buf);
+  if (read_result == ControlReadResult::kIoError) {
+    close_record("Server control connection EOF/error");
+    return;
+  }
+  while (true) {
+    int32_t msg_type = 0;
+    std::vector<char> msg;
+    const MsgFrameStatus decoded = MsgHandlerPlugin::TryDecodeMsg(slot.rx_buf, msg_type, msg);
+    if (decoded == MsgFrameStatus::kNeedMore) {
+      break;
+    }
+    if (decoded == MsgFrameStatus::kFatal) {
+      close_record("Server control connection rejected an invalid frame");
+      return;
+    }
+    bool keep_open = false;
+    HandleServerLongConnMessage(bound_cluster_id, connection, msg_type, msg, keep_open);
+    if (!keep_open) {
+      (void)connection->Close();
+      return;
+    }
+  }
+#ifdef EPOLLRDHUP
+  const uint32_t kClosedMask = EPOLLERR | EPOLLHUP | EPOLLRDHUP;
+#else
+  const uint32_t kClosedMask = EPOLLERR | EPOLLHUP;
+#endif
+  if (read_result == ControlReadResult::kPeerClosed || (events & kClosedMask) != 0U) {
+    close_record("Server control connection EOF/error");
+    return;
+  }
+  bool rearmed = false;
+  {
+    std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+    const auto srv_it = server_connections_.find(bound_cluster_id);
+    if (ctrl_epoll_fd_ >= 0 && ctrl_monitor_running_.load(std::memory_order_acquire) &&
+        srv_it != server_connections_.end() && srv_it->second == connection && connection->Fd() >= 0) {
+      struct epoll_event ev {};
+      ev.events = EPOLLIN | EPOLLERR | EPOLLHUP;
+#ifdef EPOLLRDHUP
+      ev.events |= EPOLLRDHUP;
+#endif
+      ev.data.fd = connection->Fd();
+      if (epoll_ctl(ctrl_epoll_fd_, EPOLL_CTL_ADD, connection->Fd(), &ev) == 0) {
+        fd_to_server_conn_[connection->Fd()] = std::move(slot);
+        rearmed = true;
+      }
+    }
+    if (!rearmed && srv_it != server_connections_.end() && srv_it->second == connection) {
+      server_connections_.erase(srv_it);
+    }
+  }
+  if (!rearmed) {
+    (void)connection->Close();
+  }
+}
+
+ge::Status LinkMsgHandler::ValidateConnectRequestOwner(const LLMExchangeInfo &peer_exchange_info,
+                                                       const std::string &requester_fingerprint) const {
+  auto existing = comm_entity_manager_->GetEntityByRemoteClusterId(peer_exchange_info.cluster_id);
+  if (existing == nullptr) {
+    return ge::SUCCESS;
+  }
+  if (!peer_exchange_info.force_link) {
+    LLMLOGW("Reject connect: link already exists without force_link, local cluster id:%lu, claimed cluster id:%lu.",
+            cluster_id_, peer_exchange_info.cluster_id);
+    return ge::LLM_ALREADY_LINK;
+  }
+  if (!requester_fingerprint.empty()) {
+    const ge::Status ret =
+        ValidateEntityOwnerByCert(comm_entity_manager_, peer_exchange_info.cluster_id, requester_fingerprint);
+    LLM_CHK_STATUS(ret,
+                   "Failed to validate entity owner, local cluster id:%lu, claimed cluster id:%lu, "
+                   "requester fingerprint:%s.",
+                   cluster_id_, peer_exchange_info.cluster_id, requester_fingerprint.c_str());
+    return ret;
+  }
+  // Without TLS, allow force_link replacement for errored/destroyed entities or after the peer's
+  // control-plane TCP long connection has closed (crash-restart); reject hijacking a live peer.
+  const FsmState state = existing->GetCurState();
+  if (state == FsmState::FSM_ERROR_STATE || state == FsmState::FSM_DESTROYED_STATE) {
+    return ge::SUCCESS;
+  }
+  if (IsServerControlConnectionAlive(peer_exchange_info.cluster_id) ||
+      IsClientControlConnectionAlive(peer_exchange_info.cluster_id)) {
+    LLMLOGW("Reject force_link connect: claimed cluster id:%lu still has an active control connection.",
+            peer_exchange_info.cluster_id);
+    return ge::LLM_PARAM_INVALID;
+  }
+  return ge::SUCCESS;
+}
+
+ge::Status LinkMsgHandler::SendServerConnectExchangeInfo(const hixl::CtrlMsgPluginPtr &connection,
+                                                         const EntityMemInfoPtr &mem_info_ptr) const {
   LLMExchangeInfo exchange_info = {};
   const auto &buffer_and_size = cache_manager_->GetCacheTableBufferAndSize();
   exchange_info.cache_table_addr = PtrToValue(buffer_and_size.first);
@@ -299,35 +738,39 @@ ge::Status LinkMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &c
   exchange_info.req_size = kDefaultReqBufferSize;
   exchange_info.resp_addr = PtrToValue(mem_info_ptr->resp_);
   exchange_info.resp_size = kDefaultRespBufferSize;
-  LLM_CHK_STATUS_RET(SendMsg(connection, LinkMsgType::kConnect, exchange_info), "Failed to send connect msg");
+  return SendMsg(connection, LinkMsgType::kConnect, exchange_info);
+}
 
+ge::Status LinkMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection, const std::vector<char> &msg,
+                                                 bool &keep_connection) {
+  keep_connection = false;
   auto ret = ge::FAILED;
-  LLM_MAKE_GUARD(send_status, ([connection, &ret]() {
-                   LLMLinkStatus status{};
-                   status.error_code = ret;
-                   LinkMsgHandler::SendMsg(connection, LinkMsgType::kStatus, status);
-                 }));
+  LLM_DISMISSABLE_GUARD(send_status, ([connection, &ret]() {
+                          LLMLinkStatus status{};
+                          status.error_code = ret;
+                          (void)LinkMsgHandler::SendMsg(connection, LinkMsgType::kStatus, status);
+                        }));
 
   LLMExchangeInfo peer_exchange_info{};
-  LLM_CHK_STATUS_RET(LinkMsgHandler::Deserialize(msg, peer_exchange_info), "Failed to deserialize connect msg");
+  ret = LinkMsgHandler::Deserialize(msg, peer_exchange_info);
+  LLM_CHK_STATUS_RET(ret, "Failed to deserialize connect msg");
   std::string requester_fingerprint;
   ret = GetPeerCertFingerprint(connection, requester_fingerprint);
   if (ret != ge::SUCCESS) {
     return ret;
   }
-  if (peer_exchange_info.force_link && !requester_fingerprint.empty()) {
-    // force_link destroys the entity of the claimed cluster id; bind the claim to the peer certificate that
-    // created it so a foreign peer cannot tear down someone else's link. Assign ret before returning: the
-    // guard reports it.
-    ret = ValidateEntityOwnerByCert(comm_entity_manager_, peer_exchange_info.cluster_id, requester_fingerprint);
-    LLM_CHK_STATUS(ret,
-                   "Failed to validate entity owner, local cluster id:%lu, claimed cluster id:%lu, "
-                   "requester fingerprint:%s.",
-                   cluster_id_, peer_exchange_info.cluster_id, requester_fingerprint.c_str());
-    if (ret != ge::SUCCESS) {
-      return ret;
-    }
+  // Validate existing link ownership/liveness before allocating buffers or exposing local memory addresses.
+  ret = ValidateConnectRequestOwner(peer_exchange_info, requester_fingerprint);
+  if (ret != ge::SUCCESS) {
+    return ret;
   }
+
+  EntityMemInfoPtr mem_info_ptr = nullptr;
+  ret = CreateEntityMemInfo(mem_info_ptr);
+  LLM_CHK_STATUS_RET(ret, "Failed to create entity mem info");
+  ret = SendServerConnectExchangeInfo(connection, mem_info_ptr);
+  LLM_CHK_STATUS_RET(ret, "Failed to send connect msg");
+
   LLMLOGI("Start to process link cluster, local cluster_id:%lu, remote cluster_id:%lu, timeout:%d ms.", cluster_id_,
           peer_exchange_info.cluster_id, peer_exchange_info.timeout);
   peer_exchange_info.comm_name =
@@ -339,48 +782,44 @@ ge::Status LinkMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &c
             peer_exchange_info.cluster_id);
   }
   LLM_CHK_STATUS(ret, "Failed to process peer exchange info, timeout:%d ms", peer_exchange_info.timeout);
-  return ret;
+  if (ret != ge::SUCCESS) {
+    return ret;
+  }
+  ret = RegisterServerControlConnection(peer_exchange_info.cluster_id, connection);
+  if (ret != ge::SUCCESS) {
+    (void)comm_entity_manager_->DestroyEntity(peer_exchange_info.cluster_id);
+    LLMLOGE(ret, "Failed to register server control connection, local cluster_id:%lu, remote cluster_id:%lu.",
+            cluster_id_, peer_exchange_info.cluster_id);
+    return ret;
+  }
+  LLMLinkStatus status{};
+  status.error_code = static_cast<uint32_t>(ge::SUCCESS);
+  const auto send_ret = LinkMsgHandler::SendMsg(connection, LinkMsgType::kStatus, status);
+  if (send_ret != ge::SUCCESS) {
+    DetachServerControlConnection(peer_exchange_info.cluster_id, connection);
+    (void)comm_entity_manager_->DestroyEntity(peer_exchange_info.cluster_id);
+    LLM_DISMISS_GUARD(send_status);
+    LLMLOGE(send_ret, "Failed to send link success status, local cluster_id:%lu, remote cluster_id:%lu.", cluster_id_,
+            peer_exchange_info.cluster_id);
+    return send_ret;
+  }
+  LLM_DISMISS_GUARD(send_status);
+  keep_connection = true;
+  return ge::SUCCESS;
 }
 
 ge::Status LinkMsgHandler::ProcessDisconnectRequest(const hixl::CtrlMsgPluginPtr &connection,
                                                     const std::vector<char> &msg) const {
-  auto ret = ge::FAILED;
-  LLM_MAKE_GUARD(send_status, ([connection, &ret]() {
-                   LLMLinkStatus status{};
-                   status.error_code = ret;
-                   LinkMsgHandler::SendMsg(connection, LinkMsgType::kStatus, status);
-                 }));
-
-  LLMDisconnectInfo peer_disconnect_info{};
-  LLM_CHK_STATUS_RET(LinkMsgHandler::Deserialize(msg, peer_disconnect_info), "Failed to deserialize disconnect msg");
-  LLMLOGI("Start to process disconnect cluster, local cluster_id:%lu, remote cluster_id:%lu.", cluster_id_,
-          peer_disconnect_info.cluster_id);
-  std::string requester_fingerprint;
-  ret = GetPeerCertFingerprint(connection, requester_fingerprint);
-  if (ret != ge::SUCCESS) {
-    return ret;
-  }
-  if (!requester_fingerprint.empty()) {
-    // A disconnect request only declares a cluster id; bind the claim to the peer certificate that created
-    // the entity so a foreign peer cannot tear down someone else's link. Assign ret before returning: the
-    // guard reports it.
-    ret = ValidateEntityOwnerByCert(comm_entity_manager_, peer_disconnect_info.cluster_id, requester_fingerprint);
-    LLM_CHK_STATUS(ret,
-                   "Failed to validate entity owner, local cluster id:%lu, claimed cluster id:%lu, "
-                   "requester fingerprint:%s.",
-                   cluster_id_, peer_disconnect_info.cluster_id, requester_fingerprint.c_str());
-    if (ret != ge::SUCCESS) {
-      return ret;
-    }
-  }
-  ret = DisconnectInfoProcess(peer_disconnect_info);
-  if (ret == ge::SUCCESS) {
-    LLMLOGI("Success to process disconnect cluster, local cluster_id:%lu, remote cluster_id:%lu.", cluster_id_,
-            peer_disconnect_info.cluster_id);
-  }
-  LLM_CHK_STATUS(ret, "Failed to process disconnect info, local cluster_id:%lu, remote cluster_id:%lu", cluster_id_,
-                 peer_disconnect_info.cluster_id);
-  return ret;
+  (void)msg;
+  LLMLOGW(
+      "Reject short-connection disconnect: links must disconnect over the established control connection, "
+      "local cluster_id:%lu.",
+      cluster_id_);
+  LLMLinkStatus status{};
+  status.error_code = static_cast<uint32_t>(ge::LLM_PARAM_INVALID);
+  status.error_message = "Short-connection disconnect is not supported";
+  (void)LinkMsgHandler::SendMsg(connection, LinkMsgType::kStatus, status);
+  return ge::LLM_PARAM_INVALID;
 }
 
 ge::Status LinkMsgHandler::ConnectedProcess(const hixl::CtrlMsgPluginPtr &connection, bool &keep_connection) {
@@ -393,7 +832,7 @@ ge::Status LinkMsgHandler::ConnectedProcess(const hixl::CtrlMsgPluginPtr &connec
                           ge::LLM_PARAM_INVALID, "Failed to check msg type:%d", msg_type);
 
   if (static_cast<LinkMsgType>(msg_type) == LinkMsgType::kConnect) {
-    LLM_CHK_STATUS_RET(ProcessConnectRequest(connection, msg), "Failed to process connect request");
+    LLM_CHK_STATUS_RET(ProcessConnectRequest(connection, msg, keep_connection), "Failed to process connect request");
   } else {
     LLM_CHK_STATUS_RET(ProcessDisconnectRequest(connection, msg), "Failed to process disconnect request");
   }
@@ -458,7 +897,7 @@ ge::Status LinkMsgHandler::ExchangeInfoProcess(const LLMExchangeInfo &peer_excha
 
   entity = MakeShared<CommEntity>(UINT64_MAX, peer_exchange_info.cluster_id, peer_rank_id, cluster_id_, local_rank_id);
   LLM_CHECK_NOTNULL(entity);
-  // Record the peer certificate so later destroy requests claiming this cluster id can be authenticated.
+  // Record the peer certificate so later force_link requests claiming this cluster id can be authenticated.
   entity->SetPeerCertFingerprint(peer_cert_fingerprint);
   LLM_CHK_STATUS_RET(entity->Initialize(remote_cache_accessible_), "Failed to init entity");
   ScopeGuard entity_guard([entity]() { entity->Finalize(); });
@@ -529,6 +968,81 @@ LLMExchangeInfo LinkMsgHandler::BuildExchangeInfo(const ClusterInfo &cluster, in
   return exchange_info;
 }
 
+void LinkMsgHandler::StoreClientControlConnection(const std::string &peer_key, uint64_t remote_cluster_id,
+                                                  const hixl::CtrlMsgPluginPtr &connection) const {
+  (void)hixl::EnableTcpKeepAlive(connection->Fd());
+  hixl::CtrlMsgPluginPtr old_conn;
+  {
+    std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+    auto it = client_connections_.find(peer_key);
+    if (it != client_connections_.end()) {
+      old_conn = std::move(it->second);
+    }
+    client_connections_[peer_key] = connection;
+    client_cluster_to_peer_key_[remote_cluster_id] = peer_key;
+  }
+  if (old_conn != nullptr && old_conn != connection) {
+    (void)old_conn->Close();
+  }
+}
+
+hixl::CtrlMsgPluginPtr LinkMsgHandler::TakeClientControlConnection(uint64_t remote_cluster_id,
+                                                                   const std::string &peer_key) const {
+  std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+  std::string resolved_key = peer_key;
+  if (resolved_key.empty() || client_connections_.find(resolved_key) == client_connections_.end()) {
+    const auto key_it = client_cluster_to_peer_key_.find(remote_cluster_id);
+    if (key_it != client_cluster_to_peer_key_.end()) {
+      resolved_key = key_it->second;
+    }
+  }
+  const auto conn_it = client_connections_.find(resolved_key);
+  if (conn_it == client_connections_.end()) {
+    return nullptr;
+  }
+  hixl::CtrlMsgPluginPtr conn = std::move(conn_it->second);
+  client_connections_.erase(conn_it);
+  for (auto it = client_cluster_to_peer_key_.begin(); it != client_cluster_to_peer_key_.end();) {
+    if (it->second == resolved_key) {
+      it = client_cluster_to_peer_key_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  return conn;
+}
+
+void LinkMsgHandler::CloseClientControlConnection(const ClusterInfo &cluster) const {
+  std::string peer_key;
+  if (!cluster.remote_ip_infos.empty()) {
+    std::string remote_ip_str;
+    if (LLMUtils::IntToIp(cluster.remote_ip_infos[0].ip, remote_ip_str) == ge::SUCCESS) {
+      peer_key = remote_ip_str + ":" + std::to_string(static_cast<uint32_t>(cluster.remote_ip_infos[0].port));
+    }
+  }
+  auto conn = TakeClientControlConnection(cluster.remote_cluster_id, peer_key);
+  if (conn != nullptr) {
+    (void)conn->Close();
+  }
+}
+
+void LinkMsgHandler::CloseAllClientControlConnections() const {
+  std::vector<hixl::CtrlMsgPluginPtr> to_close;
+  {
+    std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+    for (auto &entry : client_connections_) {
+      to_close.push_back(std::move(entry.second));
+    }
+    client_connections_.clear();
+    client_cluster_to_peer_key_.clear();
+  }
+  for (auto &conn : to_close) {
+    if (conn != nullptr) {
+      (void)conn->Close();
+    }
+  }
+}
+
 ge::Status LinkMsgHandler::LinkCluster(const ClusterInfo &cluster, int32_t timeout) {
   LLM_CHK_BOOL_RET_STATUS(cluster.remote_ip_infos.size() == 1U, ge::LLM_PARAM_INVALID,
                           "remote_ip_infos size != 1 is unsupported.");
@@ -553,7 +1067,7 @@ ge::Status LinkMsgHandler::LinkCluster(const ClusterInfo &cluster, int32_t timeo
                           remote_ip_str.c_str(), remote_port, timeout, connect_ret);
   LLMLOGI("connect to remote addr %s:%u success", remote_ip_str.c_str(), remote_port);
 
-  LLM_MAKE_GUARD(close_connection, ([connection]() { (void)connection->Close(); }));
+  LLM_DISMISSABLE_GUARD(close_connection, ([connection]() { (void)connection->Close(); }));
   EntityMemInfoPtr mem_info_ptr = nullptr;
   LLM_CHK_STATUS_RET(CreateEntityMemInfo(mem_info_ptr), "Failed to create entity mem info");
   const auto exchange_info = BuildExchangeInfo(cluster, timeout, mem_info_ptr);
@@ -569,15 +1083,15 @@ ge::Status LinkMsgHandler::LinkCluster(const ClusterInfo &cluster, int32_t timeo
   // 客户端完成 AddEntity，导致客户端 ExchangeInfoProcess 命中 ALREADY_LINK。传 true 可在本地
   // 已存在 entity 时先 destroy 再重建，规避竞态；首次建链本地无 entity 时 DestroyEntity
   // 返回 SUCCESS，行为不变。
-  // 本端主动建链（client）创建的 entity 不记录对端指纹：非强制断链由 client 发起、server 只做本地
-  // force unlink，因此 client 侧 entity 不会收到 daemon 的 kDisconnect/force_link；指纹校验只发生在
-  // daemon 创建、带指纹的 server 侧 entity 上。
   auto ret = ExchangeInfoProcess(peer_exchange_info, timeout, exchange_info.force_link, "", mem_info_ptr);
   LLMLinkStatus status{};
   LLM_CHK_STATUS_RET(RecvMsg(connection, LinkMsgType::kStatus, status, timeout), "Failed to recv status msg");
   LLM_CHK_STATUS_RET(status.error_code, "Failed to check peer process ret status, error code[%u], err msg[%s]",
                      status.error_code, status.error_message.c_str());
   LLM_CHK_STATUS_RET(ret, "Failed to process peer exchange info, timeout:%d ms", timeout);
+  const std::string peer_key = remote_ip_str + ":" + std::to_string(remote_port);
+  LLM_DISMISS_GUARD(close_connection);
+  StoreClientControlConnection(peer_key, peer_exchange_info.cluster_id, connection);
   LLMLOGI("Link cluster success, local cluster_id:%lu, remote cluster_id:%lu, remote ip:%s, remote port:%u",
           cluster_id_, peer_exchange_info.cluster_id, remote_ip_str.c_str(), remote_port);
   return ge::SUCCESS;
@@ -594,41 +1108,70 @@ ge::Status LinkMsgHandler::UnlinkCluster(const ClusterInfo &cluster, int32_t tim
                      (void)connection->Close();
                    }
                  }));
-  if (!force_flag) {
+  bool peer_notified = false;
+  bool client_notify_failed = false;
+  if (force_flag) {
+    CloseClientControlConnection(cluster);
+    (void)CloseServerControlConnection(cluster.remote_cluster_id);
+  } else {
     std::string remote_ip_str;
     LLM_CHK_STATUS_RET(LLMUtils::IntToIp(cluster.remote_ip_infos[0].ip, remote_ip_str), "Failed to convert remote ip.");
     uint32_t remote_port = static_cast<uint32_t>(cluster.remote_ip_infos[0].port);
-    connection = MakeShared<hixl::CtrlMsgPlugin>();
-    LLM_CHECK_NOTNULL(connection);
-    const auto init_ret = connection->Initialize();
-    LLM_CHK_BOOL_RET_STATUS(init_ret == hixl::SUCCESS, ge::LLM_UNLINK_FAILED,
-                            "Call api:CtrlMsgPlugin::Initialize failed, peer:%s:%u, ret:%u", remote_ip_str.c_str(),
-                            remote_port, init_ret);
-    const auto connect_ret = connection->Connect(remote_ip_str, remote_port, timeout);
-    LLM_CHK_BOOL_RET_STATUS(connect_ret == hixl::SUCCESS,
-                            (connect_ret == hixl::PARAM_INVALID || connect_ret == hixl::TIMEOUT)
-                                ? ConvertHixlError2Ge(connect_ret)
-                                : ge::LLM_UNLINK_FAILED,
-                            "Call api:CtrlMsgPlugin::Connect failed, peer:%s:%u, timeout:%d ms, ret:%u",
-                            remote_ip_str.c_str(), remote_port, timeout, connect_ret);
-    LLMLOGI("connect to remote addr %s:%u success", remote_ip_str.c_str(), remote_port);
-    LLMDisconnectInfo disconnect_info = {};
-    disconnect_info.cluster_id = cluster_id_;
-    disconnect_info.timeout = timeout;
-    LLM_CHK_STATUS_RET(SendMsg(connection, LinkMsgType::kDisconnect, disconnect_info), "Failed to send disconnect msg");
+    const std::string peer_key = remote_ip_str + ":" + std::to_string(remote_port);
+    connection = TakeClientControlConnection(cluster.remote_cluster_id, peer_key);
+    if (connection != nullptr) {
+      if (connection->IsUsable() && hixl::IsSocketPeerAlive(connection->Fd())) {
+        LLMDisconnectInfo disconnect_info = {};
+        disconnect_info.cluster_id = cluster_id_;
+        disconnect_info.timeout = timeout;
+        const auto send_ret = SendMsg(connection, LinkMsgType::kDisconnect, disconnect_info);
+        if (send_ret != ge::SUCCESS) {
+          client_notify_failed = true;
+          LLMLOGW("Failed to send disconnect over control connection, peer:%s, remote cluster_id:%lu, ret:%u.",
+                  peer_key.c_str(), cluster.remote_cluster_id, static_cast<uint32_t>(send_ret));
+        } else {
+          peer_notified = true;
+        }
+      } else {
+        client_notify_failed = true;
+        LLMLOGW("Control connection is not alive, local unlink cannot notify the peer, peer:%s, remote cluster_id:%lu.",
+                peer_key.c_str(), cluster.remote_cluster_id);
+      }
+    } else {
+      // Server/Prompt-side unlink or post-fault local entity cleanup: close any tracked inbound control
+      // connection and destroy the local entity without sending unauthenticated short-connection requests.
+      const bool closed_server_conn = CloseServerControlConnection(cluster.remote_cluster_id);
+      const bool has_local_entity =
+          (comm_entity_manager_ != nullptr) &&
+          (comm_entity_manager_->GetEntityByRemoteClusterId(cluster.remote_cluster_id) != nullptr);
+      LLM_CHK_BOOL_RET_STATUS(closed_server_conn || has_local_entity, ge::LLM_UNLINK_FAILED,
+                              "No active control connection for unlink, peer:%s, remote cluster_id:%lu.",
+                              peer_key.c_str(), cluster.remote_cluster_id);
+      LLMLOGW(
+          "No active client control connection for unlink, cleaning up local server entity, peer:%s, "
+          "remote cluster_id:%lu, closed_server_conn:%d.",
+          peer_key.c_str(), cluster.remote_cluster_id, static_cast<int32_t>(closed_server_conn));
+    }
   }
   LLMDisconnectInfo peer_disconnect_info = {};
   peer_disconnect_info.cluster_id = cluster.remote_cluster_id;
   peer_disconnect_info.timeout = timeout;
 
   auto ret = DisconnectInfoProcess(peer_disconnect_info);
-  if (!force_flag) {
+  if (peer_notified) {
     LLMLinkStatus status{};
     LLM_CHK_STATUS_RET(RecvMsg(connection, LinkMsgType::kStatus, status, timeout), "Failed to recv status msg");
     LLM_CHK_STATUS_RET(status.error_code, "Failed to check peer process ret status, error code[%u], err msg[%s]",
                        status.error_code, status.error_message.c_str());
   }
   LLM_CHK_STATUS_RET(ret, "Failed to unlink cluster:%lu", cluster.remote_cluster_id);
+  if (client_notify_failed) {
+    LLMLOGE(ge::LLM_UNLINK_FAILED,
+            "Local entity was removed but the peer was not notified. Force-unlink the remote cluster if it is still "
+            "alive, local cluster_id:%lu, remote cluster_id:%lu.",
+            cluster_id_, cluster.remote_cluster_id);
+    return ge::LLM_UNLINK_FAILED;
+  }
   LLMLOGI("Unlink cluster success, local cluster_id:%lu, remote cluster_id:%lu, force_flag:%d", cluster_id_,
           cluster.remote_cluster_id, force_flag);
   return ge::SUCCESS;

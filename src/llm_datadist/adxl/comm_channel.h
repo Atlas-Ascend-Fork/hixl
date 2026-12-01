@@ -36,7 +36,7 @@ struct ChannelInfo {
   ChannelType channel_type;
   std::string channel_id;
   // SHA-256 fingerprint of the peer TLS certificate that created this channel. Used to bind a
-  // reconnect/disconnect to the same peer; empty when the channel was created without peer TLS.
+  // reconnect to the same peer; empty when the channel was created without peer TLS.
   std::string peer_cert_fingerprint;
   uint32_t peer_rank_id;
   uint32_t local_rank_id;
@@ -83,6 +83,28 @@ class CommChannel {
   ChannelType GetChannelType() const {
     return channel_info_.channel_type;
   }
+  void MarkPeerDisconnected() {
+    peer_disconnected_.store(true, std::memory_order_release);
+  }
+  bool IsPeerDisconnected() const {
+    return peer_disconnected_.load(std::memory_order_acquire);
+  }
+  void SetPendingDisconnectReqId(uint64_t req_id) {
+    pending_disconnect_req_id_.store(req_id, std::memory_order_release);
+    has_pending_disconnect_.store(true, std::memory_order_release);
+  }
+  bool HasPendingDisconnect() const {
+    return has_pending_disconnect_.load(std::memory_order_acquire);
+  }
+  bool TakePendingDisconnectReqId(uint64_t &req_id) {
+    if (!has_pending_disconnect_.exchange(false, std::memory_order_acq_rel)) {
+      return false;
+    }
+    req_id = pending_disconnect_req_id_.load(std::memory_order_acquire);
+    return true;
+  }
+  hixl::CtrlMsgPluginPtr DetachConnection();
+  bool IsConnectionAlive() const;
   Status TransferSync(TransferOp operation, const std::vector<TransferOpDesc> &op_descs, int32_t timeout_in_millis);
   Status TransferAsync(TransferOp operation, const std::vector<TransferOpDesc> &op_descs,
                        const TransferArgs &optional_args, TransferReq &req);
@@ -206,6 +228,9 @@ class CommChannel {
   std::atomic<bool> finalized_{false};
   std::atomic<bool> has_transfered_{false};
   std::atomic<bool> unavailable_{false};
+  std::atomic<bool> peer_disconnected_{false};
+  std::atomic<bool> has_pending_disconnect_{false};
+  std::atomic<uint64_t> pending_disconnect_req_id_{0U};
   bool fail_fast_enabled_{true};
 
   hixl::CtrlMsgPluginPtr connection_;

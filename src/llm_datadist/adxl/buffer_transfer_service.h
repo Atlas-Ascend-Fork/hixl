@@ -130,8 +130,17 @@ class BufferTransferService {
   std::queue<std::pair<ChannelPtr, BufferReq>> buffer_ctrl_msg_queue_;
   std::condition_variable ctrl_msg_cv_;
 
+  struct BufferReqContext {
+    ChannelPtr channel;
+    TransferType transfer_type{TransferType::kEnd};
+    std::vector<uintptr_t> src_addrs;
+    std::vector<size_t> buffer_lens;
+    uint64_t total_buffer_len{0U};
+  };
+
   std::mutex req_id_mutex_;
   std::map<uint64_t, std::set<void *>> req_id_buffers_;
+  std::map<std::pair<uint64_t, void *>, BufferReqContext> req_buffer_contexts_;
   std::condition_variable req_id_cv_;
   std::atomic<uint64_t> next_req_id_{0};
 

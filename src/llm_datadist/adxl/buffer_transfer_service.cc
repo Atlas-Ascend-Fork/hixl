@@ -127,6 +127,7 @@ Status BufferTransferService::Transfer(const ChannelPtr &channel, TransferType t
   LLM_MAKE_GUARD(req_id_guard, ([this, &req_id]() {
                    std::lock_guard<std::mutex> lock(req_id_mutex_);
                    for (auto &buffer_addr : req_id_buffers_[req_id]) {
+                     req_buffer_contexts_.erase({req_id, buffer_addr});
                      ReleaseBuffer(buffer_addr);
                    }
                    req_id_buffers_.erase(req_id);
@@ -250,6 +251,11 @@ Status BufferTransferService::FlushBatch(const ChannelPtr &channel, const std::v
     time_cost = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
     StatisticManager::GetInstance().UpdateClientCopyCost(channel->GetStatisticChannelId(), time_cost);
   }
+  {
+    std::lock_guard<std::mutex> lock(req_id_mutex_);
+    req_buffer_contexts_[{req_id, dev_buffer}] =
+        BufferReqContext{channel, type, buffer_req.src_addrs, buffer_req.buffer_lens, buffer_req.total_buffer_len};
+  }
   ADXL_CHK_STATUS_RET(SendBufferReq(channel, buffer_req, timeout, start), "Send req failed.");
   return SUCCESS;
 }
@@ -288,6 +294,11 @@ Status BufferTransferService::TransferLargeData(const ChannelPtr &channel, const
           std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
       StatisticManager::GetInstance().UpdateClientCopyCost(channel->GetStatisticChannelId(), time_cost);
       buffer_req.src_addrs = {};
+    }
+    {
+      std::lock_guard<std::mutex> lock(req_id_mutex_);
+      req_buffer_contexts_[{req_id, dev_buffer}] =
+          BufferReqContext{channel, type, buffer_req.src_addrs, buffer_req.buffer_lens, buffer_req.total_buffer_len};
     }
     ADXL_CHK_STATUS_RET(SendBufferReq(channel, buffer_req, timeout, start), "Send req failed.");
     left_size -= count;
@@ -507,6 +518,17 @@ Status BufferTransferService::ValidatePeerBufferReq(const BufferReq &buffer_req)
   ADXL_CHK_STATUS_RET(SumBufferLens(buffer_req.buffer_lens, lens_sum), "Failed to sum buffer_lens.");
   ADXL_CHK_BOOL_RET_STATUS(lens_sum == buffer_req.total_buffer_len, PARAM_INVALID,
                            "sum(buffer_lens):%lu != total_buffer_len:%lu.", lens_sum, buffer_req.total_buffer_len);
+  for (size_t i = 0U; i < buffer_req.dst_addrs.size(); ++i) {
+    if (buffer_req.buffer_lens[i] == 0U) {
+      continue;
+    }
+    ADXL_CHK_BOOL_RET_STATUS(buffer_req.dst_addrs[i] != 0U, PARAM_INVALID,
+                             "Invalid null dst_addr at index:%zu with non-zero len:%zu.", i, buffer_req.buffer_lens[i]);
+    uintptr_t dst_end = 0U;
+    ADXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(buffer_req.dst_addrs[i], buffer_req.buffer_lens[i], dst_end),
+                             PARAM_INVALID, "dst_addr range overflow at index:%zu, len:%zu.", i,
+                             buffer_req.buffer_lens[i]);
+  }
   return SUCCESS;
 }
 
@@ -739,11 +761,33 @@ Status BufferTransferService::HandleBufferResp(const ChannelPtr &channel, Buffer
   ADXL_CHK_BOOL_RET_STATUS(buf_set.find(ptr) != buf_set.end(), PARAM_INVALID,
                            "buffer_addr not found in tracked buffers for req_id:%lu.", buffer_resp.req_id);
 
+  const auto ctx_it = req_buffer_contexts_.find({buffer_resp.req_id, ptr});
+  if (ctx_it != req_buffer_contexts_.end()) {
+    const auto &ctx = ctx_it->second;
+    // Deliberately keep ptr in req_id_buffers_/req_buffer_contexts_ on mismatch: releasing early on a
+    // spoofed response would cause UAF while the real peer is still RDMA-writing and make
+    // CheckReqFinishStatus report a false SUCCESS. Transfer()'s req_id_guard reclaims on timeout/exit.
+    ADXL_CHK_BOOL_RET_STATUS(ctx.channel == channel, PARAM_INVALID,
+                             "Reject BufferResp from mismatched channel:%s for req_id:%lu.",
+                             channel->GetChannelId().c_str(), buffer_resp.req_id);
+    ADXL_CHK_BOOL_RET_STATUS(ctx.transfer_type == buffer_resp.transfer_type, PARAM_INVALID,
+                             "Reject BufferResp with mismatched transfer_type:%d for req_id:%lu.",
+                             static_cast<int32_t>(buffer_resp.transfer_type), buffer_resp.req_id);
+    if (IsReadTransferType(ctx.transfer_type)) {
+      buffer_resp.src_addrs = ctx.src_addrs;
+      buffer_resp.buffer_lens = ctx.buffer_lens;
+      buffer_resp.total_buffer_len = ctx.total_buffer_len;
+    }
+  }
+
   const bool is_read_with_src = IsReadTransferType(buffer_resp.transfer_type) && !buffer_resp.src_addrs.empty();
   if (is_read_with_src) {
     ADXL_CHK_STATUS_RET(ProcessBufferReadCopyResp(channel, buffer_resp), "Failed to process read buffer resp.");
   }
 
+  if (ctx_it != req_buffer_contexts_.end()) {
+    req_buffer_contexts_.erase(ctx_it);
+  }
   ReleaseBuffer(ptr);
   req_id_buffers_[buffer_resp.req_id].erase(ptr);
   req_id_cv_.notify_all();
