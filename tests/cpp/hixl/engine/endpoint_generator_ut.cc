@@ -2613,7 +2613,7 @@ TEST_F(EndpointGeneratorUTest, ConvertToEndpointDescDeviceUbRejectsEmptyEidTest)
 }
 
 TEST_F(EndpointGeneratorUTest, SerializeAndDeserializeEndpointConfigListSuccess) {
-  EndpointConfig ep = endpoint_test::BuildSampleDeviceRoceEndpoint();
+  EndpointConfig ep = endpoint_test::BuildSampleDeviceRoceEndpoint("superpod_1", 3);
   ep.server_id = "server-0";
 
   std::string msg_str;
@@ -2629,7 +2629,7 @@ TEST_F(EndpointGeneratorUTest, SerializeAndDeserializeEndpointConfigListSuccess)
   EXPECT_EQ(output_list[0].dst_eid, "00010002000300040005000600070008");
   EXPECT_EQ(output_list[0].net_instance_id, "superpod_1");
   EXPECT_EQ(output_list[0].server_id, "server-0");
-  EXPECT_EQ(output_list[0].device_info.phy_device_id, 3);
+  EXPECT_TRUE(output_list[0].device_info.phy_device_id == 3 && output_list[0].device_info.local_id == 3);
   EXPECT_EQ(output_list[0].device_info.super_device_id, 7);
   EXPECT_EQ(output_list[0].device_info.super_pod_id, 9);
 }
@@ -2812,7 +2812,7 @@ TEST_F(EndpointGeneratorUTest, DeserializeOldFormatWithoutDeviceInfoSuccess) {
   EXPECT_EQ(EndpointGenerator::DeserializeEndpointConfigList(json_str, endpoint_list), SUCCESS);
   ASSERT_EQ(endpoint_list.size(), 1U);
   EXPECT_TRUE(endpoint_list[0].server_id.empty());
-  EXPECT_EQ(endpoint_list[0].device_info.phy_device_id, -1);
+  EXPECT_TRUE(endpoint_list[0].device_info.phy_device_id == -1 && endpoint_list[0].device_info.local_id == -1);
   EXPECT_EQ(endpoint_list[0].device_info.super_device_id, -1);
   EXPECT_EQ(endpoint_list[0].device_info.super_pod_id, -1);
 }

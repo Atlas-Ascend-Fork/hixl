@@ -40,6 +40,7 @@ static int g_mainboard_id_ret = 0;
 // dcmiv2_get_dev_id_by_chip_phy_id 控制
 static uint32_t g_logic_id = 0;
 static int g_logicid_ret = 0;
+static int g_force_logic_id = 0;
 
 // dcmiv2_get_urma_device_cnt 控制
 static uint32_t g_urma_device_cnt = 1;
@@ -49,7 +50,10 @@ static int g_urma_fail_npu_ret = 0;
 
 // dcmiv2_get_device_info (SPOD) 控制
 static uint32_t g_super_pod_id = 0;
+static uint32_t g_super_pod_type = 0;
+static uint32_t g_server_index = 0;
 static int g_device_info_ret = 0;
+static int g_device_info_calls = 0;
 
 // dcmiv2_get_eid_list_by_urma_dev_index 控制：返回 EID 数量（0=不返回, 1=仅非PG, 2=全部）
 static int g_eid_count = 2;
@@ -87,6 +91,10 @@ int dcmiv2_get_dev_id_by_chip_phy_id(unsigned int phy_id, unsigned int *logic_id
   }
   if (g_logicid_ret != 0) {
     return g_logicid_ret;
+  }
+  if (g_force_logic_id != 0) {
+    *logic_id = g_logic_id;
+    return 0;
   }
   *logic_id = phy_id % 8;  // logic_id = phy_dev_id % 8
   return 0;
@@ -248,6 +256,7 @@ int dcmiv2_get_device_info(int npu_id, int main_cmd, unsigned int sub_cmd, void 
   (void)npu_id;
   (void)main_cmd;
   (void)sub_cmd;
+  ++g_device_info_calls;
   if (buf == nullptr || size == nullptr) {
     return -1;
   }
@@ -261,7 +270,9 @@ int dcmiv2_get_device_info(int npu_id, int main_cmd, unsigned int sub_cmd, void 
     for (unsigned int i = 0; i < *size / sizeof(unsigned int); ++i) {
       fields[i] = 0;
     }
-    fields[2] = g_super_pod_id;  // super_pod_id
+    fields[2] = g_super_pod_id;    // super_pod_id
+    fields[3] = g_server_index;    // server_index
+    fields[5] = g_super_pod_type;  // super_pod_type
   }
   return 0;
 }
@@ -296,6 +307,13 @@ void DcmiStubSetMainboardId(uint32_t id, int ret) {
 void DcmiStubSetLogicId(uint32_t id, int ret) {
   g_logic_id = id;
   g_logicid_ret = ret;
+  g_force_logic_id = 0;
+}
+
+void DcmiStubForceLogicId(uint32_t id) {
+  g_logic_id = id;
+  g_logicid_ret = 0;
+  g_force_logic_id = 1;
 }
 
 void DcmiStubSetUrmaDeviceCnt(uint32_t cnt, int ret) {
@@ -313,6 +331,21 @@ void DcmiStubSetUrmaDeviceCntFailForNpu(int npu_id, int ret) {
 void DcmiStubSetSuperPodId(uint32_t id, int ret) {
   g_super_pod_id = id;
   g_device_info_ret = ret;
+  g_super_pod_type = 0;
+  g_server_index = 0;
+  g_device_info_calls = 0;
+}
+
+void DcmiStubSetSuperPodType(uint32_t type) {
+  g_super_pod_type = type;
+}
+
+void DcmiStubSetServerIndex(uint32_t server_index) {
+  g_server_index = server_index;
+}
+
+int DcmiStubDeviceInfoCalls(void) {
+  return g_device_info_calls;
 }
 
 void DcmiStubSetEidCount(int count) {

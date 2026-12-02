@@ -163,7 +163,8 @@ inline std::shared_ptr<MockAclRuntimeStub> CreateAclRuntimeStub(const std::strin
   return stub;
 }
 
-inline EndpointConfig BuildSampleDeviceRoceEndpoint(const std::string &net_instance_id = "superpod_1") {
+inline EndpointConfig BuildSampleDeviceRoceEndpoint(const std::string &net_instance_id = "superpod_1",
+                                                    int32_t local_id = -1) {
   EndpointConfig ep{};
   ep.protocol = kProtocolRoce;
   ep.comm_id = "127.0.0.1";
@@ -172,6 +173,7 @@ inline EndpointConfig BuildSampleDeviceRoceEndpoint(const std::string &net_insta
   ep.dst_eid = "00010002000300040005000600070008";
   ep.net_instance_id = net_instance_id;
   ep.device_info.phy_device_id = 3;
+  ep.device_info.local_id = local_id;
   ep.device_info.super_device_id = 7;
   ep.device_info.super_pod_id = 9;
   return ep;

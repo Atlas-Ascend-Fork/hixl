@@ -223,6 +223,31 @@ Status GenerateD2DEdges(const TopoData &topo_data, const std::map<int32_t, NpuRo
                         std::vector<EndpointConfig> &edges);
 
 /**
+ * @brief Whether dst_eid is an FM16 placeholder of the form npu:<topo id>
+ */
+bool IsNpuPlaceholderDstEid(const std::string &dst_eid);
+
+/**
+ * @brief Reject a device dst_eid that starts with npu: but is not npu:<topo id 0-15>
+ * @param [in] endpoint_list Endpoints from generation or a user-supplied LocalCommRes
+ * @return PARAM_INVALID when a dst_eid uses the npu: prefix with a non-canonical topo id
+ */
+Status ValidateFm16DstEids(const std::vector<EndpointConfig> &endpoint_list);
+
+/**
+ * @brief Format an FM16 peer topo id as dst_eid
+ */
+std::string FormatNpuDstEid(int32_t topo_id);
+
+/**
+ * @brief Map a physical device id to an FM16 topo id using a fresh DCMI server_index
+ * @param [in] phy_dev_id Physical device id
+ * @param [out] topo_id Topo id 0-15
+ * @return PARAM_INVALID when server_index is not 0 or 1, or the logic id is outside 0-7
+ */
+Status MapPhyDeviceToFm16TopoId(int32_t phy_dev_id, int32_t &topo_id);
+
+/**
  * @brief Generate D2U indirect edges (Device to UB Gateway)
  * @param [in] plane_pg_0_eid plane_pg_0 EID
  * @param [in] plane_pg_1_eid plane_pg_1 EID
@@ -280,12 +305,22 @@ class TopoFileFinder {
   static std::string FindTopoFile(const std::string &topo_dir, uint32_t mainboard_id);
 
   /**
+   * @brief Find a matching topo file by mainboard_id and DCMI super_pod_type
+   * @param [in] topo_dir Topology file directory
+   * @param [in] mainboard_id Mainboard ID
+   * @param [in] super_pod_type DCMI SPOD super_pod_type. Value 3 selects atlas_850_2.json for
+   *             mainboard ids 0x23, 0x25, 0x27, 0x29, and 0x2B. Other ids ignore this value.
+   * @return Matched topo file path, or empty string on failure
+   */
+  static std::string FindTopoFile(const std::string &topo_dir, uint32_t mainboard_id, uint32_t super_pod_type);
+
+  /**
    * @brief Whether mainboard_id is a Server product form
    */
   static bool IsProductServer(uint32_t mainboard_id);
 
  private:
-  static bool MatchProductForm(uint32_t mainboard_id, std::string &topo_file_name);
+  static bool MatchProductForm(uint32_t mainboard_id, uint32_t super_pod_type, std::string &topo_file_name);
 };
 
 }  // namespace hixl

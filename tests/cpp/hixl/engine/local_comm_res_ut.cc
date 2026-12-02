@@ -30,6 +30,8 @@
 #include <unistd.h>
 
 #include "local_comm_res_generator_v1.h"
+#include "engine/endpoint_matcher.h"
+#include "endpoint_generator/endpoint_generator.h"
 #include "endpoint_test_utils.h"
 #include "test_mmpa_utils.h"
 #include "depends/sys_api/src/sys_api_wrap.h"
@@ -41,9 +43,13 @@ extern "C" {
 void DcmiStubSetInitRet(int ret);
 void DcmiStubSetMainboardId(unsigned int id, int ret);
 void DcmiStubSetLogicId(unsigned int id, int ret);
+void DcmiStubForceLogicId(unsigned int id);
 void DcmiStubSetUrmaDeviceCnt(unsigned int cnt, int ret);
 void DcmiStubSetUrmaDeviceCntFailForNpu(int npu_id, int ret);
 void DcmiStubSetSuperPodId(unsigned int id, int ret);
+void DcmiStubSetSuperPodType(unsigned int type);
+void DcmiStubSetServerIndex(unsigned int server_index);
+int DcmiStubDeviceInfoCalls(void);
 void DcmiStubSetEidCount(int count);
 void DcmiStubSetMeshDieId(int die);
 }
@@ -443,7 +449,13 @@ class LocalCommResMmpaTestBase : public ::testing::Test {
   std::string old_path_;
 };
 
-class LocalCommResEdgeTest : public LocalCommResMmpaTestBase {};
+class LocalCommResEdgeTest : public LocalCommResMmpaTestBase {
+ protected:
+  void SetUp() override {
+    LocalCommResMmpaTestBase::SetUp();
+    ResetDcmiStub();
+  }
+};
 
 namespace {
 
@@ -477,6 +489,12 @@ TopoLink MakeStandardTopoLink(int32_t net_layer, const std::string &link_type, c
 TopoData MakeSingleLinkTopoData(const TopoLink &link) {
   TopoData topo_data;
   topo_data.links.push_back(link);
+  return topo_data;
+}
+
+TopoData MakeLegacyMeshTopoData() {
+  TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
+  topo_data.links.push_back(MakeStandardTopoLink(1, kLinkTypePeer2Net, kTopoTypeClos));
   return topo_data;
 }
 
@@ -659,7 +677,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesIgnoresNetLayer) {
   EXPECT_EQ(ret, SUCCESS);
   ASSERT_EQ(edges.size(), 1U);
   EXPECT_EQ(edges[0].comm_id, "eid_self");
-  EXPECT_EQ(edges[0].dst_eid, "eid_peer");
+  EXPECT_EQ(edges[0].dst_eid, "npu:1");
 }
 
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesMatchSuccessFromLocalB) {
@@ -670,7 +688,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesMatchSuccessFromLocalB) {
   EXPECT_EQ(ret, SUCCESS);
   ASSERT_EQ(edges.size(), 1U);
   EXPECT_EQ(edges[0].comm_id, "eid_bbb");
-  EXPECT_EQ(edges[0].dst_eid, "eid_aaa");
+  EXPECT_EQ(edges[0].dst_eid, "npu:0");
 }
 
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesSkipNonPeer2Peer) {
@@ -696,7 +714,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesSkipNon1DMESH) {
 }
 
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesSkipPhyIdNotInLink) {
-  // phy_id=2 不在 link(local_a=0, local_b=1) 中 → 跳过
+  // phy_id=2 映射后仍不在 link(local_a=0, local_b=1) 中 → 跳过
   TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
   NpuRootInfo info = MakeRootInfo("0/1", "eid_a");
   std::map<int32_t, NpuRootInfo> npu_rootinfos;
@@ -732,6 +750,23 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesNoEidForLocalPort) {
   EXPECT_TRUE(edges.empty());
 }
 
+TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesLegacyNoRootinfoForSelf) {
+  TopoData topo_data = MakeLegacyMeshTopoData();
+  std::map<int32_t, NpuRootInfo> npu_rootinfos;
+  std::vector<EndpointConfig> edges;
+  EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), SUCCESS);
+  EXPECT_TRUE(edges.empty());
+}
+
+TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesLegacyNoRootinfoForPeer) {
+  TopoData topo_data = MakeLegacyMeshTopoData();
+  std::map<int32_t, NpuRootInfo> npu_rootinfos;
+  npu_rootinfos[0] = MakeRootInfo("0/1", "eid_aaa");
+  std::vector<EndpointConfig> edges;
+  EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), SUCCESS);
+  EXPECT_TRUE(edges.empty());
+}
+
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesNoRootinfoForPeer) {
   TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
   std::map<int32_t, NpuRootInfo> npu_rootinfos;
@@ -739,7 +774,9 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesNoRootinfoForPeer) {
   std::vector<EndpointConfig> edges;
   Status ret = GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges);
   EXPECT_EQ(ret, SUCCESS);
-  EXPECT_TRUE(edges.empty());
+  ASSERT_EQ(edges.size(), 1U);
+  EXPECT_EQ(edges[0].comm_id, "eid_aaa");
+  EXPECT_EQ(edges[0].dst_eid, "npu:1");
 }
 
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesMatchSuccess) {
@@ -754,6 +791,61 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesMatchSuccess) {
   EXPECT_EQ(edges[0].protocol, kProtocolUbCtp);
   EXPECT_EQ(edges[0].comm_id, "eid_aaa");
   EXPECT_EQ(edges[0].placement, kPlacementDevice);
+  EXPECT_EQ(edges[0].dst_eid, "npu:1");
+}
+
+TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16ServerIndexOne) {
+  DcmiStubSetServerIndex(1);
+  TopoLink link = MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh);
+  link.local_a = 15;
+  link.local_b = 0;
+  link.local_a_ports = {"0/1"};
+  TopoData topo_data = MakeSingleLinkTopoData(link);
+  std::map<int32_t, NpuRootInfo> npu_rootinfos;
+  npu_rootinfos[7] = MakeRootInfo("0/1", "eid_high");
+  std::vector<EndpointConfig> edges;
+  EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 7, edges), SUCCESS);
+  ASSERT_EQ(edges.size(), 1U);
+  EXPECT_EQ(edges[0].comm_id, "eid_high");
+  EXPECT_EQ(edges[0].dst_eid, "npu:0");
+}
+
+TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16KeepsInvisiblePeer) {
+  TopoLink link = MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh);
+  link.local_b = 8;
+  TopoData topo_data = MakeSingleLinkTopoData(link);
+  std::map<int32_t, NpuRootInfo> npu_rootinfos;
+  npu_rootinfos[0] = MakeRootInfo("0/1", "eid_self");
+  std::vector<EndpointConfig> edges;
+  EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), SUCCESS);
+  ASSERT_EQ(edges.size(), 1U);
+  EXPECT_EQ(edges[0].dst_eid, "npu:8");
+}
+
+TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16LogicIdOutOfRange) {
+  DcmiStubForceLogicId(8);
+  TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
+  auto npu_rootinfos = MakeNpuRootinfos(0, MakeRootInfo("0/1", "eid_aaa"), 1, MakeRootInfo("0/2", "eid_bbb"));
+  std::vector<EndpointConfig> edges;
+  EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), PARAM_INVALID);
+}
+
+TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16BadServerIndex) {
+  DcmiStubSetServerIndex(2);
+  TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
+  auto npu_rootinfos = MakeNpuRootinfos(0, MakeRootInfo("0/1", "eid_aaa"), 1, MakeRootInfo("0/2", "eid_bbb"));
+  std::vector<EndpointConfig> edges;
+  EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), PARAM_INVALID);
+}
+
+TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesClosKeepsPeerEid) {
+  TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
+  TopoLink net_link = MakeStandardTopoLink(1, kLinkTypePeer2Net, kTopoTypeClos);
+  topo_data.links.push_back(net_link);
+  auto npu_rootinfos = MakeNpuRootinfos(0, MakeRootInfo("0/1", "eid_aaa"), 1, MakeRootInfo("0/2", "eid_bbb"));
+  std::vector<EndpointConfig> edges;
+  EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), SUCCESS);
+  ASSERT_EQ(edges.size(), 1U);
   EXPECT_EQ(edges[0].dst_eid, "eid_bbb");
 }
 
@@ -1272,7 +1364,9 @@ TEST_F(LocalCommResGenerateTest, GenerateDeviceOnlyUsesLaterMeshEdgeWhenFirstPor
     {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":0,"local_b":8,
      "local_a_ports":["bad"],"local_b_ports":["bad"]},
     {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":0,"local_b":1,
-     "local_a_ports":["1/2"],"local_b_ports":["1/2"]}
+     "local_a_ports":["1/2"],"local_b_ports":["1/2"]},
+    {"net_layer":1,"link_type":"PEER2NET","topo_type":"CLOS","local_a":0,
+     "local_a_ports":["1/0","1/1","1/2","1/3","1/4","1/5","1/6","1/7","1/8"]}
   ]})";
   std::string tmp_topo = CreateTempFileWithContent("/tmp/topo_ut_XXXXXX", topo_json);
   ASSERT_FALSE(tmp_topo.empty());
@@ -1432,6 +1526,278 @@ TEST_F(LocalCommResGenerateTest, GenerateBuildNpuRootinfosFailed) {
   LocalCommRes res;
   Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
   EXPECT_EQ(ret, FAILED);
+}
+
+EndpointConfig MakeFm16Endpoint(const std::string &comm_id, const std::string &dst_eid, int32_t phy_device_id,
+                                int32_t local_id) {
+  EndpointConfig endpoint;
+  endpoint.protocol = kProtocolUbCtp;
+  endpoint.comm_id = comm_id;
+  endpoint.placement = kPlacementDevice;
+  endpoint.dst_eid = dst_eid;
+  endpoint.net_instance_id = "superpod_1";
+  endpoint.device_info.phy_device_id = phy_device_id;
+  endpoint.device_info.local_id = local_id;
+  return endpoint;
+}
+
+std::string MakeMeshEid(const char *byte6, char mark) {
+  std::string eid(32, '0');
+  eid[10] = byte6[0];
+  eid[11] = byte6[1];
+  eid[31] = mark;
+  return eid;
+}
+
+TEST(FillNpuMeshRootInfoTest, MapsTopoPortsFromAnyUrmaGroup) {
+  const std::string die0_port1 = MakeMeshEid("01", 'a');
+  const std::string die1_port2 = MakeMeshEid("52", 'b');
+  UrmaDevice mixed;
+  mixed.eid_list = {die0_port1, die1_port2, MakeMeshEid("03", 'c'), MakeMeshEid("72", 'd')};
+  NpuRootInfo info;
+  info.clos_pg_eids.push_back({"keep", 1});
+  EXPECT_EQ(FillNpuMeshRootInfo({mixed}, {"0/1", "1/2"}, info), SUCCESS);
+  EXPECT_EQ(info.port_to_eid.size(), 2U);
+  EXPECT_EQ(info.port_to_eid["0/1"], die0_port1);
+  EXPECT_EQ(info.port_to_eid["1/2"], die1_port2);
+  EXPECT_EQ(info.port_to_eid.count("0/3"), 0U);
+  ASSERT_EQ(info.clos_pg_eids.size(), 1U);
+  EXPECT_EQ(info.clos_pg_eids[0].eid, "keep");
+}
+
+TEST(FillNpuMeshRootInfoTest, DuplicatePhysicalEidFails) {
+  UrmaDevice first;
+  first.eid_list = {MakeMeshEid("01", 'a')};
+  UrmaDevice second;
+  second.eid_list = {MakeMeshEid("01", 'b')};
+  NpuRootInfo info;
+  EXPECT_EQ(FillNpuMeshRootInfo({first, second}, {"0/1"}, info), FAILED);
+  EXPECT_TRUE(info.port_to_eid.empty());
+}
+
+TEST_F(LocalCommResGenerateTest, GenerateFm16ServerIndexOneEmitsMappedDst) {
+  DcmiStubSetMeshDieId(0);
+  DcmiStubSetServerIndex(1);
+  const std::string topo_json = R"({"peer_count":16,"edge_list":[
+    {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":15,"local_b":0,
+     "local_a_ports":["0/2"],"local_b_ports":["0/2"]}
+  ]})";
+  std::string tmp_topo = CreateTempFileWithContent("/tmp/topo_ut_XXXXXX", topo_json);
+  ASSERT_FALSE(tmp_topo.empty());
+  LocalCommRes res;
+  Status ret = GenerateLocalCommRes(7, tmp_topo, LocalCommResGenerateMode::kDeviceOnly, res);
+  unlink(tmp_topo.c_str());
+  EXPECT_EQ(ret, SUCCESS);
+  EXPECT_NE(std::find_if(res.endpoint_list.begin(), res.endpoint_list.end(),
+                         [](const EndpointConfig &ep) { return ep.dst_eid == "npu:0" && !ep.comm_id.empty(); }),
+            res.endpoint_list.end());
+}
+
+TEST_F(LocalCommResGenerateTest, GenerateFm16MapsFullmeshPortOnOtherDie) {
+  // UDMA0 holds die0 physical ports. UDMA1 holds die1 port 2. Both topo ports must be mapped.
+  DcmiStubSetMeshDieId(0);
+  const std::string topo_json = R"({"peer_count":16,"edge_list":[
+    {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":0,"local_b":1,
+     "local_a_ports":["0/2","1/2"],"local_b_ports":["0/2","1/2"]}
+  ]})";
+  std::string tmp_topo = CreateTempFileWithContent("/tmp/topo_ut_XXXXXX", topo_json);
+  ASSERT_FALSE(tmp_topo.empty());
+  LocalCommRes res;
+  Status ret = GenerateLocalCommRes(0, tmp_topo, LocalCommResGenerateMode::kDeviceOnly, res);
+  unlink(tmp_topo.c_str());
+  EXPECT_EQ(ret, SUCCESS);
+  std::vector<std::string> comm_ids;
+  for (const auto &ep : res.endpoint_list) {
+    if (ep.dst_eid == "npu:1" && ep.plane.empty()) {
+      comm_ids.push_back(ep.comm_id);
+    }
+  }
+  ASSERT_EQ(comm_ids.size(), 2U);
+  EXPECT_NE(comm_ids[0], comm_ids[1]);
+  EXPECT_FALSE(comm_ids[0].empty());
+}
+
+TEST_F(LocalCommResGenerateTest, GenerateFm16ReadsSpodInfoOnce) {
+  DcmiStubSetServerIndex(0);
+  const int calls_before = DcmiStubDeviceInfoCalls();
+  const std::string topo_json = R"({"peer_count":16,"edge_list":[
+    {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":0,"local_b":1,
+     "local_a_ports":["0/2"],"local_b_ports":["0/2"]}
+  ]})";
+  EXPECT_EQ(GenerateDeviceOnlyFromTopoJson(topo_json), SUCCESS);
+  EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before + 1);
+}
+
+TEST_F(LocalCommResGenerateTest, GenerateFm16BadServerIndex) {
+  DcmiStubSetServerIndex(4);
+  const std::string topo_json = R"({"peer_count":16,"edge_list":[
+    {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":0,"local_b":1,
+     "local_a_ports":["0/2"],"local_b_ports":["0/2"]}
+  ]})";
+  EXPECT_EQ(GenerateDeviceOnlyFromTopoJson(topo_json), PARAM_INVALID);
+}
+
+TEST_F(LocalCommResGenerateTest, MatchFm16SelectsBothMappedEnds) {
+  std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_other", "npu:1", 0, 0),
+                                       MakeFm16Endpoint("eid_self", "npu:15", 0, 0)};
+  std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_skip", "npu:2", 7, 15),
+                                        MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
+  const int calls_before = DcmiStubDeviceInfoCalls();
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before);
+  ASSERT_EQ(pairs.size(), 1U);
+  EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
+  EXPECT_EQ(pairs[0].remote.comm_id, "eid_peer");
+  EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_UB_D2D);
+}
+
+EndpointConfig MakeUbCtpEndpoint(const std::string &comm_id, const std::string &dst_eid, const std::string &plane) {
+  EndpointConfig endpoint;
+  endpoint.protocol = kProtocolUbCtp;
+  endpoint.comm_id = comm_id;
+  endpoint.placement = kPlacementDevice;
+  endpoint.dst_eid = dst_eid;
+  endpoint.plane = plane;
+  return endpoint;
+}
+
+TEST_F(LocalCommResGenerateTest, MatchFm16LosesToConfiguredLink) {
+  EndpointConfig local_clos = MakeUbCtpEndpoint("clos_local", "", "plane_pg_0");
+  EndpointConfig remote_clos = MakeUbCtpEndpoint("clos_remote", "clos_local", "plane_pg_0");
+  EndpointConfig local_mesh = MakeUbCtpEndpoint("eid_peer", "eid_local", "");
+  EndpointConfig remote_mesh = MakeUbCtpEndpoint("eid_local", "eid_peer", "");
+  EndpointConfig local_fm16 = MakeFm16Endpoint("eid_self", "npu:15", 0, 0);
+  EndpointConfig remote_fm16 = MakeFm16Endpoint("eid_fm16", "npu:0", 7, 15);
+  std::vector<EndpointConfig> local = {local_fm16, local_mesh, local_clos};
+  std::vector<EndpointConfig> remote = {remote_fm16, remote_mesh, remote_clos};
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  ASSERT_EQ(pairs.size(), 1U);
+  EXPECT_EQ(pairs[0].local.comm_id, "clos_local");
+
+  GlobalResourceConfig peer_first;
+  peer_first.comm_resource_config.link_priority = std::vector<LinkType>{LinkType::PEER2PEER};
+  pairs.clear();
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, peer_first), SUCCESS);
+  ASSERT_EQ(pairs.size(), 1U);
+  EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
+}
+
+TEST_F(LocalCommResGenerateTest, MatchFm16IgnoresPlane) {
+  EndpointConfig local_ep = MakeFm16Endpoint("eid_self", "npu:15", 0, 0);
+  local_ep.plane = "plane_pg_0";
+  EndpointConfig remote_ep = MakeFm16Endpoint("eid_peer", "npu:0", 7, 15);
+  remote_ep.plane = "plane_pg_1";
+  std::vector<EndpointConfig> local = {local_ep};
+  std::vector<EndpointConfig> remote = {remote_ep};
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  ASSERT_EQ(pairs.size(), 1U);
+  EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
+  EXPECT_EQ(pairs[0].remote.comm_id, "eid_peer");
+}
+
+TEST_F(LocalCommResGenerateTest, MatchFm16ServerIndexOne) {
+  std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:0", 7, 15)};
+  std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:15", 0, 0)};
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  ASSERT_EQ(pairs.size(), 1U);
+  EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
+  EXPECT_EQ(pairs[0].remote.comm_id, "eid_peer");
+}
+
+TEST_F(LocalCommResGenerateTest, PopulateRejectsInvalidFm16DstEid) {
+  std::vector<EndpointConfig> endpoints = {MakeFm16Endpoint("eid_self", "npu:abc", 0, -1)};
+  const int calls_before = DcmiStubDeviceInfoCalls();
+  auto slog = std::make_shared<llm::LogCaptureStub>();
+  slog->AddCapturePattern("dst_eid=npu:abc");
+  struct RestoreSlogStub {
+    ~RestoreSlogStub() {
+      llm::SlogStub::SetInstance(nullptr);
+    }
+  } restore_slog;
+  llm::SlogStub::SetInstance(slog);
+  EXPECT_EQ(EndpointGenerator::PopulateLocalDeviceInfo(endpoints), PARAM_INVALID);
+  (void)restore_slog;
+  EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before);
+  EXPECT_TRUE(slog->IsPatternCaptured("dst_eid=npu:abc"));
+}
+
+TEST_F(LocalCommResGenerateTest, MatchRejectsOutOfRangeFm16DstEid) {
+  std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:16", 0, 0)};
+  std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
+  auto slog = std::make_shared<llm::LogCaptureStub>();
+  slog->AddCapturePattern("dst_eid=npu:16");
+  struct RestoreSlogStub {
+    ~RestoreSlogStub() {
+      llm::SlogStub::SetInstance(nullptr);
+    }
+  } restore_slog;
+  llm::SlogStub::SetInstance(slog);
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
+  (void)restore_slog;
+  EXPECT_TRUE(pairs.empty());
+  EXPECT_TRUE(slog->IsPatternCaptured("dst_eid=npu:16"));
+}
+
+TEST_F(LocalCommResGenerateTest, PopulateStampsFm16LocalId) {
+  DcmiStubSetServerIndex(1);
+  std::vector<EndpointConfig> endpoints = {MakeFm16Endpoint("eid_self", "npu:0", -1, -1)};
+  EXPECT_EQ(EndpointGenerator::PopulateLocalDeviceInfo(endpoints), SUCCESS);
+  ASSERT_EQ(endpoints.size(), 1U);
+  EXPECT_EQ(endpoints[0].device_info.phy_device_id, 0);
+  EXPECT_EQ(endpoints[0].device_info.local_id, 8);
+  EXPECT_EQ(endpoints[0].device_info.super_device_id, -1);
+}
+
+TEST_F(LocalCommResGenerateTest, MatchFm16MissingRemoteLocalId) {
+  DcmiStubSetServerIndex(0);
+  std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:1", 0, 0)};
+  std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, -1)};
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
+  EXPECT_TRUE(pairs.empty());
+}
+
+TEST_F(LocalCommResGenerateTest, MatchFm16UsesStampedLocalIdWhenServerIndexIsBad) {
+  DcmiStubSetServerIndex(3);
+  std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:15", 0, 0)};
+  std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
+  const int calls_before = DcmiStubDeviceInfoCalls();
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before);
+  ASSERT_EQ(pairs.size(), 1U);
+  EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
+  EXPECT_EQ(pairs[0].remote.comm_id, "eid_peer");
+}
+
+TEST_F(LocalCommResGenerateTest, MatchFm16MissingLocalLocalId) {
+  std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:15", 0, -1)};
+  std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
+  EXPECT_TRUE(pairs.empty());
+}
+
+TEST_F(LocalCommResGenerateTest, MatchFm16DstMismatchLogsNoPeer) {
+  std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:15", 0, 0)};
+  std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:1", 7, 15)};
+  std::vector<HandlerCreateArgs::EndpointPair> pairs;
+  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
+  EXPECT_TRUE(pairs.empty());
 }
 
 TEST_F(LocalCommResGenerateTest, GenerateEmptyAllEdges) {
@@ -1941,15 +2307,54 @@ TEST_F(TopoFileFinderTest, FindTopoFileUnknownMainboardId) {
 }
 
 TEST_F(TopoFileFinderTest, FindTopoFileServerOddMainboardId) {
-  // Server 产品奇数 mainboard_id (0x23) 应匹配 atlas_850_* 前缀
+  // Server 产品奇数 mainboard_id (0x23) 两参数接口不读 super_pod_type，仍是 atlas_850_1.json
   std::string temp_dir = CreateTempTopoDir(true, true);
   ASSERT_FALSE(temp_dir.empty());
+  {
+    std::ofstream of_850_2((temp_dir + "/atlas_850_2.json").c_str());
+    of_850_2 << "{}";
+  }
 
   hixl::TopoFileFinder finder;
   std::string result = finder.FindTopoFile(temp_dir, 0x23);
 
-  EXPECT_FALSE(result.empty());
-  EXPECT_NE(result.find("850"), std::string::npos);
+  EXPECT_NE(result.find("atlas_850_1.json"), std::string::npos);
+
+  CleanupTopoTempDir(temp_dir);
+}
+
+TEST_F(TopoFileFinderTest, FindTopoFileServer16FmUsesAtlas8502) {
+  // 0x23/0x25/0x27/0x29/0x2B 且 super_pod_type==3 → atlas_850_2.json；其它值仍是 atlas_850_1.json
+  std::string temp_dir = CreateTempTopoDir(true, false);
+  ASSERT_FALSE(temp_dir.empty());
+  {
+    std::ofstream of_850_2((temp_dir + "/atlas_850_2.json").c_str());
+    of_850_2 << "{}";
+  }
+
+  hixl::TopoFileFinder finder;
+  const unsigned int server_ids[] = {0x23, 0x25, 0x27, 0x29, 0x2B};
+  for (unsigned int mainboard_id : server_ids) {
+    const std::string selected = finder.FindTopoFile(temp_dir, mainboard_id, 3U);
+    EXPECT_NE(selected.find("atlas_850_2.json"), std::string::npos) << mainboard_id;
+    const std::string fallback = finder.FindTopoFile(temp_dir, mainboard_id, 0U);
+    EXPECT_NE(fallback.find("atlas_850_1.json"), std::string::npos) << mainboard_id;
+  }
+  // 0x21 / 0x42 即使 type 为 3 也不切换
+  EXPECT_NE(finder.FindTopoFile(temp_dir, 0x21, 3U).find("atlas_850_1.json"), std::string::npos);
+  EXPECT_NE(finder.FindTopoFile(temp_dir, 0x42, 3U).find("atlas_850_1.json"), std::string::npos);
+
+  CleanupTopoTempDir(temp_dir);
+}
+
+TEST_F(TopoFileFinderTest, FindTopoFileServer16FmMissingAtlas8502) {
+  // 16FM 命中 atlas_850_2.json，文件不存在则返回空，不退回 atlas_850_1.json
+  std::string temp_dir = CreateTempTopoDir(true, false);
+  ASSERT_FALSE(temp_dir.empty());
+
+  hixl::TopoFileFinder finder;
+  EXPECT_TRUE(finder.FindTopoFile(temp_dir, 0x23, 3U).empty());
+  EXPECT_NE(finder.FindTopoFile(temp_dir, 0x23, 1U).find("atlas_850_1.json"), std::string::npos);
 
   CleanupTopoTempDir(temp_dir);
 }
@@ -2044,6 +2449,41 @@ TEST_F(LocalCommResTopoPathTest, ResolveDefaultPathsPropagatesGetMainboardIdFail
 TEST_F(LocalCommResTopoPathTest, ResolveDefaultPathsUnknownMainboardIdReturnsInvalid) {
   // 未知 mainboard_id（0x99）→ MatchProductForm 返回 false → topo_path 为空 → PARAM_INVALID
   DcmiStubSetMainboardId(0x99, 0);
+
+  std::string topo_path;
+  Status ret = ResolveDefaultLocalCommResPaths(0, topo_path);
+  EXPECT_EQ(ret, PARAM_INVALID);
+  EXPECT_TRUE(topo_path.empty());
+}
+
+TEST_F(LocalCommResTopoPathTest, ResolveDefaultPathsServer16FmFailsWhenSuperPodTypeQueryFails) {
+  // 五个 Server id 必须读到 super_pod_type。DCMI 失败不退回 atlas_850_1.json。
+  DcmiStubSetMainboardId(0x23, 0);
+  DcmiStubSetSuperPodId(0, -1);
+
+  std::string topo_path;
+  Status ret = ResolveDefaultLocalCommResPaths(0, topo_path);
+  EXPECT_EQ(ret, FAILED);
+  EXPECT_TRUE(topo_path.empty());
+}
+
+TEST_F(LocalCommResTopoPathTest, ResolveDefaultPathsOtherServerIgnoresSuperPodTypeFailure) {
+  // 0x21 不读 super_pod_type。SPOD 查询失败不影响，
+  // 仍因默认目录没有 topo 文件返回 PARAM_INVALID。
+  DcmiStubSetMainboardId(0x21, 0);
+  DcmiStubSetSuperPodId(0, -1);
+
+  std::string topo_path;
+  Status ret = ResolveDefaultLocalCommResPaths(0, topo_path);
+  EXPECT_EQ(ret, PARAM_INVALID);
+  EXPECT_TRUE(topo_path.empty());
+}
+
+TEST_F(LocalCommResTopoPathTest, ResolveDefaultPathsServer16FmReadsTypeThenMissesDefaultFile) {
+  // super_pod_type==3 会选 atlas_850_2.json。UT 没有驱动 topo 目录，选中后仍是 PARAM_INVALID。
+  DcmiStubSetMainboardId(0x23, 0);
+  DcmiStubSetSuperPodId(1, 0);
+  DcmiStubSetSuperPodType(3);
 
   std::string topo_path;
   Status ret = ResolveDefaultLocalCommResPaths(0, topo_path);

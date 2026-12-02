@@ -20,10 +20,18 @@ extern "C" {
 void DcmiStubSetInitRet(int ret);
 void DcmiStubSetMainboardId(uint32_t id, int ret);
 void DcmiStubSetLogicId(uint32_t id, int ret);
+// Return this logic id for every phy id. DcmiStubSetLogicId clears the override.
+void DcmiStubForceLogicId(uint32_t id);
 void DcmiStubSetUrmaDeviceCnt(uint32_t cnt, int ret);
 // Fail dcmiv2_get_urma_device_cnt for one logic id. npu_id < 0 clears the override.
 void DcmiStubSetUrmaDeviceCntFailForNpu(int npu_id, int ret);
 void DcmiStubSetSuperPodId(uint32_t id, int ret);
+// Set SPOD super_pod_type. DcmiStubSetSuperPodId resets this field to 0, so call this after it.
+void DcmiStubSetSuperPodType(uint32_t type);
+// Set SPOD server_index. DcmiStubSetSuperPodId resets this field to 0, so call this after it.
+void DcmiStubSetServerIndex(uint32_t server_index);
+// Number of dcmiv2_get_device_info calls since the last DcmiStubSetSuperPodId.
+int DcmiStubDeviceInfoCalls(void);
 void DcmiStubSetEidCount(int count);
 void DcmiStubSetEnableUbgEid(bool enable);
 // 覆盖 mesh die（-1 表示按产品形态推断）；用于让 stub EID die 布局与被测 topo 一致

@@ -117,6 +117,7 @@ struct AddrInfo {
 
 struct DeviceInfoConfig {
   int32_t phy_device_id = -1;
+  int32_t local_id = -1;  // matching id: phy_device_id on normal products, FM16 topo id on FM16 ub_ctp endpoints
   int64_t super_device_id = -1;
   int64_t super_pod_id = -1;
   int64_t server_id = -1;  // -1 means invalid; filled from ACL super pod server id on SocType::kGen2
@@ -125,6 +126,7 @@ struct DeviceInfoConfig {
     std::ostringstream oss;
     oss << "DeviceInfoConfig{";
     oss << "phy_device_id: " << phy_device_id << ", ";
+    oss << "local_id: " << local_id << ", ";
     oss << "super_device_id: " << super_device_id << ", ";
     oss << "super_pod_id: " << super_pod_id << ", ";
     oss << "server_id: " << server_id;

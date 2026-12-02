@@ -21,10 +21,14 @@
 
 namespace hixl {
 
+struct MatchRule;
+
 struct MatchKey {
   std::string dst_eid;
   std::string plane;
   std::string placement;
+  int32_t local_id = -1;    // device_info.local_id; negative means unset
+  std::string own_dst_eid;  // query only: the querying endpoint's own dst_eid
 
   bool operator<(const MatchKey &other) const {
     if (dst_eid != other.dst_eid) {
@@ -33,21 +37,15 @@ struct MatchKey {
     if (plane != other.plane) {
       return plane < other.plane;
     }
-    return placement < other.placement;
+    if (placement != other.placement) {
+      return placement < other.placement;
+    }
+    return local_id < other.local_id;
   }
 
-  bool Matches(const MatchKey &query) const {
-    if (!dst_eid.empty() && !query.dst_eid.empty() && (dst_eid != query.dst_eid)) {
-      return false;
-    }
-    if (plane != query.plane) {
-      return false;
-    }
-    if (placement != query.placement) {
-      return false;
-    }
-    return true;
-  }
+  // Both non-empty dst_eid values match on comm_id, or on mutual npu:<local_id>.
+  // A npu match does not compare plane. CLOS keeps an empty dst_eid and skips both.
+  bool Matches(const MatchKey &query) const;
 };
 
 class EndpointMatcher {
@@ -91,6 +89,10 @@ class EndpointMatcher {
   static Status TryMatchH2rHLoopback(const EndpointConfig &local, const std::vector<EndpointConfig> &remote,
                                      std::map<CommType, bool> &expected, uint32_t &count,
                                      std::vector<HandlerCreateArgs::EndpointPair> &pairs);
+
+  static Status TryOneMatchRule(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
+                                std::vector<HandlerCreateArgs::EndpointPair> &pairs,
+                                HandlerCreateArgs::HandlerType &handler_type, LinkType priority, const MatchRule &rule);
 
   static Status TryMatchByPriority(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
                                    std::vector<HandlerCreateArgs::EndpointPair> &pairs,
