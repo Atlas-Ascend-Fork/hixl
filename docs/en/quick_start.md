@@ -118,7 +118,7 @@ The sample uses the following default parameters:
 | client | 0 | `127.0.0.1:16000` |
 | server | 1 | `127.0.0.1:16001` |
 
-If the default devices are unavailable in your environment, modify `kDeviceClient` and `kDeviceServer` in the sample source code and rebuild. Note in particular that the two devices used by the client and server must be interconnected. For more parameter descriptions and HIXL sample details, see [HIXL Samples](../../examples/cpp/README_en.md#2-hixl-samples).
+If the default devices are unavailable, add `--device=<id>` to each launch command and select two devices that can communicate with each other. For more parameter descriptions and HIXL sample details, see [HIXL Samples](../../examples/cpp/README_en.md#2-hixl-samples).
 
 ## Step 5: Run the Python Sample (Optional)
 

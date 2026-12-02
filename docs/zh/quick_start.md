@@ -118,7 +118,7 @@ client 终端出现以下日志，表示 READ 传输和数据校验成功：
 | client | 0 | `127.0.0.1:16000` |
 | server | 1 | `127.0.0.1:16001` |
 
-如果默认 device 在你的环境中不可用，可以修改样例源码中的 `kDeviceClient` 和 `kDeviceServer` 后重新编译。需要特别注意的是，client 和 server 使用的两个 device 必须互通。更多参数含义和 HIXL 样例说明，可参考[examples/cpp HIXL 样例](../../examples/cpp/README.md#2-hixl样例)。
+如果默认设备不可用，请在 client 和 server 的启动命令中分别加上 `--device=<id>`，为两个进程选择互通的设备。更多参数含义和 HIXL 样例说明，可参考[examples/cpp HIXL 样例](../../examples/cpp/README.md#2-hixl样例)。
 
 ## 步骤 5：运行 Python 样例（可选）
 
