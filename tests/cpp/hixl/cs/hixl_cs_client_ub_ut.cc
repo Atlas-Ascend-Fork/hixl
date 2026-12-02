@@ -51,6 +51,29 @@ class MockAclRuntimeStub : public llm::AclRuntimeStub {
               (override));
 };
 
+// Counts how the device kernel is dispatched: launch v2 with device args must replace the per-kernel
+// aclrtKernelArgsInit/Append/Finalize marshalling.
+class LaunchV2CountingAclRuntimeStub : public llm::AclRuntimeStub {
+ public:
+  aclError aclrtLaunchKernelV2(aclrtFuncHandle func_handle, uint32_t num_blocks, const void *args_data,
+                               size_t args_size, aclrtLaunchKernelCfg *cfg, aclrtStream stream) override {
+    ++v2_count_;
+    last_args_ = args_data;
+    last_size_ = args_size;
+    return llm::AclRuntimeStub::aclrtLaunchKernelV2(func_handle, num_blocks, args_data, args_size, cfg, stream);
+  }
+
+  aclError aclrtKernelArgsInit(aclrtFuncHandle func_handle, aclrtArgsHandle *args_handle) override {
+    ++args_init_count_;
+    return llm::AclRuntimeStub::aclrtKernelArgsInit(func_handle, args_handle);
+  }
+
+  uint32_t v2_count_{0U};
+  uint32_t args_init_count_{0U};
+  const void *last_args_{nullptr};
+  size_t last_size_{0U};
+};
+
 namespace {
 // The device data plane and its completion bookkeeping now live in the device channel. These
 // white-box tests reach it through the client's single channel.
@@ -255,17 +278,15 @@ TEST_P(HixlCSClientProtocolDeviceFixture, CompletionPolicyAndKernelParametersMat
   ASSERT_EQ(channel.AcquireSharedSlot(slot), SUCCESS);
   DeviceCompleteHandle handle{};
   handle.shared_slot = slot;
-  HixlOneSideOpDesc desc{};
-  handle.dev_op_desc_buf = &desc;
   HixlOneSideOpParam param{};
-  ASSERT_EQ(channel.BuildDeviceChunkParam(handle, 0U, 1U, true, param), SUCCESS);
+  ASSERT_EQ(channel.BuildDeviceChunkParam(handle, 1U, true, param), SUCCESS);
   EXPECT_EQ(param.use_notify_record, value_wait ? 0U : 1U);
   EXPECT_EQ(param.local_flag_addr, value_wait ? slot->flag_dev_addr : slot->notify_addr);
   EXPECT_EQ(param.flag_size, value_wait ? sizeof(uint64_t) : slot->notify_len);
   EXPECT_EQ(param.notify_id, value_wait ? 0U : slot->notify_id);
   EXPECT_NE(param.remote_flag_addr, 0U);
   param.use_notify_record = 0U;
-  ASSERT_EQ(channel.BuildDeviceChunkParam(handle, 0U, 1U, false, param), SUCCESS);
+  ASSERT_EQ(channel.BuildDeviceChunkParam(handle, 1U, false, param), SUCCESS);
   EXPECT_EQ(param.use_notify_record, value_wait ? 0U : 1U);
   EXPECT_EQ(param.local_flag_addr, 0U);
   EXPECT_EQ(param.remote_flag_addr, 0U);
@@ -273,6 +294,40 @@ TEST_P(HixlCSClientProtocolDeviceFixture, CompletionPolicyAndKernelParametersMat
   EXPECT_EQ(param.notify_id, 0U);
   handle.shared_slot.reset();
   channel.ReleaseSharedSlotRef(slot);
+}
+
+TEST_F(HixlCSClientDeviceFixture, LaunchDeviceKernelUsesLaunchV2DeviceArgs) {
+  auto &channel = DevChannel(cli_);
+  std::shared_ptr<TransferPool::SlotHandle> slot;
+  if (channel.AcquireSharedSlot(slot) != SUCCESS) {
+    GTEST_SKIP() << "TransferPool Acquire failed in UT env";
+  }
+  auto *stub = new LaunchV2CountingAclRuntimeStub();
+  llm::AclRuntimeStub::Install(stub);
+
+  DeviceCompleteHandle handle{};
+  handle.magic = 0x55425548U;
+  handle.shared_slot = slot;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  void *param_dev = reinterpret_cast<void *>(static_cast<uintptr_t>(0x12345678ULL));
+  const Status ret = channel.LaunchDeviceKernel(false, handle, param, param_dev, false);
+
+  const uint32_t v2_count = stub->v2_count_;
+  const uint32_t args_init_count = stub->args_init_count_;
+  const void *last_args = stub->last_args_;
+  const size_t last_size = stub->last_size_;
+  llm::AclRuntimeStub::UnInstall(stub);
+  delete stub;
+
+  handle.shared_slot.reset();
+  channel.ReleaseSharedSlotRef(slot);
+
+  ASSERT_EQ(ret, SUCCESS);
+  EXPECT_EQ(v2_count, 1U);
+  EXPECT_EQ(args_init_count, 0U);
+  EXPECT_EQ(last_args, param_dev);
+  EXPECT_EQ(last_size, sizeof(HixlOneSideOpParam));
 }
 
 TEST_P(HixlCSClientProtocolDeviceFixture, CompletionWaitIsQueuedBeforeHostFlagCopy) {
@@ -394,7 +449,8 @@ INSTANTIATE_TEST_SUITE_P(FlagBlockFailures, HixlCSClientFlagFailureFixture,
 class HixlCSClientErrFlagMappingFailureFixture : public HixlCSClientDeviceFixture {
  protected:
   void SetUp() override {
-    AscendHalStubSetHostRegisterRet(-1);
+    // Fail only the small err-flag mapping; the launch-buffer arena is much larger and must still register.
+    AscendHalStubSetHostRegisterFailBelowSize(1024U * 1024U);
     HixlCSClientDeviceFixture::SetUp();
   }
 
@@ -640,7 +696,6 @@ TEST_F(HixlCSClientDeviceFixture, PendingActiveSlotIsAbortedOnce) {
   handle->magic = 0x55425548U;
   handle->shared_slot = ch.active_slot_;
   handle->host_flag = nullptr;
-  handle->dev_op_desc_buf = nullptr;
   ch.pending_device_handles_.insert(handle);
   slot.reset();
 
@@ -658,6 +713,236 @@ TEST_F(HixlCSClientDeviceFixture, PendingActiveSlotIsAbortedOnce) {
   EXPECT_EQ(ch.active_slot_.get(), nullptr);
   EXPECT_FALSE(ch.abort_active_slot_);
   ExpectFreeSlotsAreUnique(cli_.device_id_);
+}
+
+namespace {
+
+// Handle of one pending transfer on the channel's active slot. With kernel arguments it owns one pooled
+// kernel argument buffer, like a handle whose kernels were launched; without them it mirrors a transfer that
+// failed before its first launch.
+DeviceCompleteHandle *NewKernelArgsHandle(HcommDeviceChannel &ch, TransferPool &pool, bool with_args = true) {
+  auto *handle = new DeviceCompleteHandle();
+  handle->magic = 0x55425548U;
+  handle->shared_slot = ch.active_slot_;
+  handle->host_flag = nullptr;
+  if (with_args) {
+    HixlOneSideOpDesc desc{};
+    desc.len = 8U;
+    HixlOneSideOpParam param{};
+    param.list_num = 1U;
+    TransferKernelArgsBuffer args{};
+    void *param_dev = nullptr;
+    EXPECT_EQ(pool.AcquireTransferKernelArgs(&desc, 1U, param, args, param_dev), SUCCESS);
+    handle->kernel_args.push_back(std::move(args));
+  }
+  ch.pending_device_handles_.insert(handle);
+  return handle;
+}
+
+// aclrtStreamAbort fails for the first "failures" calls and succeeds afterwards; every call is counted.
+void ExpectStreamAbort(MockAclRuntimeStub &mock_acl, uint32_t &abort_count, uint32_t failures) {
+  EXPECT_CALL(mock_acl, aclrtSynchronizeStreamWithTimeout(testing::_, testing::_))
+      .WillRepeatedly(testing::Return(ACL_SUCCESS));
+  EXPECT_CALL(mock_acl, aclrtNotifyBatchReset(testing::NotNull(), testing::Eq(static_cast<size_t>(1U))))
+      .WillRepeatedly(testing::Return(ACL_SUCCESS));
+  EXPECT_CALL(mock_acl, aclrtStreamAbort(testing::_))
+      .WillRepeatedly(testing::Invoke([&abort_count, failures](aclrtStream) {
+        ++abort_count;
+        return abort_count <= failures ? ACL_ERROR_FAILURE : ACL_SUCCESS;
+      }));
+}
+
+}  // namespace
+
+// A failed handle that shares its slot with another pending handle must stop the slot stream before its kernel
+// arguments go back to the pool; otherwise a live kernel could read a buffer that the next transfer reuses.
+TEST_F(HixlCSClientDeviceFixture, FailedSharedHandleAbortsStreamBeforeReturningKernelArgs) {
+  auto &ch = DevChannel(cli_);
+  std::shared_ptr<TransferPool::SlotHandle> slot;
+  if (ch.AcquireSharedSlot(slot) != SUCCESS) {
+    GTEST_SKIP() << "TransferPool Acquire failed in UT env";
+  }
+  auto *pool = TransferPool::GetInstance(cli_.device_id_);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  const uint32_t borrowed_before = pool->BorrowedKernelArgsCountForTest();
+  DeviceCompleteHandle *failed = NewKernelArgsHandle(ch, *pool);
+  DeviceCompleteHandle *other = NewKernelArgsHandle(ch, *pool);
+  slot.reset();
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before + 2U);
+  // The failure route latches on the channel before it releases the handle.
+  ch.transfer_failure_latched_ = true;
+
+  uint32_t abort_count = 0U;
+  MockAclRuntimeStub mock_acl;
+  llm::AclRuntimeStub::Install(&mock_acl);
+  ExpectStreamAbort(mock_acl, abort_count, 0U);
+
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(failed), SUCCESS);
+  // The slot is still owned by the other handle, yet its stream is already stopped and the buffer is back.
+  EXPECT_NE(ch.active_slot_.get(), nullptr);
+  EXPECT_EQ(abort_count, 1U);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before + 1U);
+  EXPECT_TRUE(ch.quarantined_kernel_args_.empty());
+  EXPECT_EQ(ch.pending_device_handles_.size(), 1U);
+
+  // The last reference tears the slot down without aborting the same stream a second time.
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(other), SUCCESS);
+  llm::AclRuntimeStub::UnInstall(&mock_acl);
+
+  EXPECT_EQ(abort_count, 1U);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before);
+  EXPECT_TRUE(ch.pending_device_handles_.empty());
+  EXPECT_EQ(ch.active_slot_.get(), nullptr);
+  ExpectFreeSlotsAreUnique(cli_.device_id_);
+}
+
+// When the stream abort fails, the stream may still run the kernel, so the buffers stay out of the pool
+// until the slot teardown stops the stream.
+TEST_F(HixlCSClientDeviceFixture, FailedStreamAbortKeepsKernelArgsUntilSlotTeardown) {
+  auto &ch = DevChannel(cli_);
+  std::shared_ptr<TransferPool::SlotHandle> slot;
+  if (ch.AcquireSharedSlot(slot) != SUCCESS) {
+    GTEST_SKIP() << "TransferPool Acquire failed in UT env";
+  }
+  auto *pool = TransferPool::GetInstance(cli_.device_id_);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  const uint32_t borrowed_before = pool->BorrowedKernelArgsCountForTest();
+  DeviceCompleteHandle *failed = NewKernelArgsHandle(ch, *pool);
+  DeviceCompleteHandle *other = NewKernelArgsHandle(ch, *pool);
+  slot.reset();
+  ch.transfer_failure_latched_ = true;
+
+  uint32_t abort_count = 0U;
+  MockAclRuntimeStub mock_acl;
+  llm::AclRuntimeStub::Install(&mock_acl);
+  ExpectStreamAbort(mock_acl, abort_count, 1U);
+
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(failed), SUCCESS);
+  EXPECT_EQ(abort_count, 1U);
+  EXPECT_NE(ch.active_slot_.get(), nullptr);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before + 2U);
+  EXPECT_EQ(ch.quarantined_kernel_args_.size(), 1U);
+
+  // The last reference tears the slot down; its abort succeeds now and the parked buffer goes back with it.
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(other), SUCCESS);
+  llm::AclRuntimeStub::UnInstall(&mock_acl);
+
+  EXPECT_EQ(abort_count, 2U);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before);
+  EXPECT_TRUE(ch.quarantined_kernel_args_.empty());
+  EXPECT_EQ(ch.active_slot_.get(), nullptr);
+}
+
+// A later release on the still shared slot retries the abort; once it succeeds the stream is stopped and
+// the buffers parked earlier go back together with the ones of that handle.
+TEST_F(HixlCSClientDeviceFixture, QuarantinedKernelArgsReturnWhenLaterReleaseStopsStream) {
+  auto &ch = DevChannel(cli_);
+  std::shared_ptr<TransferPool::SlotHandle> slot;
+  if (ch.AcquireSharedSlot(slot) != SUCCESS) {
+    GTEST_SKIP() << "TransferPool Acquire failed in UT env";
+  }
+  auto *pool = TransferPool::GetInstance(cli_.device_id_);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  const uint32_t borrowed_before = pool->BorrowedKernelArgsCountForTest();
+  DeviceCompleteHandle *first = NewKernelArgsHandle(ch, *pool);
+  DeviceCompleteHandle *second = NewKernelArgsHandle(ch, *pool);
+  DeviceCompleteHandle *last = NewKernelArgsHandle(ch, *pool);
+  slot.reset();
+  ch.transfer_failure_latched_ = true;
+
+  uint32_t abort_count = 0U;
+  MockAclRuntimeStub mock_acl;
+  llm::AclRuntimeStub::Install(&mock_acl);
+  ExpectStreamAbort(mock_acl, abort_count, 1U);
+
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(first), SUCCESS);
+  EXPECT_EQ(abort_count, 1U);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before + 3U);
+  EXPECT_EQ(ch.quarantined_kernel_args_.size(), 1U);
+
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(second), SUCCESS);
+  EXPECT_EQ(abort_count, 2U);
+  EXPECT_NE(ch.active_slot_.get(), nullptr);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before + 1U);
+  EXPECT_TRUE(ch.quarantined_kernel_args_.empty());
+
+  // The stream was aborted already, so the teardown of the last reference does not abort it again.
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(last), SUCCESS);
+  llm::AclRuntimeStub::UnInstall(&mock_acl);
+
+  EXPECT_EQ(abort_count, 2U);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before);
+  EXPECT_EQ(ch.active_slot_.get(), nullptr);
+}
+
+// Destroy is the last resort: whatever is still parked when the active slot is gone goes back to the pool.
+TEST_F(HixlCSClientDeviceFixture, DestroyReturnsQuarantinedKernelArgs) {
+  auto &ch = DevChannel(cli_);
+  std::shared_ptr<TransferPool::SlotHandle> slot;
+  if (ch.AcquireSharedSlot(slot) != SUCCESS) {
+    GTEST_SKIP() << "TransferPool Acquire failed in UT env";
+  }
+  auto *pool = TransferPool::GetInstance(cli_.device_id_);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  const uint32_t borrowed_before = pool->BorrowedKernelArgsCountForTest();
+  NewKernelArgsHandle(ch, *pool);
+  NewKernelArgsHandle(ch, *pool);
+  slot.reset();
+  ch.transfer_failure_latched_ = true;
+
+  // Both explicit aborts of the two releases fail; only the abort of the slot teardown succeeds.
+  uint32_t abort_count = 0U;
+  MockAclRuntimeStub mock_acl;
+  llm::AclRuntimeStub::Install(&mock_acl);
+  ExpectStreamAbort(mock_acl, abort_count, 2U);
+
+  EXPECT_EQ(ch.Destroy(), SUCCESS);
+  llm::AclRuntimeStub::UnInstall(&mock_acl);
+
+  EXPECT_EQ(abort_count, 3U);
+  EXPECT_TRUE(ch.quarantined_kernel_args_.empty());
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before);
+}
+
+// A handle that failed before it launched anything still stops the shared stream: the kernels of the other
+// handles are obsolete once the channel has failed.
+TEST_F(HixlCSClientDeviceFixture, FailedHandleWithoutKernelArgsStillStopsSharedStream) {
+  auto &ch = DevChannel(cli_);
+  std::shared_ptr<TransferPool::SlotHandle> slot;
+  if (ch.AcquireSharedSlot(slot) != SUCCESS) {
+    GTEST_SKIP() << "TransferPool Acquire failed in UT env";
+  }
+  auto *pool = TransferPool::GetInstance(cli_.device_id_);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  const uint32_t borrowed_before = pool->BorrowedKernelArgsCountForTest();
+  DeviceCompleteHandle *failed = NewKernelArgsHandle(ch, *pool, false);
+  DeviceCompleteHandle *other = NewKernelArgsHandle(ch, *pool);
+  slot.reset();
+  ch.transfer_failure_latched_ = true;
+
+  uint32_t abort_count = 0U;
+  MockAclRuntimeStub mock_acl;
+  llm::AclRuntimeStub::Install(&mock_acl);
+  ExpectStreamAbort(mock_acl, abort_count, 0U);
+
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(failed), SUCCESS);
+  EXPECT_EQ(abort_count, 1U);
+  EXPECT_NE(ch.active_slot_.get(), nullptr);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before + 1U);
+  EXPECT_TRUE(ch.quarantined_kernel_args_.empty());
+
+  // The stream is stopped already, so the last reference neither aborts again nor parks anything.
+  EXPECT_EQ(ch.ReleaseDevCompleteHandle(other), SUCCESS);
+  llm::AclRuntimeStub::UnInstall(&mock_acl);
+
+  EXPECT_EQ(abort_count, 1U);
+  EXPECT_EQ(pool->BorrowedKernelArgsCountForTest(), borrowed_before);
+  EXPECT_EQ(ch.active_slot_.get(), nullptr);
 }
 
 TEST_F(HixlCSClientDeviceFixture, LatchRuntimeErrorsRejectsSubsequentTransfers) {
@@ -893,7 +1178,7 @@ TEST_P(HixlCSClientLegacyDeviceFixture, NonHccsReadsIntoNotifyAndWaitsForNotify)
   auto &handle = *static_cast<DeviceCompleteHandle *>(qh);
   ASSERT_NE(handle.shared_slot->notify_addr, 0U);
   HixlOneSideOpParam param{};
-  ASSERT_EQ(DevChannel(cli_).BuildDeviceChunkParam(handle, 0U, 1U, true, param), SUCCESS);
+  ASSERT_EQ(DevChannel(cli_).BuildDeviceChunkParam(handle, 1U, true, param), SUCCESS);
   EXPECT_EQ(param.use_notify_record, 0U);
   EXPECT_EQ(param.local_flag_addr, handle.shared_slot->notify_addr);
   EXPECT_EQ(param.flag_size, handle.shared_slot->notify_len);
@@ -1253,7 +1538,6 @@ TEST_F(HixlCSClientSlotReuseFixture, CheckStatusDeviceReturnsFailedWhenErrFlagSe
   handle->magic = 0x55425548U;
   handle->shared_slot = std::make_shared<TransferPool::SlotHandle>(fake_slot);
   handle->host_flag = host_flag;
-  handle->dev_op_desc_buf = nullptr;
 
   DevChannel(cli_).active_slot_ = handle->shared_slot;
   *err_flag_ptr = 1U;
@@ -1282,7 +1566,6 @@ TEST_F(HixlCSClientSlotReuseFixture, CheckStatusDevicePrefersCompletedFlagOverEr
   handle->magic = 0x55425548U;
   handle->shared_slot = std::make_shared<TransferPool::SlotHandle>(fake_slot);
   handle->host_flag = host_flag;
-  handle->dev_op_desc_buf = nullptr;
 
   DevChannel(cli_).active_slot_ = handle->shared_slot;
   HixlCompleteStatus st = HixlCompleteStatus::HIXL_COMPLETE_STATUS_WAITING;
@@ -1307,7 +1590,6 @@ TEST_F(HixlCSClientSlotReuseFixture, CheckStatusDeviceReturnsWaitingWhenErrFlagZ
   handle->magic = 0x55425548U;
   handle->shared_slot = std::make_shared<TransferPool::SlotHandle>(fake_slot);
   handle->host_flag = &host_flag_mem;
-  handle->dev_op_desc_buf = nullptr;
 
   HixlCompleteStatus st = HixlCompleteStatus::HIXL_COMPLETE_STATUS_COMPLETED;
   EXPECT_EQ(DevChannel(cli_).CheckStatusDevice(*handle, st), SUCCESS);
@@ -1329,7 +1611,6 @@ TEST_F(HixlCSClientSlotReuseFixture, CheckStatusDeviceReturnsFailedWhenTransferF
   first->magic = 0x55425548U;
   first->shared_slot = std::make_shared<TransferPool::SlotHandle>(fake_slot);
   first->host_flag = new uint8_t[8]();
-  first->dev_op_desc_buf = nullptr;
   DevChannel(cli_).active_slot_ = first->shared_slot;
   err_flag_mem = 1U;
   HixlCompleteStatus st1 = HixlCompleteStatus::HIXL_COMPLETE_STATUS_WAITING;
@@ -1342,7 +1623,6 @@ TEST_F(HixlCSClientSlotReuseFixture, CheckStatusDeviceReturnsFailedWhenTransferF
   second->magic = 0x55425548U;
   second->shared_slot = std::make_shared<TransferPool::SlotHandle>(fake_slot);
   second->host_flag = new uint8_t[8]();
-  second->dev_op_desc_buf = nullptr;
   HixlCompleteStatus st2 = HixlCompleteStatus::HIXL_COMPLETE_STATUS_WAITING;
   EXPECT_EQ(DevChannel(cli_).CheckStatusDevice(*second, st2), SUCCESS);
   EXPECT_EQ(st2, HixlCompleteStatus::HIXL_COMPLETE_STATUS_FAILED);
@@ -1361,7 +1641,6 @@ TEST_F(HixlCSClientSlotReuseFixture, ReleaseDevCompleteHandleResetsErrFlag) {
   handle->magic = 0x55425548U;
   handle->shared_slot = std::make_shared<TransferPool::SlotHandle>(fake_slot);
   handle->host_flag = nullptr;
-  handle->dev_op_desc_buf = nullptr;
 
   DevChannel(cli_).active_slot_ = handle->shared_slot;
   EXPECT_EQ(DevChannel(cli_).ReleaseDevCompleteHandle(handle), SUCCESS);
@@ -1373,7 +1652,6 @@ TEST_F(HixlCSClientDeviceFixture, CheckStatusDeviceBadMagicReturnsInvalid) {
   bad_handle.magic = 0xDEADBEEFU;
   bad_handle.shared_slot = nullptr;
   bad_handle.host_flag = nullptr;
-  bad_handle.dev_op_desc_buf = nullptr;
   HixlCompleteStatus status = HixlCompleteStatus::HIXL_COMPLETE_STATUS_WAITING;
   EXPECT_EQ(DevChannel(cli_).CheckStatusDevice(bad_handle, status), PARAM_INVALID);
 }

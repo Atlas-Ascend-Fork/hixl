@@ -14,6 +14,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <securec.h>
@@ -74,10 +75,22 @@ class CountingAclRuntimeStub : public llm::AclRuntimeStub {
     return llm::AclRuntimeStub::aclrtMemcpy(dst, dest_max, src, count, kind);
   }
 
+  aclError aclrtMalloc(void **dev_ptr, size_t size, aclrtMemMallocPolicy policy) override {
+    ++malloc_count_;
+    return llm::AclRuntimeStub::aclrtMalloc(dev_ptr, size, policy);
+  }
+
+  aclError aclrtFree(void *dev_ptr) override {
+    ++free_count_;
+    return llm::AclRuntimeStub::aclrtFree(dev_ptr);
+  }
+
   uint32_t load_count_{0U};
   uint32_t unload_count_{0U};
   uint32_t sync_entry_h2d_count_{0U};
   uint32_t sync_state_d2h_count_{0U};
+  uint32_t malloc_count_{0U};
+  uint32_t free_count_{0U};
   std::vector<std::string> func_names_{};
 };
 
@@ -91,6 +104,38 @@ class SocNameAclRuntimeStub : public llm::AclRuntimeStub {
 
  private:
   std::string soc_name_;
+};
+
+// The shared-memory mapping side of a kDefault SoC follows the host-device link, which tests select per
+// device this way instead of relying on the SoC name. The SoC name is still settable because the host
+// exception route keeps deriving from it. A negative connect type makes the stub fail the query, the way
+// drivers without the attribute do.
+class ConnectTypeAclRuntimeStub : public llm::AclRuntimeStub {
+ public:
+  explicit ConnectTypeAclRuntimeStub(int64_t connect_type, const char *soc_name = "Ascend950A")
+      : connect_type_(connect_type), soc_name_(soc_name) {}
+
+  const char *aclrtGetSocName() override {
+    return soc_name_;
+  }
+
+  aclError aclrtGetDeviceInfo(uint32_t deviceId, aclrtDevAttr attr, int64_t *value) override {
+    if (attr == ACL_DEV_ATTR_HD_CONNECT_TYPE) {
+      ++link_query_count_;
+      if (connect_type_ < 0) {
+        return ACL_ERROR_INVALID_PARAM;
+      }
+      *value = connect_type_;
+      return ACL_SUCCESS;
+    }
+    return llm::AclRuntimeStub::aclrtGetDeviceInfo(deviceId, attr, value);
+  }
+
+  uint32_t link_query_count_{0U};
+
+ private:
+  int64_t connect_type_;
+  const char *soc_name_;
 };
 
 class SyncEntryCaptureAclRuntimeStub : public llm::AclRuntimeStub {
@@ -133,6 +178,7 @@ class SyncParamCaptureAclRuntimeStub : public llm::AclRuntimeStub {
 
 constexpr int32_t kTransferPoolA2DevId = 910250;
 constexpr int32_t kTransferPoolA5DevId = 910251;
+constexpr int32_t kTransferPoolA5PcieDevId = 910258;
 constexpr int32_t kTransferPoolSyncEntryDevId = 910252;
 constexpr int32_t kTransferPoolHostRegFailDevId = 910253;
 constexpr int32_t kTransferPoolInitFailDevId = 910254;
@@ -141,6 +187,7 @@ constexpr int32_t kTransferPoolHostExcDevId = 910256;
 constexpr int32_t kTransferPoolHostExcBDevId = 910257;
 constexpr int32_t kTransferPoolFlagLifecycleDevId = 910259;
 constexpr int32_t kTransferPoolSyncParamDevId = 910261;
+constexpr int32_t kTransferPoolLaunchBufferDevId = 910262;
 
 class HostExcAbortCountingAclRuntimeStub : public llm::AclRuntimeStub {
  public:
@@ -248,9 +295,10 @@ class TransferPoolTest : public ::testing::Test {
     SetUnregisterHostExceptionResult(0);
     for (const int32_t device_id :
          {kTransferPoolUtDevId, kTransferPoolKernelDevId, kTransferPoolNotifyDevId, kTransferPoolA2DevId,
-          kTransferPoolA5DevId, kTransferPoolSyncEntryDevId, kTransferPoolHostRegFailDevId, kTransferPoolInitFailDevId,
-          kTransferPoolSkipHcommDevId, kTransferPoolHostExcDevId, kTransferPoolHostExcBDevId,
-          kTransferPoolFlagLifecycleDevId, kTransferPoolSyncParamDevId}) {
+          kTransferPoolA5DevId, kTransferPoolA5PcieDevId, kTransferPoolSyncEntryDevId, kTransferPoolHostRegFailDevId,
+          kTransferPoolInitFailDevId, kTransferPoolSkipHcommDevId, kTransferPoolHostExcDevId,
+          kTransferPoolHostExcBDevId, kTransferPoolFlagLifecycleDevId, kTransferPoolSyncParamDevId,
+          kTransferPoolLaunchBufferDevId}) {
       auto *pool = TransferPool::GetInstance(device_id);
       if (pool != nullptr) {
         pool->Finalize();
@@ -770,8 +818,14 @@ TEST_F(TransferPoolTest, ErrFlagClearedAcrossAbort) {
   pool->Finalize();
 }
 
-TEST_F(TransferPoolTest, ErrFlagOnA5UsesHostMappedPath) {
-  llm::AclRuntimeStub::SetInstance(std::make_shared<SocNameAclRuntimeStub>("Ascend950A"));
+// Register flags of halHostRegister: 2 = DEV_SVM_MAP_HOST (block owned by the device), 3 =
+// HOST_MEM_MAP_DEV_PCIE_TH (block owned by the host).
+constexpr uint32_t kRegFlagDevSvmMapHost = 2U;
+constexpr uint32_t kRegFlagHostMemMapDevPcieTh = 3U;
+
+TEST_F(TransferPoolTest, ErrFlagOnUbAttachedA5UsesHostMappedPath) {
+  llm::AclRuntimeStub::SetInstance(
+      std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_UB, "Ascend950A"));
   auto *pool = TransferPool::GetInstance(kTransferPoolA5DevId);
   ASSERT_NE(pool, nullptr);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
@@ -782,11 +836,15 @@ TEST_F(TransferPoolTest, ErrFlagOnA5UsesHostMappedPath) {
     EXPECT_NE(slot.err_flag_host_addr, nullptr);
     EXPECT_NE(slot.err_flag_dev_addr, 0U);
   }
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
   pool->Finalize();
 }
 
-TEST_F(TransferPoolTest, ErrFlagOnA2UsesDeviceMappedPath) {
-  llm::AclRuntimeStub::SetInstance(std::make_shared<SocNameAclRuntimeStub>("Ascend910B1"));
+// A2/A3 drivers reject the link type query, so Gen1/Gen2 must decide from the SoC alone and never ask.
+TEST_F(TransferPoolTest, ErrFlagOnA2UsesDeviceMappedPathWithoutLinkQuery) {
+  auto acl_stub = std::make_shared<ConnectTypeAclRuntimeStub>(-1, "Ascend910B1");
+  llm::AclRuntimeStub::SetInstance(acl_stub);
   auto *pool = TransferPool::GetInstance(kTransferPoolA2DevId);
   ASSERT_NE(pool, nullptr);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
@@ -800,6 +858,49 @@ TEST_F(TransferPoolTest, ErrFlagOnA2UsesDeviceMappedPath) {
   // Host VA comes from DEV_SVM_MAP_HOST mapping; writable from host side.
   *slots[0].err_flag_host_addr = 1U;
   EXPECT_EQ(*slots[0].err_flag_host_addr, 1U);
+  EXPECT_EQ(acl_stub->link_query_count_, 0U);
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  pool->Finalize();
+}
+
+// Within kDefault only a positive PCIe report moves the block to the device: a PCIe-attached A5 board
+// behaves like A2/A3.
+TEST_F(TransferPoolTest, ErrFlagOnPcieAttachedA5UsesDeviceMappedPath) {
+  llm::AclRuntimeStub::SetInstance(
+      std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_PCIE, "Ascend950A"));
+  auto *pool = TransferPool::GetInstance(kTransferPoolA5PcieDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(2U), SUCCESS);
+  std::vector<TransferPool::SlotHandle> slots;
+  ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
+  ASSERT_EQ(slots.size(), 2U);
+  for (const auto &slot : slots) {
+    EXPECT_NE(slot.err_flag_host_addr, nullptr);
+    EXPECT_NE(slot.err_flag_dev_addr, 0U);
+  }
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  pool->Finalize();
+}
+
+// A kDefault SoC whose driver cannot report the link keeps the host-mapped block instead of failing.
+TEST_F(TransferPoolTest, ErrFlagOnA5WithoutLinkReportUsesHostMappedPath) {
+  auto acl_stub = std::make_shared<ConnectTypeAclRuntimeStub>(-1, "Ascend950A");
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolA5DevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(2U), SUCCESS);
+  std::vector<TransferPool::SlotHandle> slots;
+  ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
+  ASSERT_EQ(slots.size(), 2U);
+  for (const auto &slot : slots) {
+    EXPECT_NE(slot.err_flag_host_addr, nullptr);
+    EXPECT_NE(slot.err_flag_dev_addr, 0U);
+  }
+  EXPECT_EQ(acl_stub->link_query_count_, 1U);
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
   pool->Finalize();
 }
 
@@ -888,7 +989,8 @@ TEST_F(TransferPoolTest, SyncParamDisablesHostExceptionWhenUnsupported) {
 
 TEST_F(TransferPoolTest, ErrFlagHostRegisterFailStillInitializes) {
   llm::AclRuntimeStub::SetInstance(std::make_shared<SocNameAclRuntimeStub>("Ascend950A"));
-  AscendHalStubSetHostRegisterRet(-1);
+  // Fail only the small err-flag mapping; the launch-buffer arena is much larger and must still register.
+  AscendHalStubSetHostRegisterFailBelowSize(1024U * 1024U);
   auto *pool = TransferPool::GetInstance(kTransferPoolHostRegFailDevId);
   ASSERT_NE(pool, nullptr);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
@@ -1092,6 +1194,232 @@ TEST_F(TransferPoolTest, HostExceptionCallbackRegistrationIsReentrancySafe) {
   EXPECT_NE(GetRegisteredHostExceptionCallback(), nullptr);
 
   ClearRegisterHostExceptionReentrantInfo();
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolAcquireRelease) {
+  auto *pool = TransferPool::GetInstance(kTransferPoolLaunchBufferDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+
+  HixlOneSideOpDesc descs[2]{};
+  descs[0].len = 8U;
+  descs[1].len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 2U;
+
+  TransferKernelArgsBuffer first{};
+  void *first_dev = nullptr;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(descs, 2U, param, first, first_dev), SUCCESS);
+  ASSERT_NE(first_dev, nullptr);
+  pool->ReleaseTransferKernelArgs(first);
+  // A released buffer is empty, so handing it back again must not return its slot to the free list twice.
+  EXPECT_NO_THROW(pool->ReleaseTransferKernelArgs(first));
+
+  TransferKernelArgsBuffer second{};
+  void *second_dev = nullptr;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(descs, 2U, param, second, second_dev), SUCCESS);
+  EXPECT_EQ(second_dev, first_dev);
+  // The doubly released slot must not be handed out again while second still owns it.
+  TransferKernelArgsBuffer third{};
+  void *third_dev = nullptr;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(descs, 2U, param, third, third_dev), SUCCESS);
+  EXPECT_NE(third_dev, second_dev);
+  pool->ReleaseTransferKernelArgs(second);
+  pool->ReleaseTransferKernelArgs(third);
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolMovedFromPooledBufferStaysBorrowed) {
+  auto *pool = TransferPool::GetInstance(kTransferPoolLaunchBufferDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  TransferKernelArgsBuffer source{};
+  void *source_dev = nullptr;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, source, source_dev), SUCCESS);
+  TransferKernelArgsBuffer owner = std::move(source);
+  // A moved-from buffer is empty, so releasing it must not hand the slot back while owner still holds it.
+  pool->ReleaseTransferKernelArgs(source);
+  TransferKernelArgsBuffer other{};
+  void *other_dev = nullptr;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, other, other_dev), SUCCESS);
+  EXPECT_NE(other_dev, source_dev);
+  pool->ReleaseTransferKernelArgs(owner);
+  pool->ReleaseTransferKernelArgs(other);
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolMovedFromTemporaryBufferIsReleasedOnce) {
+  auto acl_stub = std::make_shared<CountingAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolLaunchBufferDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  // Without the arena every borrow takes the runtime path, whose device buffer is freed by Release.
+  pool->Finalize();
+  const uint32_t free_count_before = acl_stub->free_count_;
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  TransferKernelArgsBuffer source{};
+  void *source_dev = nullptr;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, source, source_dev), SUCCESS);
+  TransferKernelArgsBuffer moved = std::move(source);
+  pool->ReleaseTransferKernelArgs(source);
+  pool->ReleaseTransferKernelArgs(moved);
+
+  TransferKernelArgsBuffer assign_source{};
+  void *assign_dev = nullptr;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, assign_source, assign_dev), SUCCESS);
+  TransferKernelArgsBuffer assigned;
+  assigned = std::move(assign_source);
+  pool->ReleaseTransferKernelArgs(assign_source);
+  pool->ReleaseTransferKernelArgs(assigned);
+  // Each temporary buffer is freed exactly once; the moved-from buffers release nothing.
+  EXPECT_EQ(acl_stub->free_count_ - free_count_before, 2U);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolRejectsOversizedDescriptorBatch) {
+  auto *pool = TransferPool::GetInstance(kTransferPoolLaunchBufferDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+
+  HixlOneSideOpDesc descs[kMaxDeviceKernelDescNum]{};
+  HixlOneSideOpParam param{};
+  param.list_num = kMaxDeviceKernelDescNum + 1U;
+  TransferKernelArgsBuffer buffer{};
+  void *param_dev = nullptr;
+  // The count is validated before any descriptor is read, so the array is never indexed past its end.
+  EXPECT_EQ(pool->AcquireTransferKernelArgs(descs, kMaxDeviceKernelDescNum + 1U, param, buffer, param_dev),
+            PARAM_INVALID);
+  EXPECT_EQ(param_dev, nullptr);
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolRuntimeFallbackWhenArenaUnavailable) {
+  auto *pool = TransferPool::GetInstance(kTransferPoolLaunchBufferDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  pool->Finalize();
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  TransferKernelArgsBuffer buffer{};
+  void *param_dev = nullptr;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, buffer, param_dev), SUCCESS);
+  ASSERT_NE(param_dev, nullptr);
+  pool->ReleaseTransferKernelArgs(buffer);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolRuntimeFallbackWhenArenaExhausted) {
+  auto acl_stub = std::make_shared<CountingAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolLaunchBufferDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  // Borrow until the arena runs dry. Pooled borrows never reach the runtime, so the first aclrtMalloc marks
+  // the fallback.
+  const uint32_t malloc_count_before = acl_stub->malloc_count_;
+  constexpr uint32_t kMaxArenaBorrows = 100000U;
+  std::vector<TransferKernelArgsBuffer> buffers;
+  uint32_t borrow_count = 0U;
+  for (; borrow_count < kMaxArenaBorrows; ++borrow_count) {
+    buffers.emplace_back();
+    void *param_dev = nullptr;
+    ASSERT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, buffers.back(), param_dev), SUCCESS);
+    ASSERT_NE(param_dev, nullptr);
+    if (acl_stub->malloc_count_ > malloc_count_before) {
+      break;
+    }
+  }
+  ASSERT_LT(borrow_count, kMaxArenaBorrows);
+  EXPECT_EQ(acl_stub->malloc_count_ - malloc_count_before, 1U);
+
+  // Only the fallback buffer is freed; the pooled borrows return to the arena instead.
+  const uint32_t free_count_before = acl_stub->free_count_;
+  for (auto &buffer : buffers) {
+    pool->ReleaseTransferKernelArgs(buffer);
+  }
+  EXPECT_EQ(acl_stub->free_count_, free_count_before + 1U);
+
+  // The arena has room again, so the next borrow stays on the pooled path.
+  TransferKernelArgsBuffer reused{};
+  void *reused_dev = nullptr;
+  const uint32_t malloc_count_after = acl_stub->malloc_count_;
+  ASSERT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, reused, reused_dev), SUCCESS);
+  EXPECT_EQ(acl_stub->malloc_count_, malloc_count_after);
+  pool->ReleaseTransferKernelArgs(reused);
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolInitializeFailsWhenRegistrationFails) {
+  AscendHalStubSetHostRegisterRet(-1);
+  auto *pool = TransferPool::GetInstance(kTransferPoolLaunchBufferDevId);
+  ASSERT_NE(pool, nullptr);
+  // The arena is registered by the device data plane, not by pool initialization.
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  EXPECT_NE(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  // A failed registration leaves no arena behind, so a retry succeeds once the mapping works again.
+  AscendHalStubReset();
+  EXPECT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  pool->Finalize();
+}
+
+// The arena follows the same host-device link rule as the err-flag block, for both link types.
+TEST_F(TransferPoolTest, TransferKernelArgsPoolOnUbAttachedA5UsesHostMappedPath) {
+  llm::AclRuntimeStub::SetInstance(
+      std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_UB, "Ascend950A"));
+  auto *pool = TransferPool::GetInstance(kTransferPoolA5DevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  // The arena is registered through the same flag as the err-flag block.
+  EXPECT_GE(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 2U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolOnPcieAttachedA5UsesDeviceMappedPath) {
+  llm::AclRuntimeStub::SetInstance(
+      std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_PCIE, "Ascend950A"));
+  auto *pool = TransferPool::GetInstance(kTransferPoolA5PcieDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  EXPECT_GE(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 2U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  pool->Finalize();
+}
+
+// A2/A3 boards decide from the SoC alone: the link type query, which their drivers reject, is never issued.
+TEST_F(TransferPoolTest, TransferKernelArgsPoolOnA2UsesDeviceMappedPathWithoutLinkQuery) {
+  auto acl_stub = std::make_shared<ConnectTypeAclRuntimeStub>(-1, "Ascend910B1");
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolA2DevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
+  EXPECT_EQ(acl_stub->link_query_count_, 0U);
+  EXPECT_GE(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 2U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
   pool->Finalize();
 }
 

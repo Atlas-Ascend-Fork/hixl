@@ -32,6 +32,10 @@ struct HixlOneSideOpParam {
   uint32_t reserved[18] = {};
 };
 
+// Max descriptors one device kernel launch accepts; the host chunks transfers by it and sizes the pooled
+// argument sets from it.
+constexpr uint32_t kMaxDeviceKernelDescNum = 128U;
+
 enum HixlTransferThreadState : uint32_t {
   TRANSFER_THREAD_STATE_INITIALIZED = 0U,
   TRANSFER_THREAD_STATE_DELETING = 1U,

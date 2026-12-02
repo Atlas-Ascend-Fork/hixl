@@ -21,12 +21,13 @@
 namespace hixl {
 
 // Completion handle for the device (AICPU kernel) data plane. host_flag is the D2H copy of the slot's
-// completion flag; dev_op_desc_buf holds the descriptors uploaded for the kernel.
+// completion flag. kernel_args owns the borrowed launch buffers (param + descriptors each) and is
+// released once the stream has consumed the descriptors.
 struct DeviceCompleteHandle {
   uint32_t magic;
   std::shared_ptr<TransferPool::SlotHandle> shared_slot;
   void *host_flag;
-  void *dev_op_desc_buf;
+  std::vector<TransferKernelArgsBuffer> kernel_args;
 };
 
 // HCCS and legacy devices use notify wait; non-HCCS devices with host callbacks use value wait.
@@ -88,19 +89,26 @@ class HcommDeviceChannel : public HcommChannel {
   void ReleaseSharedSlotRef(std::shared_ptr<TransferPool::SlotHandle> &slot_ref);
   Status ReleaseDevCompleteHandle(DeviceCompleteHandle *handle);
   Status AllocateHostFlag(void *&host_flag) const;
-  Status AllocateDeviceDescBuf(DeviceCompleteHandle &handle, uint32_t total_list_num,
-                               const HixlOneSideOpDesc *desc_list) const;
   Status PrepareDeviceRemoteFlagAndKernel(void *&remote_flag) const;
-  Status BuildDeviceChunkParam(DeviceCompleteHandle &handle, uint32_t chunk_offset, uint32_t chunk_list_num,
-                               bool need_notify_wait, HixlOneSideOpParam &param) const;
-  Status LaunchDeviceChunkedKernels(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num) const;
-  Status LaunchAndCopyDoneFlag(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num);
+  Status BuildDeviceChunkParam(DeviceCompleteHandle &handle, uint32_t chunk_list_num, bool need_notify_wait,
+                               HixlOneSideOpParam &param) const;
+  Status LaunchDeviceChunkedKernels(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,
+                                    const HixlOneSideOpDesc *desc_list) const;
+  Status LaunchAndCopyDoneFlag(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,
+                               const HixlOneSideOpDesc *desc_list);
+  // Prepares the kernel argument package for one chunk (copy descriptors, build param) and launches it.
+  Status LaunchDeviceChunk(bool is_get, DeviceCompleteHandle &handle, const HixlOneSideOpDesc *desc_list,
+                           uint32_t chunk_offset, uint32_t chunk_list_num, bool wait_notify) const;
+  // Issues the kernel with an already prepared device-side argument package.
   Status LaunchDeviceKernel(bool is_get, DeviceCompleteHandle &handle, const HixlOneSideOpParam &param,
-                            bool wait_notify) const;
+                            void *param_dev_addr, bool wait_notify) const;
   Status CheckStatusDevice(DeviceCompleteHandle &query_handle, HixlCompleteStatus &status);
   void CleanupActiveSlot();
   void AbortAllPendingDeviceHandles();
   void ReleaseDeviceResources();
+  // Hands quarantined_kernel_args_ back to the pool. Only for a moment when no kernel can run on the slot
+  // stream any more: after a successful stream abort, or after the slot has been torn down.
+  void ReturnQuarantinedKernelArgs();
 
   bool device_remote_flag_inited_{false};
   void *device_remote_flag_addr_{nullptr};
@@ -111,6 +119,9 @@ class HcommDeviceChannel : public HcommChannel {
   std::shared_ptr<TransferPool::SlotHandle> active_slot_;
   // The active slot is returned by one Abort when its last reference drops.
   bool abort_active_slot_{false};
+  // Kernel argument buffers of a failed handle whose slot stream could not be aborted while other handles
+  // still shared the slot. They stay out of the pool until that stream is confirmed stopped.
+  std::vector<TransferKernelArgsBuffer> quarantined_kernel_args_{};
 };
 
 // HCCS device channel: the peer addresses local memory directly, so notify addresses are not resolved

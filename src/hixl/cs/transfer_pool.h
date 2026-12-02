@@ -20,6 +20,7 @@
 #include "hcomm/hcomm_exception.h"
 #include "hcomm/hcomm_res_defs.h"
 #include "common/hixl_utils.h"
+#include "transfer_kernel_args_pool.h"
 #include "load_kernel.h"
 #include "rt_external.h"
 
@@ -30,6 +31,7 @@ enum class SocType;
 class TransferPool {
  public:
   static constexpr uint32_t kMaxPoolSize = 8192U;
+
   static TransferPool *GetInstance(int32_t device_id);
 
   struct SlotHandle {
@@ -62,6 +64,10 @@ class TransferPool {
   Status Acquire(SlotHandle *handle);
   void Release(const SlotHandle &handle);
   void Abort(const SlotHandle &handle);
+  // Stops the stream of an in-use slot without tearing the slot down, for a channel that has failed and
+  // must keep its kernels from running. Returns SUCCESS when the stream is stopped, which includes a slot
+  // that has no live stream; a failed abort leaves the slot unchanged so a later call can try again.
+  Status AbortSlotStream(const SlotHandle &handle);
   bool IsInitialized() const;
   bool IsHostExceptionEnabled() const;
   Status EnsureUbMemStream(SlotHandle &handle);
@@ -80,6 +86,22 @@ class TransferPool {
   Status ResolveNotifyAddr();
   aclrtContext GetContext() const;
   aclrtFuncHandle GetDeviceKernelFunc(bool is_get, CommProtocol protocol = COMM_PROTOCOL_ROCE) const;
+
+  // Registers the per-device kernel argument arena. Called by the device data plane when its channels
+  // initialize; the arena is released with the pool.
+  Status InitializeTransferKernelArgsPool();
+
+  // Borrow a device kernel launch buffer for one chunk. The pool copies the already converted
+  // descriptors, fills the kernel argument package, publishes it when a runtime buffer is used, and
+  // returns only the device launch address.
+  Status AcquireTransferKernelArgs(const HixlOneSideOpDesc *descs, uint32_t desc_num, const HixlOneSideOpParam &param,
+                                   TransferKernelArgsBuffer &args_buffer, void *&param_dev);
+  void ReleaseTransferKernelArgs(TransferKernelArgsBuffer &args_buffer);
+
+#ifdef HIXL_ENABLE_TEST_HOOKS
+  // Number of pooled kernel argument buffers that are borrowed or otherwise kept out of the free list.
+  uint32_t BorrowedKernelArgsCountForTest();
+#endif
 
   explicit TransferPool(int32_t device_id);
   ~TransferPool();
@@ -200,6 +222,9 @@ class TransferPool {
   aclrtContext rts_context_{nullptr};
   aclrtBinHandle kernel_bin_handle_{nullptr};
   DeviceFuncHandles device_func_handles_{};
+  // Device kernel argument/descriptor buffers, registered by the device channels on this device and
+  // shared by all of them.
+  TransferKernelArgsPool transfer_kernel_args_pool_;
 };
 
 }  // namespace hixl

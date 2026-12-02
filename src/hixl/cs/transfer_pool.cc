@@ -22,6 +22,7 @@
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
+#include "common/host_device_link.h"
 #include "common/llm_utils.h"
 #include "common/scope_guard.h"
 #include "common/soc_type.h"
@@ -79,7 +80,13 @@ TransferPool *TransferPool::GetInstance(int32_t device_id) {
 }
 
 TransferPool::TransferPool(int32_t device_id)
-    : device_id_(device_id), ref_cnt_(0U), inited_(false), pool_size_(0U), free_list_(), slots_() {}
+    : device_id_(device_id),
+      ref_cnt_(0U),
+      inited_(false),
+      pool_size_(0U),
+      free_list_(),
+      slots_(),
+      transfer_kernel_args_pool_(device_id) {}
 
 TransferPool::~TransferPool() {
   // 进程级回调只在这里注销（Finalize 不注销：pool 对象仍存活，回调靠 inited_ 自守）；必须在 mu_ 之外。
@@ -478,6 +485,41 @@ void TransferPool::Abort(const SlotHandle &handle) {
   HIXL_LOGD("[TransferPool] Abort success. device_id=%d slot=%u", device_id_, handle.slot_index);
 }
 
+Status TransferPool::AbortSlotStream(const SlotHandle &handle) {
+  std::lock_guard<std::mutex> lock(mu_);
+  // A finalized pool has destroyed every slot context, so no stream of it can still be running.
+  if (!inited_) {
+    return SUCCESS;
+  }
+  if ((handle.device_id != device_id_) || (handle.slot_index >= pool_size_)) {
+    return FAILED;
+  }
+  Slot &slot = slots_[handle.slot_index];
+  // A slot without a live stream, or one whose stream was already aborted, cannot run a kernel.
+  if (!slot.in_use || slot.cb_aborted || (slot.stream == nullptr) || (slot.ctx == nullptr)) {
+    return SUCCESS;
+  }
+  const hixl::TemporaryRtContext ctx_guard(slot.ctx);
+  const aclError abort_ret = aclrtStreamAbort(slot.stream);
+  if (abort_ret != ACL_SUCCESS) {
+    // Leave cb_aborted untouched so the slot teardown retries the abort.
+    HIXL_LOGE(abort_ret, "[TransferPool] aclrtStreamAbort failed. device_id=%d slot=%u ret=0x%X", device_id_,
+              handle.slot_index, static_cast<uint32_t>(abort_ret));
+    return FAILED;
+  }
+  // Mark it so the slot teardown that follows does not abort the same stream a second time.
+  slot.cb_aborted = true;
+  HIXL_LOGI("[TransferPool] slot stream aborted for shared release. device_id=%d slot=%u", device_id_,
+            handle.slot_index);
+  return SUCCESS;
+}
+
+#ifdef HIXL_ENABLE_TEST_HOOKS
+uint32_t TransferPool::BorrowedKernelArgsCountForTest() {
+  return transfer_kernel_args_pool_.BorrowedSlotCountForTest();
+}
+#endif
+
 Status TransferPool::GetAllSlots(std::vector<SlotHandle> &out) const {
   HIXL_LOGD("[TransferPool] GetAllSlots start. device_id=%d", device_id_);
   std::lock_guard<std::mutex> lock(mu_);
@@ -760,6 +802,10 @@ void TransferPool::DeinitAllSlotsLocked() {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
     FreeErrFlagMemLocked();
   }
+  {
+    const hixl::TemporaryRtContext rts_guard(rts_context_);
+    transfer_kernel_args_pool_.Finalize();
+  }
   if (kernel_bin_handle_ != nullptr) {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
     HIXL_CHK_ACL(aclrtBinaryUnLoad(kernel_bin_handle_));
@@ -942,10 +988,11 @@ Status TransferPool::EnsureErrFlagMemLocked() {
   HIXL_CHK_ACL_RET(aclrtGetLogicDevIdByUserDevId(device_id_, &logic_dev_id),
                    "[TransferPool] aclrtGetLogicDevIdByUserDevId failed. device_id=%d logic_dev_id=%d", device_id_,
                    logic_dev_id);
-  SocType soc_type = SocType::kDefault;
-  HIXL_CHK_STATUS_RET(SocTypeUtil::GetSocType(soc_type),
-                      "[TransferPool] GetSocType failed. device_id=%d logic_dev_id=%d", device_id_, logic_dev_id);
-  if ((soc_type == SocType::kGen1) || (soc_type == SocType::kGen2)) {
+  bool from_device = false;
+  HIXL_CHK_STATUS_RET(SharedMemOwnedByDevice(device_id_, from_device),
+                      "[TransferPool] SharedMemOwnedByDevice failed. device_id=%d", device_id_);
+  // Same rule as the kernel argument arena.
+  if (from_device) {
     HIXL_CHK_STATUS_RET(AllocErrFlagDeviceMappedLocked(total_size, static_cast<uint32_t>(logic_dev_id)),
                         "[TransferPool] AllocErrFlagDeviceMappedLocked failed");
   } else {
@@ -984,6 +1031,20 @@ void TransferPool::FreeErrFlagMemLocked() {
   err_flag_host_base_ = nullptr;
   err_flag_device_base_ = nullptr;
   err_flag_from_device_ = false;
+}
+
+Status TransferPool::InitializeTransferKernelArgsPool() {
+  return transfer_kernel_args_pool_.Initialize();
+}
+
+Status TransferPool::AcquireTransferKernelArgs(const HixlOneSideOpDesc *descs, uint32_t desc_num,
+                                               const HixlOneSideOpParam &param, TransferKernelArgsBuffer &args_buffer,
+                                               void *&param_dev) {
+  return transfer_kernel_args_pool_.Acquire(descs, desc_num, param, args_buffer, param_dev);
+}
+
+void TransferPool::ReleaseTransferKernelArgs(TransferKernelArgsBuffer &args_buffer) {
+  transfer_kernel_args_pool_.Release(args_buffer);
 }
 
 void TransferPool::AssignSlotErrFlagLocked(Slot &slot, uint32_t slot_index) const {

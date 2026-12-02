@@ -15,6 +15,7 @@
 
 #include "acl/acl.h"
 #include "common/hixl_checker.h"
+#include "common/hixl_inner_types.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
 #include "common/scope_guard.h"
@@ -30,7 +31,8 @@ constexpr uint64_t kDeviceFlagInitValue = 0ULL;
 constexpr const char *kDeviceFuncGet = "HixlBatchGet";
 constexpr const char *kDeviceFuncPut = "HixlBatchPut";
 constexpr uint32_t kCustomTimeoutMs = 1800;
-constexpr uint32_t kMaxKernelBatchSize = 128U;
+// Max descriptors accepted by one device kernel launch; the pool sizes its argument sets from the same value.
+constexpr uint32_t kMaxKernelBatchSize = kMaxDeviceKernelDescNum;
 // ACL_RT_LAUNCH_KERNEL_ATTR_TIMEOUT uses seconds. Async callers observe timeout by CheckStatus.
 constexpr uint16_t kNotifyDefaultWaitTimeS = 27 * 68;
 }  // namespace
@@ -43,6 +45,12 @@ HcommDeviceChannel::~HcommDeviceChannel() {
 
 Status HcommDeviceChannel::Initialize(const ChannelContext &ctx) {
   HIXL_CHK_STATUS_RET(HcommChannel::Initialize(ctx), "[Channel] base Initialize failed");
+  // Only the device data plane launches kernels with pooled arguments, so the arena is registered here instead
+  // of for every TransferPool user.
+  auto *pool = TransferPool::GetInstance(ctx_.device_id);
+  HIXL_CHECK_NOTNULL(pool, "[HcommDeviceChannel] TransferPool is null. device_id=%d", ctx_.device_id);
+  HIXL_CHK_STATUS_RET(pool->InitializeTransferKernelArgsPool(),
+                      "[HcommDeviceChannel] init transfer kernel args pool failed. device_id=%d", ctx_.device_id);
   return InitNotifyResources();
 }
 
@@ -58,6 +66,8 @@ Status HcommDeviceChannel::SetRemoteMemInfo(const CommMem &trans_flag) {
 Status HcommDeviceChannel::Destroy() {
   AbortAllPendingDeviceHandles();
   ReleaseDeviceResources();
+  // The active slot is torn down by now, so no kernel can still read buffers parked by a failed abort.
+  ReturnQuarantinedKernelArgs();
   return HcommChannel::Destroy();
 }
 
@@ -165,8 +175,45 @@ Status HcommDeviceChannel::ReleaseDevCompleteHandle(DeviceCompleteHandle *handle
   }
   (void)pending_device_handles_.erase(handle);
 
+  // A failed or timed-out kernel may still be reading its arguments, so the kernel argument buffers go back
+  // to the pool only once no kernel can run on the slot stream any more.
+  const int32_t device_id = (handle->shared_slot != nullptr) ? handle->shared_slot->device_id : -1;
+  std::vector<TransferKernelArgsBuffer> kernel_args = std::move(handle->kernel_args);
+  handle->kernel_args.clear();
+
   std::shared_ptr<TransferPool::SlotHandle> slot_ref = std::move(handle->shared_slot);
+  const int32_t slot_index = (slot_ref != nullptr) ? static_cast<int32_t>(slot_ref->slot_index) : -1;
+  // Once the channel has failed, the kernels of every handle on the slot stream are obsolete, so stop the
+  // stream at the first release instead of waiting for the slot teardown. This also keeps a failed or timed-out
+  // kernel from reading kernel argument buffers that the next transfer could otherwise reuse.
+  bool stream_stopped = true;
+  if ((slot_ref != nullptr) && (transfer_failure_latched_ || abort_active_slot_)) {
+    auto *shared_pool = TransferPool::GetInstance(slot_ref->device_id);
+    stream_stopped = (shared_pool != nullptr) && (shared_pool->AbortSlotStream(*slot_ref) == SUCCESS);
+  }
   ReleaseSharedSlotRef(slot_ref);
+
+  auto *pool = (device_id >= 0) ? TransferPool::GetInstance(device_id) : nullptr;
+  if (!stream_stopped) {
+    if (!kernel_args.empty()) {
+      // The stream may still run the kernels of these buffers. Keep them out of the pool until a later
+      // release confirms the stream is stopped or the slot is torn down.
+      HIXL_LOGE(FAILED,
+                "[HcommDeviceChannel] slot stream not stopped, quarantine %zu kernel argument buffers. device_id=%d "
+                "slot=%d",
+                kernel_args.size(), device_id, slot_index);
+    }
+    for (auto &args : kernel_args) {
+      quarantined_kernel_args_.push_back(std::move(args));
+    }
+  } else if (pool != nullptr) {
+    for (auto &args : kernel_args) {
+      pool->ReleaseTransferKernelArgs(args);
+    }
+    // Buffers parked by an earlier failed abort belong to the same slot stream, which is stopped now.
+    ReturnQuarantinedKernelArgs();
+  }
+  kernel_args.clear();
 
   // Free independent host_flag (allocated for async transfers)
   if (handle->host_flag != nullptr) {
@@ -174,16 +221,23 @@ Status HcommDeviceChannel::ReleaseDevCompleteHandle(DeviceCompleteHandle *handle
     handle->host_flag = nullptr;
   }
 
-  // Free device op desc buffer
-  if (handle->dev_op_desc_buf != nullptr) {
-    HIXL_CHK_ACL(aclrtFree(handle->dev_op_desc_buf));
-    handle->dev_op_desc_buf = nullptr;
-  }
-
   handle->magic = 0U;
   delete handle;
   HIXL_LOGI("[HcommDeviceChannel] ReleaseDevCompleteHandle end");
   return SUCCESS;
+}
+
+void HcommDeviceChannel::ReturnQuarantinedKernelArgs() {
+  if (quarantined_kernel_args_.empty()) {
+    return;
+  }
+  auto *pool = TransferPool::GetInstance(ctx_.device_id);
+  if (pool != nullptr) {
+    for (auto &args : quarantined_kernel_args_) {
+      pool->ReleaseTransferKernelArgs(args);
+    }
+  }
+  quarantined_kernel_args_.clear();
 }
 
 Status HcommDeviceChannel::AcquireSharedSlot(std::shared_ptr<TransferPool::SlotHandle> &slot_out) {
@@ -278,8 +332,8 @@ Status HcommDeviceChannel::AllocateHostFlag(void *&host_flag) const {
   return SUCCESS;
 }
 
-Status HcommDeviceChannel::LaunchDeviceChunkedKernels(bool is_get, DeviceCompleteHandle &handle,
-                                                      uint32_t list_num) const {
+Status HcommDeviceChannel::LaunchDeviceChunkedKernels(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,
+                                                      const HixlOneSideOpDesc *desc_list) const {
   const uint32_t batch_size = ctx_.configurable_transfer_supported ? ctx_.global_config->MaxTransferCountPerBatch()
                                                                    : kDefaultMaxTransferCountPerBatch;
   // Device transfers have two batching boundaries: each kernel accepts at most 128 descriptors, while each logical
@@ -292,10 +346,7 @@ Status HcommDeviceChannel::LaunchDeviceChunkedKernels(bool is_get, DeviceComplet
     uint32_t chunk_list_num = std::min({kMaxKernelBatchSize, batch_remaining, list_num - chunk_offset});
     batch_remaining -= chunk_list_num;
     const bool need_notify_wait = batch_remaining == 0U || chunk_offset + chunk_list_num == list_num;
-    HixlOneSideOpParam param{};
-    HIXL_CHK_STATUS_RET(BuildDeviceChunkParam(handle, chunk_offset, chunk_list_num, need_notify_wait, param),
-                        "BuildDeviceChunkParam failed for chunk %u", chunk_idx);
-    HIXL_CHK_STATUS_RET(LaunchDeviceKernel(is_get, handle, param, need_notify_wait),
+    HIXL_CHK_STATUS_RET(LaunchDeviceChunk(is_get, handle, desc_list, chunk_offset, chunk_list_num, need_notify_wait),
                         "LaunchDeviceKernel failed for chunk %u", chunk_idx);
     chunk_offset += chunk_list_num;
     ++chunk_idx;
@@ -306,25 +357,30 @@ Status HcommDeviceChannel::LaunchDeviceChunkedKernels(bool is_get, DeviceComplet
   return SUCCESS;
 }
 
-Status HcommDeviceChannel::AllocateDeviceDescBuf(DeviceCompleteHandle &handle, uint32_t total_list_num,
-                                                 const HixlOneSideOpDesc *desc_list) const {
-  size_t desc_buf_size = total_list_num * sizeof(HixlOneSideOpDesc);
-  HIXL_CHK_ACL_RET(aclrtMalloc(&handle.dev_op_desc_buf, desc_buf_size, ACL_MEM_MALLOC_HUGE_ONLY),
-                   "[HcommDeviceChannel] aclrtMalloc op_desc_buf failed");
-  HIXL_CHK_ACL_RET(
-      aclrtMemcpy(handle.dev_op_desc_buf, desc_buf_size, desc_list, desc_buf_size, ACL_MEMCPY_HOST_TO_DEVICE),
-      "[HcommDeviceChannel] aclrtMemcpy op_desc_buf failed");
-  return SUCCESS;
+Status HcommDeviceChannel::LaunchDeviceChunk(bool is_get, DeviceCompleteHandle &handle,
+                                             const HixlOneSideOpDesc *desc_list, uint32_t chunk_offset,
+                                             uint32_t chunk_list_num, bool wait_notify) const {
+  auto *pool = TransferPool::GetInstance(handle.shared_slot->device_id);
+  HIXL_CHECK_NOTNULL(pool);
+
+  HixlOneSideOpParam param{};
+  HIXL_CHK_STATUS_RET(BuildDeviceChunkParam(handle, chunk_list_num, wait_notify, param),
+                      "[HcommDeviceChannel] build kernel param failed");
+  TransferKernelArgsBuffer args_buffer;
+  void *param_dev_addr = nullptr;
+  HIXL_CHK_STATUS_RET(
+      pool->AcquireTransferKernelArgs(desc_list + chunk_offset, chunk_list_num, param, args_buffer, param_dev_addr),
+      "[HcommDeviceChannel] acquire kernel args failed");
+  handle.kernel_args.push_back(std::move(args_buffer));
+  return LaunchDeviceKernel(is_get, handle, param, param_dev_addr, wait_notify);
 }
 
-Status HcommDeviceChannel::BuildDeviceChunkParam(DeviceCompleteHandle &handle, uint32_t chunk_offset,
-                                                 uint32_t chunk_list_num, bool need_notify_wait,
-                                                 HixlOneSideOpParam &param) const {
+Status HcommDeviceChannel::BuildDeviceChunkParam(DeviceCompleteHandle &handle, uint32_t chunk_list_num,
+                                                 bool need_notify_wait, HixlOneSideOpParam &param) const {
   param.thread = handle.shared_slot->thread;
   param.channel = static_cast<uint64_t>(GetHandle());
   param.list_num = chunk_list_num;
-  auto *chunk_base = static_cast<uint8_t *>(handle.dev_op_desc_buf) + chunk_offset * sizeof(HixlOneSideOpDesc);
-  param.op_desc_list_addr = PtrToValue(chunk_base);
+  // op_desc_list_addr is filled by TransferKernelArgsPool when it copies the descriptors.
   if (need_notify_wait) {
     void *remote_flag = nullptr;
     HIXL_CHK_STATUS_RET(PrepareDeviceRemoteFlagAndKernel(remote_flag), "PrepareDeviceRemoteFlagAndKernel failed");
@@ -372,26 +428,17 @@ Status ValueWait::WaitAndReset(const TransferPool::SlotHandle &slot, aclrtStream
 }
 
 Status HcommDeviceChannel::LaunchDeviceKernel(bool is_get, DeviceCompleteHandle &handle,
-                                              const HixlOneSideOpParam &param, bool wait_notify) const {
+                                              const HixlOneSideOpParam &param, void *param_dev_addr,
+                                              bool wait_notify) const {
   const char *kernel_name = is_get ? kDeviceFuncGet : kDeviceFuncPut;
   HIXL_CHECK_NOTNULL(handle.shared_slot.get(), "[HcommDeviceChannel] LaunchDeviceKernel shared_slot is null");
+  HIXL_CHECK_NOTNULL(param_dev_addr, "[HcommDeviceChannel] kernel=%s param_dev_addr is null", kernel_name);
   const ThreadHandle thread = handle.shared_slot->thread;
   auto *pool = TransferPool::GetInstance(handle.shared_slot->device_id);
   HIXL_CHECK_NOTNULL(pool, "[HcommDeviceChannel] TransferPool is null for device=%d", handle.shared_slot->device_id);
-  void *func = pool->GetDeviceKernelFunc(is_get);
-  HIXL_CHECK_NOTNULL(func, "[HcommDeviceChannel] func is null for %s", kernel_name);
+  aclrtFuncHandle funcHandle = pool->GetDeviceKernelFunc(is_get);
+  HIXL_CHECK_NOTNULL(funcHandle, "[HcommDeviceChannel] func is null for %s", kernel_name);
   constexpr uint32_t block_dim = 1U;
-
-  aclrtFuncHandle funcHandle = func;
-  aclrtArgsHandle argsHandle = nullptr;
-  HIXL_CHK_ACL_RET(aclrtKernelArgsInit(funcHandle, &argsHandle),
-                   "[HcommDeviceChannel] aclrtKernelArgsInit failed. kernel=%s", kernel_name);
-  aclrtParamHandle paraHandle;
-  HIXL_CHK_ACL_RET(aclrtKernelArgsAppend(argsHandle, const_cast<HixlOneSideOpParam *>(&param),
-                                         sizeof(HixlOneSideOpParam), &paraHandle),
-                   "[HcommDeviceChannel] aclrtKernelArgsAppend param failed, kernel = %s", kernel_name);
-  HIXL_CHK_ACL_RET(aclrtKernelArgsFinalize(argsHandle),
-                   "[HcommDeviceChannel] aclrtKernelArgsFinalize failed, kernel = %s", kernel_name);
 
   aclrtLaunchKernelCfg cfg;
   aclrtLaunchKernelAttr attr;
@@ -400,10 +447,12 @@ Status HcommDeviceChannel::LaunchDeviceKernel(bool is_get, DeviceCompleteHandle 
   cfg.numAttrs = 1;
   cfg.attrs = &attr;
 
-  HIXL_CHK_ACL_RET(
-      aclrtLaunchKernelWithConfig(funcHandle, block_dim, handle.shared_slot->stream, &cfg, argsHandle, nullptr),
-      "[HcommDeviceChannel] aclrtLaunchKernelWithConfig failed, kernel=%s, thread=%lu", kernel_name,
-      static_cast<uint64_t>(thread));
+  // The kernel argument package already lives in device memory (pooled or temporary), so launch v2 skips
+  // the runtime arg marshalling that aclrtKernelArgsInit/Append/Finalize performs per kernel.
+  HIXL_CHK_ACL_RET(aclrtLaunchKernelV2(funcHandle, block_dim, param_dev_addr, sizeof(HixlOneSideOpParam), &cfg,
+                                       handle.shared_slot->stream),
+                   "[HcommDeviceChannel] aclrtLaunchKernelV2 failed, kernel=%s, thread=%lu", kernel_name,
+                   static_cast<uint64_t>(thread));
   handle.shared_slot->launched_tasks += param.list_num;
   if (wait_notify) {
     static const NotifyWait kNotifyWait;
@@ -417,11 +466,12 @@ Status HcommDeviceChannel::LaunchDeviceKernel(bool is_get, DeviceCompleteHandle 
   return SUCCESS;
 }
 
-Status HcommDeviceChannel::LaunchAndCopyDoneFlag(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num) {
+Status HcommDeviceChannel::LaunchAndCopyDoneFlag(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,
+                                                 const HixlOneSideOpDesc *desc_list) {
   hixl::TemporaryRtContext ctx_guard(handle.shared_slot->ctx);
   // The caller's handle guard is the only return. A failed launch or flag copy can leave work on the
   // stream, so mark the slot before that guard releases it.
-  const Status launch_ret = LaunchDeviceChunkedKernels(is_get, handle, list_num);
+  const Status launch_ret = LaunchDeviceChunkedKernels(is_get, handle, list_num, desc_list);
   if (launch_ret != SUCCESS) {
     abort_active_slot_ = true;
   }
@@ -468,15 +518,12 @@ Status HcommDeviceChannel::TransferAsyncInternal(bool is_get, const HixlOneSideO
   handle->shared_slot = std::move(slot);
   HIXL_DISMISS_GUARD(slot_guard);
   handle->host_flag = host_flag;
-  handle->dev_op_desc_buf = nullptr;
   HIXL_DISMISS_GUARD(flag_guard);
-
-  HIXL_CHK_STATUS_RET(AllocateDeviceDescBuf(*handle, list_num, desc_list), "AllocateDeviceDescBuf failed");
 
   HIXL_LOGI("[HcommDeviceChannel] TransferAsyncInternal. is_get=%d list_num=%u slot=%u magic=%u",
             static_cast<int32_t>(is_get), list_num, handle->shared_slot->slot_index, handle->magic);
 
-  HIXL_CHK_STATUS_RET(LaunchAndCopyDoneFlag(is_get, *handle, list_num),
+  HIXL_CHK_STATUS_RET(LaunchAndCopyDoneFlag(is_get, *handle, list_num, desc_list),
                       "[HcommDeviceChannel] LaunchAndCopyDoneFlag failed");
 
   *complete_handle = static_cast<void *>(handle);
@@ -503,9 +550,6 @@ Status HcommDeviceChannel::TransferSyncInternal(bool is_get, const HixlOneSideOp
   handle->shared_slot = std::move(slot);
   HIXL_DISMISS_GUARD(slot_guard);
   handle->host_flag = nullptr;
-  handle->dev_op_desc_buf = nullptr;
-
-  HIXL_CHK_STATUS_RET(AllocateDeviceDescBuf(*handle, list_num, desc_list), "AllocateDeviceDescBuf failed");
 
   HIXL_LOGI("[HcommDeviceChannel] TransferSyncInternal. is_get=%d list_num=%u slot=%u", static_cast<int32_t>(is_get),
             list_num, handle->shared_slot->slot_index);
@@ -513,7 +557,7 @@ Status HcommDeviceChannel::TransferSyncInternal(bool is_get, const HixlOneSideOp
   {
     hixl::TemporaryRtContext ctx_guard(handle->shared_slot->ctx);
     // The handle guard below is the only return. Mark the slot so that guard Aborts it once.
-    const Status launch_ret = LaunchDeviceChunkedKernels(is_get, *handle, list_num);
+    const Status launch_ret = LaunchDeviceChunkedKernels(is_get, *handle, list_num, desc_list);
     const ThreadHandle thread = handle->shared_slot->thread;
     const uint32_t slot_index = handle->shared_slot->slot_index;
     if (launch_ret != SUCCESS) {
