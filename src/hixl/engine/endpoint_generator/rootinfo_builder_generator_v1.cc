@@ -19,6 +19,7 @@
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
+#include <map>
 #include <set>
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
@@ -135,31 +136,40 @@ void PrintEidDebugInfo(const std::string &eid, const EidByte6Info &info) {
             info.high_nibble, info.low_nibble, info.die_id, info.is_pg_eid ? "true" : "false", info.port);
 }
 
-void CollectMeshPorts(const std::vector<UrmaDevice> &urma_devices, int32_t mesh_die_id, NpuRootInfo &root_info) {
-  for (const auto &urma_dev : urma_devices) {
-    if (urma_dev.eid_list.empty()) {
-      continue;
-    }
+std::string MakeDiePortKey(int32_t die_id, int32_t port) {
+  return std::to_string(die_id) + "/" + std::to_string(port);
+}
 
+// Topo names the fullmesh ports. URMA groups only supply the physical EID for each die/port.
+Status CollectMeshPorts(const std::vector<UrmaDevice> &urma_devices, const std::set<std::string> &mesh_port_keys,
+                        NpuRootInfo &root_info) {
+  std::map<std::string, std::string> found;
+  for (const auto &urma_dev : urma_devices) {
     for (const auto &eid : urma_dev.eid_list) {
       EidByte6Info info = ParseEidByte6(eid);
       PrintEidDebugInfo(eid, info);
-
-      if (info.is_pg_eid) {
+      if (info.is_pg_eid || info.port < 0 || info.port > kPortMaxValue) {
         continue;
       }
-
-      if (info.port >= 0 && info.port <= kPortMaxValue && info.die_id == mesh_die_id) {
-        std::string port_key = std::to_string(info.die_id) + "/" + std::to_string(info.port);
-        root_info.port_to_eid[port_key] = eid;
+      const std::string port_key = MakeDiePortKey(info.die_id, info.port);
+      if (mesh_port_keys.count(port_key) == 0U) {
+        continue;
+      }
+      const auto existing = found.find(port_key);
+      if (existing == found.end()) {
+        found.emplace(port_key, eid);
         HIXL_LOGI("Add Mesh port: %s", port_key.c_str());
+        continue;
+      }
+      if (existing->second != eid) {
+        HIXL_LOGE(FAILED, "[FillNpuMeshRootInfo] Fullmesh port %s matches more than one physical EID",
+                  port_key.c_str());
+        return FAILED;
       }
     }
   }
-}
-
-std::string MakeDiePortKey(int32_t die_id, int32_t port) {
-  return std::to_string(die_id) + "/" + std::to_string(port);
+  root_info.port_to_eid = std::move(found);
+  return SUCCESS;
 }
 
 struct ClosUrmaGroup {
@@ -253,10 +263,11 @@ void FillNpuClosRootInfo(const std::vector<UrmaDevice> &urma_devices, int32_t cl
   CollectClosPgEids(urma_devices, clos_port_keys, root_info);
 }
 
-void FillNpuMeshRootInfo(const std::vector<UrmaDevice> &urma_devices, int32_t mesh_die_id, NpuRootInfo &root_info) {
-  HIXL_LOGI("Collect mesh root info, mesh_die_id=%d, urma_devices=%zu", mesh_die_id, urma_devices.size());
+Status FillNpuMeshRootInfo(const std::vector<UrmaDevice> &urma_devices, const std::set<std::string> &mesh_port_keys,
+                           NpuRootInfo &root_info) {
+  HIXL_LOGI("Collect mesh root info, mesh_ports=%zu, urma_devices=%zu", mesh_port_keys.size(), urma_devices.size());
   root_info.port_to_eid.clear();
-  CollectMeshPorts(urma_devices, mesh_die_id, root_info);
+  return CollectMeshPorts(urma_devices, mesh_port_keys, root_info);
 }
 
 }  // namespace hixl

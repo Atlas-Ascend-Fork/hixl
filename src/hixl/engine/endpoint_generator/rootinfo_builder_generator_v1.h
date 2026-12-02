@@ -124,10 +124,15 @@ void FillNpuClosRootInfo(const std::vector<UrmaDevice> &urma_devices, int32_t cl
 /**
  * @brief Fill fullmesh port EIDs from an already loaded URMA device list
  * @param [in] urma_devices URMA devices of one NPU
- * @param [in] mesh_die_id Mesh-layer die_id from topo
+ * @param [in] mesh_port_keys Fullmesh serial-port keys ("die/port") of this NPU, taken from topo
  * @param [out] root_info Receives port_to_eid. clos_pg_eids is left unchanged
+ * @return FAILED when one topo port matches more than one physical EID
+ *
+ * Port identity comes from mesh_port_keys. Each key is matched to a non-PG EID with the same
+ * die and port in any URMA group. A port that is not in the URMA list is left unmapped.
  */
-void FillNpuMeshRootInfo(const std::vector<UrmaDevice> &urma_devices, int32_t mesh_die_id, NpuRootInfo &root_info);
+Status FillNpuMeshRootInfo(const std::vector<UrmaDevice> &urma_devices, const std::set<std::string> &mesh_port_keys,
+                           NpuRootInfo &root_info);
 
 /**
  * @brief Get URMA Device list

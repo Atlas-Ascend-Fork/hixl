@@ -59,6 +59,13 @@ constexpr uint32_t kMainboardIdServerMin1 = 0x21;
 constexpr uint32_t kMainboardIdServerMax1 = 0x2B;
 constexpr uint32_t kMainboardIdServerMin2 = 0x40;
 constexpr uint32_t kMainboardIdServerMax2 = 0x42;  // 0x44/0x46 are sp1/sp2, not Server
+// These Server ids follow hcomm TopoGetFilePath: super_pod_type 3 selects atlas_850_2.json.
+constexpr uint32_t kMainboardIdServerType1 = 0x23;
+constexpr uint32_t kMainboardIdServer8Pmesh = 0x25;
+constexpr uint32_t kMainboardIdServer8PmeshUboe = 0x27;
+constexpr uint32_t kMainboardIdServer8PmeshNosp = 0x29;
+constexpr uint32_t kMainboardIdServer8PmeshNospUboe = 0x2B;
+constexpr uint32_t kTopoTypeServer16Fm = 3;
 
 // pc16 product-form mainboard IDs
 constexpr uint32_t kMainboardIdPc16a = 0x2D;  // Decimal 45; UBG transmission not supported.
@@ -73,6 +80,13 @@ constexpr uint32_t kMainboardIdSp3 = 0x48;
 constexpr const char *kLinkTypePeer2Peer = "PEER2PEER";
 constexpr const char *kTopoType1DMesh = "1DMESH";
 constexpr const char *kTopoTypeClos = "CLOS";
+constexpr const char *kNpuDstEidPrefix = "npu:";
+constexpr size_t kNpuDstEidPrefixLen = 4U;
+constexpr int32_t kFm16LogicIdMax = 7;
+constexpr uint32_t kFm16ServerIndexBase = 0U;
+constexpr uint32_t kFm16ServerIndexHigh = 1U;
+constexpr int32_t kFm16HighGroupOffset = 8;
+constexpr int32_t kFm16TopoIdMax = kFm16LogicIdMax + kFm16HighGroupOffset;
 constexpr int32_t kTopoDieIdMax = 1;       // Dual-die chip; valid die_id is 0 or 1
 constexpr int32_t kInvalidTopoDieId = -1;  // Mesh or CLOS die was not resolved from topo
 constexpr size_t kD2DSkipReasonCount = 3;  // skip(link_type), skip(topo_type), skip(phy_id)
@@ -105,6 +119,7 @@ constexpr size_t kCpuDieSegLen = 2;        // Length of a "cX"/"dY" segment: mar
 // Topo file names
 constexpr const char *kTopoFileAtlas950 = "atlas_950_1.json";
 constexpr const char *kTopoFileAtlas850 = "atlas_850_1.json";
+constexpr const char *kTopoFileAtlas8502 = "atlas_850_2.json";
 constexpr const char *kTopoFileAtlas950Pc16 = "atlas_950_2.json";
 constexpr const char *kTopoFileSp1 = "atlas_850_3.json";
 constexpr const char *kTopoFileSp2 = "atlas_550EL_100.json";
@@ -578,6 +593,20 @@ void CountParsedClosPorts(const std::vector<const TopoLink *> &clos_links, int32
   }
 }
 
+// hcomm TopoGetFilePath switches these five ids on super_pod_type. Other Server ids stay on atlas_850_1.json.
+bool NeedsServer16FmTopoType(uint32_t mainboard_id) {
+  switch (mainboard_id) {
+    case kMainboardIdServerType1:
+    case kMainboardIdServer8Pmesh:
+    case kMainboardIdServer8PmeshUboe:
+    case kMainboardIdServer8PmeshNosp:
+    case kMainboardIdServer8PmeshNospUboe:
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // anonymous namespace
 
 // Resolve the CLOS die of an NPU from topo: count CLOS ports per die and take the majority.
@@ -616,7 +645,7 @@ TopoFileFinder::TopoFileFinder() {}
 
 TopoFileFinder::~TopoFileFinder() {}
 
-bool TopoFileFinder::MatchProductForm(uint32_t mainboard_id, std::string &topo_file_name) {
+bool TopoFileFinder::MatchProductForm(uint32_t mainboard_id, uint32_t super_pod_type, std::string &topo_file_name) {
   // mainboard_id → default topo file name (case-when). Append mappings for new product forms.
   // Used only when the caller does not pass a topo file; an explicit topo path is unconstrained.
   switch (mainboard_id) {
@@ -642,7 +671,8 @@ bool TopoFileFinder::MatchProductForm(uint32_t mainboard_id, std::string &topo_f
       break;
   }
   if (IsProductServer(mainboard_id)) {
-    topo_file_name = kTopoFileAtlas850;
+    const bool use_16fm = NeedsServer16FmTopoType(mainboard_id) && (super_pod_type == kTopoTypeServer16Fm);
+    topo_file_name = use_16fm ? kTopoFileAtlas8502 : kTopoFileAtlas850;
     return true;
   }
   return false;
@@ -656,8 +686,12 @@ bool TopoFileFinder::IsProductServer(uint32_t mainboard_id) {
 }
 
 std::string TopoFileFinder::FindTopoFile(const std::string &topo_dir, uint32_t mainboard_id) {
+  return FindTopoFile(topo_dir, mainboard_id, 0U);
+}
+
+std::string TopoFileFinder::FindTopoFile(const std::string &topo_dir, uint32_t mainboard_id, uint32_t super_pod_type) {
   std::string topo_file_name;
-  if (!MatchProductForm(mainboard_id, topo_file_name)) {
+  if (!MatchProductForm(mainboard_id, super_pod_type, topo_file_name)) {
     HIXL_LOGW(
         "Unknown product form for mainboard_id=0x%x, topo file cannot be found, please provide a valid topo "
         "file path",
@@ -703,6 +737,125 @@ Status GetClosNetInstanceId(int32_t phy_dev_id, std::string &net_instance_id) {
   net_instance_id = std::string(kNetInstancePrefix) + std::to_string(spod_info.super_pod_id);
   HIXL_LOGI("phy_dev_id=%d, super_pod_id=%u, net_instance_id=%s", phy_dev_id, spod_info.super_pod_id,
             net_instance_id.c_str());
+  return SUCCESS;
+}
+
+// One SPOD_INFO read supplies super_pod_type, server_index, and super_pod_id for a generation.
+struct Fm16SpodSnapshot {
+  bool loaded = false;
+  uint32_t logic_id = 0;
+  uint32_t super_pod_type = 0;
+  uint32_t server_index = 0;
+  uint32_t super_pod_id = 0;
+};
+
+static Status LoadFm16SpodOnce(int32_t phy_dev_id, Fm16SpodSnapshot &snapshot) {
+  if (snapshot.loaded) {
+    return SUCCESS;
+  }
+  HIXL_CHK_STATUS_RET(DcmiProxy::LoadDcmi(), "[LoadFm16SpodOnce] DCMI not loaded, phy_dev_id=%d", phy_dev_id);
+  uint32_t logic_id = 0;
+  HIXL_CHK_STATUS_RET(DcmiProxy::GetLogicIdFromPhyId(static_cast<uint32_t>(phy_dev_id), &logic_id),
+                      "[LoadFm16SpodOnce] Call api:GetLogicIdFromPhyId failed, phy_dev_id=%d", phy_dev_id);
+  DcmiSpodInfo spod_info = {};
+  uint32_t buf_size = sizeof(DcmiSpodInfo);
+  HIXL_CHK_STATUS_RET(
+      DcmiProxy::GetDeviceInfo(logic_id, static_cast<int32_t>(DcmiMainCmd::CHIP_INF),
+                               static_cast<int32_t>(DcmiChipInfoSubCmd::SPOD_INFO), &spod_info, &buf_size),
+      "[LoadFm16SpodOnce] Call api:GetDeviceInfo failed, phy_dev_id=%d, logic_id=%u", phy_dev_id, logic_id);
+  snapshot.logic_id = logic_id;
+  snapshot.super_pod_type = spod_info.super_pod_type;
+  snapshot.server_index = spod_info.server_index;
+  snapshot.super_pod_id = spod_info.super_pod_id;
+  snapshot.loaded = true;
+  HIXL_LOGI("[LoadFm16SpodOnce] phy_dev_id=%d, logic_id=%u, super_pod_type=%u, server_index=%u", phy_dev_id, logic_id,
+            snapshot.super_pod_type, snapshot.server_index);
+  return SUCCESS;
+}
+
+static bool StartsWithNpuDstPrefix(const std::string &dst_eid) {
+  return dst_eid.size() >= kNpuDstEidPrefixLen && dst_eid.compare(0, kNpuDstEidPrefixLen, kNpuDstEidPrefix) == 0;
+}
+
+static bool ParseCanonicalFm16TopoId(const std::string &suffix, int32_t &topo_id) {
+  if (suffix.empty() || suffix.size() > 2U || (suffix[0] == '0' && suffix.size() != 1U)) {
+    return false;
+  }
+  int32_t value = 0;
+  for (const char digit : suffix) {
+    if (digit < '0' || digit > '9') {
+      return false;
+    }
+    value = value * 10 + (digit - '0');
+  }
+  if (value > kFm16TopoIdMax) {
+    return false;
+  }
+  topo_id = value;
+  return true;
+}
+
+bool IsNpuPlaceholderDstEid(const std::string &dst_eid) {
+  int32_t topo_id = -1;
+  return StartsWithNpuDstPrefix(dst_eid) && ParseCanonicalFm16TopoId(dst_eid.substr(kNpuDstEidPrefixLen), topo_id);
+}
+
+Status ValidateFm16DstEids(const std::vector<EndpointConfig> &endpoint_list) {
+  for (const auto &endpoint : endpoint_list) {
+    if (endpoint.placement != kPlacementDevice || !StartsWithNpuDstPrefix(endpoint.dst_eid)) {
+      continue;
+    }
+    HIXL_CHK_BOOL_RET_STATUS(IsNpuPlaceholderDstEid(endpoint.dst_eid), PARAM_INVALID,
+                             "[ValidateFm16DstEids] invalid FM16 dst_eid, expect npu:<topo id 0-15>, dst_eid=%s",
+                             endpoint.dst_eid.c_str());
+  }
+  return SUCCESS;
+}
+
+std::string FormatNpuDstEid(int32_t topo_id) {
+  return std::string(kNpuDstEidPrefix) + std::to_string(topo_id);
+}
+
+static Status MapLogicIdWithServerIndex(uint32_t logic_id, uint32_t server_index, int32_t &topo_id) {
+  const bool logic_ok = logic_id <= static_cast<uint32_t>(kFm16LogicIdMax);
+  const bool index_ok = server_index == kFm16ServerIndexBase || server_index == kFm16ServerIndexHigh;
+  HIXL_CHK_BOOL_RET_STATUS(
+      logic_ok && index_ok, PARAM_INVALID,
+      "Cannot find the topo for the current machine, please provide a topo file path, server_index=%u, logic_id=%u",
+      server_index, logic_id);
+  topo_id = static_cast<int32_t>(logic_id);
+  if (server_index == kFm16ServerIndexHigh) {
+    topo_id += kFm16HighGroupOffset;
+  }
+  return SUCCESS;
+}
+
+static Status TopoIdFromSpodSnapshot(int32_t phy_dev_id, Fm16SpodSnapshot &snapshot, int32_t &topo_id) {
+  HIXL_CHK_STATUS_RET(LoadFm16SpodOnce(phy_dev_id, snapshot),
+                      "[TopoIdFromSpodSnapshot] SPOD info is unavailable, phy_dev_id=%d", phy_dev_id);
+  HIXL_CHK_STATUS_RET(MapLogicIdWithServerIndex(snapshot.logic_id, snapshot.server_index, topo_id),
+                      "[TopoIdFromSpodSnapshot] server_index=%u, logic_id=%u, phy_dev_id=%d", snapshot.server_index,
+                      snapshot.logic_id, phy_dev_id);
+  HIXL_LOGI("[TopoIdFromSpodSnapshot] phy_dev_id=%d, logic_id=%u, server_index=%u, topo_id=%d", phy_dev_id,
+            snapshot.logic_id, snapshot.server_index, topo_id);
+  return SUCCESS;
+}
+
+Status MapPhyDeviceToFm16TopoId(int32_t phy_dev_id, int32_t &topo_id) {
+  Fm16SpodSnapshot snapshot;
+  return TopoIdFromSpodSnapshot(phy_dev_id, snapshot, topo_id);
+}
+
+// Only the five hcomm Server ids need super_pod_type. A DCMI failure must not fall back to atlas_850_1.json.
+static Status ResolveServerTopoType(int32_t phy_dev_id, uint32_t mainboard_id, Fm16SpodSnapshot &snapshot,
+                                    uint32_t &super_pod_type) {
+  super_pod_type = 0U;
+  if (!NeedsServer16FmTopoType(mainboard_id)) {
+    return SUCCESS;
+  }
+  HIXL_CHK_STATUS_RET(LoadFm16SpodOnce(phy_dev_id, snapshot),
+                      "[ResolveServerTopoType] SPOD info is unavailable, phy_dev_id=%d", phy_dev_id);
+  super_pod_type = snapshot.super_pod_type;
   return SUCCESS;
 }
 
@@ -871,8 +1024,77 @@ Status AppendD2DEdgesIfPhyOnLink(const TopoLink &link, D2DLinkAppendCtx &ctx) {
 }
 }  // namespace
 
-Status GenerateD2DEdges(const TopoData &topo_data, const std::map<int32_t, NpuRootInfo> &npu_rootinfos, int32_t phy_id,
-                        std::vector<EndpointConfig> &edges) {
+static bool IsFm16Topo(const TopoData &topo_data) {
+  bool has_mesh = false;
+  for (const auto &link : topo_data.links) {
+    if (link.topo_type == kTopoTypeClos) {
+      return false;
+    }
+    if (link.topo_type == kTopoType1DMesh) {
+      has_mesh = true;
+    }
+  }
+  return has_mesh;
+}
+
+static void AppendFm16Edge(const std::string &comm_id, int32_t peer_id, std::vector<EndpointConfig> &edges) {
+  EndpointConfig edge{};
+  edge.protocol = kProtocolUbCtp;
+  edge.comm_id = comm_id;
+  edge.placement = kPlacementDevice;
+  edge.dst_eid = FormatNpuDstEid(peer_id);
+  edges.push_back(std::move(edge));
+}
+
+static Status AppendFm16EdgesForLink(const TopoLink &link, int32_t topo_id, const NpuRootInfo &self_rootinfo,
+                                     std::vector<EndpointConfig> &edges) {
+  const bool on_a = link.local_a == topo_id;
+  const int32_t peer_id = on_a ? link.local_b : link.local_a;
+  const std::vector<std::string> &local_ports = on_a ? link.local_a_ports : link.local_b_ports;
+  const std::vector<std::string> &peer_ports = on_a ? link.local_b_ports : link.local_a_ports;
+  HIXL_CHK_BOOL_RET_STATUS(!local_ports.empty() && local_ports.size() == peer_ports.size(), FAILED,
+                           "[GenerateD2DEdges] Invalid D2D port lists, topo_id=%d, peer_id=%d, local_ports=%zu, "
+                           "peer_ports=%zu",
+                           topo_id, peer_id, local_ports.size(), peer_ports.size());
+  for (const std::string &local_port : local_ports) {
+    const auto local_eid_it = self_rootinfo.port_to_eid.find(local_port);
+    HIXL_CHK_BOOL_RET_STATUS(local_eid_it != self_rootinfo.port_to_eid.end(), FAILED,
+                             "[GenerateD2DEdges] No EID for local port:%s, topo_id=%d", local_port.c_str(), topo_id);
+    AppendFm16Edge(local_eid_it->second, peer_id, edges);
+  }
+  return SUCCESS;
+}
+
+static Status GenerateFm16D2DEdges(const TopoData &topo_data, const std::map<int32_t, NpuRootInfo> &npu_rootinfos,
+                                   int32_t phy_id, Fm16SpodSnapshot &snapshot, std::vector<EndpointConfig> &edges) {
+  edges.clear();
+  int32_t topo_id = -1;
+  HIXL_CHK_STATUS_RET(TopoIdFromSpodSnapshot(phy_id, snapshot, topo_id),
+                      "[GenerateD2DEdges] FM16 topo id is unavailable, phy_id=%d", phy_id);
+  const auto self_it = npu_rootinfos.find(phy_id);
+  if (self_it == npu_rootinfos.end() || self_it->second.port_to_eid.empty()) {
+    HIXL_EVENT("[GenerateD2DEdges] No mesh ports for FM16 phy_id=%d, topo_id=%d, skip D2D", phy_id, topo_id);
+    return SUCCESS;
+  }
+  for (const auto &link : topo_data.links) {
+    if (link.link_type != kLinkTypePeer2Peer || link.topo_type != kTopoType1DMesh) {
+      continue;
+    }
+    if (link.local_a != topo_id && link.local_b != topo_id) {
+      continue;
+    }
+    HIXL_CHK_STATUS_RET(AppendFm16EdgesForLink(link, topo_id, self_it->second, edges),
+                        "[GenerateD2DEdges] AppendFm16EdgesForLink failed, phy_id=%d, topo_id=%d", phy_id, topo_id);
+  }
+  HIXL_LOGI("[GenerateD2DEdges] FM16 result: phy_id=%d, topo_id=%d, matched=%zu", phy_id, topo_id, edges.size());
+  return SUCCESS;
+}
+
+static Status GenerateD2DEdgesWithSpod(const TopoData &topo_data, const std::map<int32_t, NpuRootInfo> &npu_rootinfos,
+                                       int32_t phy_id, Fm16SpodSnapshot &snapshot, std::vector<EndpointConfig> &edges) {
+  if (IsFm16Topo(topo_data)) {
+    return GenerateFm16D2DEdges(topo_data, npu_rootinfos, phy_id, snapshot, edges);
+  }
   edges.clear();
 
   auto self_it = npu_rootinfos.find(phy_id);
@@ -902,6 +1124,12 @@ Status GenerateD2DEdges(const TopoData &topo_data, const std::map<int32_t, NpuRo
   HIXL_LOGI("D2D result: matched=%zu, skip(link_type)=%zu, skip(topo_type)=%zu, skip(phy_id)=%zu", edges.size(),
             skip_reason[0], skip_reason[1], skip_reason[2]);
   return SUCCESS;
+}
+
+Status GenerateD2DEdges(const TopoData &topo_data, const std::map<int32_t, NpuRootInfo> &npu_rootinfos, int32_t phy_id,
+                        std::vector<EndpointConfig> &edges) {
+  Fm16SpodSnapshot snapshot;
+  return GenerateD2DEdgesWithSpod(topo_data, npu_rootinfos, phy_id, snapshot, edges);
 }
 
 Status GenerateH2DEdges(const RouteData &route_data, std::vector<EndpointConfig> &edges) {
@@ -983,6 +1211,37 @@ Status CollectRelatedNpuIds(int32_t phy_dev_id, std::set<int32_t> &related_npu_i
   HIXL_CHK_BOOL_RET_STATUS(related_npu_ids.count(phy_dev_id) > 0, FAILED,
                            "[CollectRelatedNpuIds] phy_dev_id=%d is not in the visible NPU set", phy_dev_id);
   return SUCCESS;
+}
+
+static void CollectFullMeshPortKeys(const TopoData &topo_data, int32_t npu_id, std::set<std::string> &mesh_port_keys) {
+  mesh_port_keys.clear();
+  bool saw_edge = false;
+  bool saw_bad_port = false;
+  std::string first_bad_port;
+  for (const auto &link : topo_data.links) {
+    const std::vector<std::string> *ports = MeshPortsForNpu(link, npu_id);
+    if (ports == nullptr) {
+      continue;
+    }
+    saw_edge = true;
+    for (const auto &port_str : *ports) {
+      int32_t die_id = kInvalidTopoDieId;
+      int32_t port = -1;
+      if (ParseDiePort(port_str, die_id, port) != SUCCESS) {
+        RememberFirstBadPort(port_str, saw_bad_port, first_bad_port);
+        continue;
+      }
+      mesh_port_keys.insert(std::to_string(die_id) + "/" + std::to_string(port));
+    }
+  }
+  if (saw_bad_port) {
+    HIXL_EVENT("[CollectFullMeshPortKeys] Skip unparsed fullmesh ports, first_port=%s, npu_id=%d, topo_path=%s",
+               first_bad_port.c_str(), npu_id, topo_data.path.c_str());
+  }
+  if (saw_edge && mesh_port_keys.empty()) {
+    HIXL_EVENT("[CollectFullMeshPortKeys] Mesh ports cannot be parsed, first_port=%s, npu_id=%d, topo_path=%s",
+               first_bad_port.c_str(), npu_id, topo_data.path.c_str());
+  }
 }
 
 Status CollectClosPortKeys(const TopoData &topo_data, int32_t npu_id, std::set<std::string> &clos_port_keys) {
@@ -1092,8 +1351,12 @@ Status AppendMeshPortMap(int32_t npu_id, int32_t phy_dev_id, const TopoData &top
   if (load_ret != SUCCESS) {
     return SUCCESS;
   }
+  std::set<std::string> mesh_port_keys;
+  CollectFullMeshPortKeys(topo_data, npu_id, mesh_port_keys);
   NpuRootInfo mesh_info;
-  FillNpuMeshRootInfo(*devices, mesh_die_id, mesh_info);
+  HIXL_CHK_STATUS_RET(FillNpuMeshRootInfo(*devices, mesh_port_keys, mesh_info),
+                      "[BuildNpuRootinfos] Fullmesh port EID is not unique, npu_id=%d, topo_path=%s", npu_id,
+                      topo_data.path.c_str());
   if (mesh_info.port_to_eid.empty()) {
     HIXL_EVENT("[BuildNpuRootinfos] Skip mesh root info, no mesh port, ret=%d, mesh_die_id=%d, npu_id=%d, topo_path=%s",
                static_cast<int32_t>(SUCCESS), mesh_die_id, npu_id, topo_data.path.c_str());
@@ -1103,9 +1366,50 @@ Status AppendMeshPortMap(int32_t npu_id, int32_t phy_dev_id, const TopoData &top
   return SUCCESS;
 }
 
+static Status AppendFm16SelfMeshPorts(int32_t phy_dev_id, int32_t topo_id, const TopoData &topo_data,
+                                      const std::vector<UrmaDevice> &self_devices,
+                                      std::map<int32_t, NpuRootInfo> &npu_rootinfos) {
+  std::set<std::string> mesh_port_keys;
+  CollectFullMeshPortKeys(topo_data, topo_id, mesh_port_keys);
+  if (mesh_port_keys.empty()) {
+    HIXL_EVENT("[BuildNpuRootinfos] No FM16 mesh port in topo, phy_dev_id=%d, topo_id=%d, topo_path=%s", phy_dev_id,
+               topo_id, topo_data.path.c_str());
+    return SUCCESS;
+  }
+  NpuRootInfo mesh_info;
+  HIXL_CHK_STATUS_RET(FillNpuMeshRootInfo(self_devices, mesh_port_keys, mesh_info),
+                      "[BuildNpuRootinfos] Fullmesh port EID is not unique, phy_dev_id=%d, topo_id=%d, topo_path=%s",
+                      phy_dev_id, topo_id, topo_data.path.c_str());
+  if (mesh_info.port_to_eid.empty()) {
+    HIXL_EVENT("[BuildNpuRootinfos] No FM16 mesh port, phy_dev_id=%d, topo_id=%d, topo_path=%s", phy_dev_id, topo_id,
+               topo_data.path.c_str());
+    return SUCCESS;
+  }
+  npu_rootinfos[phy_dev_id].port_to_eid = std::move(mesh_info.port_to_eid);
+  return SUCCESS;
+}
+
+static Status BuildFm16NpuRootinfos(int32_t phy_dev_id, const TopoData &topo_data, Fm16SpodSnapshot &snapshot,
+                                    std::map<int32_t, NpuRootInfo> &npu_rootinfos) {
+  int32_t topo_id = -1;
+  HIXL_CHK_STATUS_RET(TopoIdFromSpodSnapshot(phy_dev_id, snapshot, topo_id),
+                      "[BuildNpuRootinfos] FM16 topo id is unavailable, phy_dev_id=%d", phy_dev_id);
+  std::vector<UrmaDevice> self_devices;
+  HIXL_CHK_STATUS_RET(AppendSelfClosRootInfo(phy_dev_id, topo_data, npu_rootinfos, self_devices),
+                      "[BuildNpuRootinfos] AppendSelfClosRootInfo failed, phy_dev_id=%d", phy_dev_id);
+  HIXL_CHK_STATUS_RET(AppendFm16SelfMeshPorts(phy_dev_id, topo_id, topo_data, self_devices, npu_rootinfos),
+                      "[BuildNpuRootinfos] AppendFm16SelfMeshPorts failed, phy_dev_id=%d, topo_id=%d", phy_dev_id,
+                      topo_id);
+  HIXL_LOGI("Built FM16 rootinfo for phy_dev_id=%d, topo_id=%d", phy_dev_id, topo_id);
+  return SUCCESS;
+}
+
 Status BuildNpuRootinfos(int32_t phy_dev_id, const std::set<int32_t> &visible_npu_ids, const TopoData &topo_data,
-                         std::map<int32_t, NpuRootInfo> &npu_rootinfos) {
+                         Fm16SpodSnapshot &snapshot, std::map<int32_t, NpuRootInfo> &npu_rootinfos) {
   npu_rootinfos.clear();
+  if (IsFm16Topo(topo_data)) {
+    return BuildFm16NpuRootinfos(phy_dev_id, topo_data, snapshot, npu_rootinfos);
+  }
   std::vector<UrmaDevice> self_devices;
   HIXL_CHK_STATUS_RET(AppendSelfClosRootInfo(phy_dev_id, topo_data, npu_rootinfos, self_devices),
                       "[BuildNpuRootinfos] AppendSelfClosRootInfo failed, phy_dev_id=%d", phy_dev_id);
@@ -1210,11 +1514,11 @@ Status GenerateH2UEdges(const std::string &host_pg_eid, const std::string &plane
 namespace {
 // Collect edges that do not need route_data (D2D direct + D2U gateway); generated first.
 Status CollectForwardEdges(const TopoData &topo_data, const std::map<int32_t, NpuRootInfo> &npu_rootinfos,
-                           int32_t phy_dev_id, const ClosPgCollectResult &clos_pg,
+                           int32_t phy_dev_id, Fm16SpodSnapshot &snapshot, const ClosPgCollectResult &clos_pg,
                            std::vector<EndpointConfig> &all_edges) {
   if (!topo_data.links.empty() && !npu_rootinfos.empty()) {
     std::vector<EndpointConfig> edges;
-    HIXL_CHK_STATUS_RET(GenerateD2DEdges(topo_data, npu_rootinfos, phy_dev_id, edges),
+    HIXL_CHK_STATUS_RET(GenerateD2DEdgesWithSpod(topo_data, npu_rootinfos, phy_dev_id, snapshot, edges),
                         "[CollectForwardEdges] GenerateD2DEdges failed, phy_dev_id=%d", phy_dev_id);
     all_edges.insert(all_edges.end(), edges.begin(), edges.end());
   }
@@ -1257,6 +1561,7 @@ struct LocalCommResBuildCtx {
   RouteGenResult &route_gen_result;
   LocalCommResGenerateMode mode;
   const std::string &user_local_comm_res;
+  Fm16SpodSnapshot &spod;
 };
 
 constexpr size_t kRequiredHostPgEidCount = 2;  // Same-OS server_id joins two host 8-port PG EIDs
@@ -1338,15 +1643,16 @@ Status ResolveLocalCommResServerId(const std::string &user_local_comm_res, Local
 Status CollectLocalCommResEdges(LocalCommResBuildCtx &ctx, std::vector<EndpointConfig> &all_edges) {
   std::map<int32_t, NpuRootInfo> npu_rootinfos;
   HIXL_CHK_STATUS_RET(
-      BuildNpuRootinfos(ctx.phy_dev_id, ctx.route_gen_result.related_npu_ids, ctx.topo_data, npu_rootinfos),
+      BuildNpuRootinfos(ctx.phy_dev_id, ctx.route_gen_result.related_npu_ids, ctx.topo_data, ctx.spod, npu_rootinfos),
       "[BuildLocalCommResResult] BuildNpuRootinfos failed, phy_dev_id=%d", ctx.phy_dev_id);
 
   ClosPgCollectResult clos_pg_result;
   HIXL_CHK_STATUS_RET(CollectClosPgEids(npu_rootinfos, ctx.phy_dev_id, clos_pg_result),
                       "[BuildLocalCommResResult] Failed to collect CLOS PG EIDs, phy_dev_id=%d", ctx.phy_dev_id);
 
-  HIXL_CHK_STATUS_RET(CollectForwardEdges(ctx.topo_data, npu_rootinfos, ctx.phy_dev_id, clos_pg_result, all_edges),
-                      "[BuildLocalCommResResult] CollectForwardEdges failed, phy_dev_id=%d", ctx.phy_dev_id);
+  HIXL_CHK_STATUS_RET(
+      CollectForwardEdges(ctx.topo_data, npu_rootinfos, ctx.phy_dev_id, ctx.spod, clos_pg_result, all_edges),
+      "[BuildLocalCommResResult] CollectForwardEdges failed, phy_dev_id=%d", ctx.phy_dev_id);
 
   // Only kDeviceAndHost (caller passed ub_ctp:host) generates route_data and host edges;
   // route_data is a hard dependency of host edges, so generation failure is fatal.
@@ -1363,11 +1669,15 @@ Status CollectLocalCommResEdges(LocalCommResBuildCtx &ctx, std::vector<EndpointC
   return SUCCESS;
 }
 
-Status FillLocalCommResOutput(int32_t phy_dev_id, std::vector<EndpointConfig> &all_edges,
+Status FillLocalCommResOutput(int32_t phy_dev_id, Fm16SpodSnapshot &snapshot, std::vector<EndpointConfig> &all_edges,
                               LocalCommRes &local_comm_res) {
   std::string net_instance_id;
-  HIXL_CHK_STATUS_RET(GetClosNetInstanceId(phy_dev_id, net_instance_id),
-                      "[BuildLocalCommResResult] GetClosNetInstanceId failed, phy_dev_id=%d", phy_dev_id);
+  if (snapshot.loaded) {
+    net_instance_id = std::string(kNetInstancePrefix) + std::to_string(snapshot.super_pod_id);
+  } else {
+    HIXL_CHK_STATUS_RET(GetClosNetInstanceId(phy_dev_id, net_instance_id),
+                        "[BuildLocalCommResResult] GetClosNetInstanceId failed, phy_dev_id=%d", phy_dev_id);
+  }
 
   local_comm_res.version = "1.3";
   local_comm_res.net_instance_id = net_instance_id;
@@ -1391,7 +1701,7 @@ Status BuildLocalCommResResult(LocalCommResBuildCtx &ctx, LocalCommRes &local_co
   std::vector<EndpointConfig> all_edges;
   HIXL_CHK_STATUS_RET(CollectLocalCommResEdges(ctx, all_edges),
                       "[BuildLocalCommResResult] CollectLocalCommResEdges failed, phy_dev_id=%d", ctx.phy_dev_id);
-  HIXL_CHK_STATUS_RET(FillLocalCommResOutput(ctx.phy_dev_id, all_edges, local_comm_res),
+  HIXL_CHK_STATUS_RET(FillLocalCommResOutput(ctx.phy_dev_id, ctx.spod, all_edges, local_comm_res),
                       "[BuildLocalCommResResult] FillLocalCommResOutput failed, phy_dev_id=%d", ctx.phy_dev_id);
   HIXL_CHK_STATUS_RET(ResolveLocalCommResServerId(ctx.user_local_comm_res, ctx.mode,
                                                   ctx.route_gen_result.cpu_die_to_pg_eid, local_comm_res.server_id),
@@ -1502,12 +1812,17 @@ Status ParseTopoAndCollectNpuIds(int32_t phy_dev_id, const std::string &topo_pat
   return SUCCESS;
 }
 
-Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_path) {
+Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_path, Fm16SpodSnapshot &snapshot) {
   // 1. Get mainboard_id and pick the topo file from product form.
   uint32_t mainboard_id = 0;
   HIXL_CHK_STATUS_RET(GetMainboardId(phy_dev_id, mainboard_id),
                       "[ResolveDefaultLocalCommResPaths] GetMainboardId failed, phy_dev_id=%d", phy_dev_id);
-  topo_path = TopoFileFinder().FindTopoFile(kDefaultTopoDir, mainboard_id);
+  uint32_t super_pod_type = 0U;
+  HIXL_CHK_STATUS_RET(
+      ResolveServerTopoType(phy_dev_id, mainboard_id, snapshot, super_pod_type),
+      "[ResolveDefaultLocalCommResPaths] ResolveServerTopoType failed, phy_dev_id=%d, mainboard_id=0x%x", phy_dev_id,
+      mainboard_id);
+  topo_path = TopoFileFinder::FindTopoFile(kDefaultTopoDir, mainboard_id, super_pod_type);
   HIXL_CHK_BOOL_RET_STATUS(!topo_path.empty(), PARAM_INVALID,
                            "Topo file does not exist or cannot be found for mainboard_id=0x%x in %s, please provide a "
                            "valid topo file path",
@@ -1515,16 +1830,26 @@ Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_pat
   return SUCCESS;
 }
 
+Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_path) {
+  Fm16SpodSnapshot snapshot;
+  return ResolveDefaultLocalCommResPaths(phy_dev_id, topo_path, snapshot);
+}
+
 Status GenerateLocalCommRes(int32_t phy_dev_id, LocalCommResGenerateMode mode, LocalCommRes &local_comm_res) {
   return GenerateLocalCommRes(phy_dev_id, mode, "", local_comm_res);
 }
 
+static Status GenerateLocalCommResWithSpod(int32_t phy_dev_id, const std::string &topo_path,
+                                           LocalCommResGenerateMode mode, const std::string &user_local_comm_res,
+                                           Fm16SpodSnapshot &snapshot, LocalCommRes &local_comm_res);
+
 Status GenerateLocalCommRes(int32_t phy_dev_id, LocalCommResGenerateMode mode, const std::string &user_local_comm_res,
                             LocalCommRes &local_comm_res) {
+  Fm16SpodSnapshot snapshot;
   std::string topo_path;
-  HIXL_CHK_STATUS_RET(ResolveDefaultLocalCommResPaths(phy_dev_id, topo_path),
+  HIXL_CHK_STATUS_RET(ResolveDefaultLocalCommResPaths(phy_dev_id, topo_path, snapshot),
                       "[GenerateLocalCommRes] ResolveDefaultLocalCommResPaths failed, phy_dev_id=%d", phy_dev_id);
-  return GenerateLocalCommRes(phy_dev_id, topo_path, mode, user_local_comm_res, local_comm_res);
+  return GenerateLocalCommResWithSpod(phy_dev_id, topo_path, mode, user_local_comm_res, snapshot, local_comm_res);
 }
 
 Status GenerateLocalCommRes(int32_t phy_dev_id, const std::string &topo_path, LocalCommResGenerateMode mode,
@@ -1532,8 +1857,9 @@ Status GenerateLocalCommRes(int32_t phy_dev_id, const std::string &topo_path, Lo
   return GenerateLocalCommRes(phy_dev_id, topo_path, mode, "", local_comm_res);
 }
 
-Status GenerateLocalCommRes(int32_t phy_dev_id, const std::string &topo_path, LocalCommResGenerateMode mode,
-                            const std::string &user_local_comm_res, LocalCommRes &local_comm_res) {
+static Status GenerateLocalCommResWithSpod(int32_t phy_dev_id, const std::string &topo_path,
+                                           LocalCommResGenerateMode mode, const std::string &user_local_comm_res,
+                                           Fm16SpodSnapshot &snapshot, LocalCommRes &local_comm_res) {
   // 1. Get product form
   uint32_t mainboard_id = 0;
   HIXL_CHK_STATUS_RET(GetMainboardId(phy_dev_id, mainboard_id),
@@ -1550,8 +1876,15 @@ Status GenerateLocalCommRes(int32_t phy_dev_id, const std::string &topo_path, Lo
   HIXL_EVENT("Use topo file, mainboard_id=0x%x, topo_path=%s", mainboard_id, topo_data.path.c_str());
 
   // 3. Assemble result (D2D/D2U first; route_data and host edges only in kDeviceAndHost)
-  LocalCommResBuildCtx ctx{phy_dev_id, is_server, topo_data, topo_path, route_gen_result, mode, user_local_comm_res};
+  LocalCommResBuildCtx ctx{phy_dev_id,       is_server, topo_data,           topo_path,
+                           route_gen_result, mode,      user_local_comm_res, snapshot};
   return BuildLocalCommResResult(ctx, local_comm_res);
+}
+
+Status GenerateLocalCommRes(int32_t phy_dev_id, const std::string &topo_path, LocalCommResGenerateMode mode,
+                            const std::string &user_local_comm_res, LocalCommRes &local_comm_res) {
+  Fm16SpodSnapshot snapshot;
+  return GenerateLocalCommResWithSpod(phy_dev_id, topo_path, mode, user_local_comm_res, snapshot, local_comm_res);
 }
 
 Status SerializeLocalCommResJson(const LocalCommRes &local_comm_res, std::string &json_str) {

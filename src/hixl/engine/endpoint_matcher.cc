@@ -11,14 +11,14 @@
 #include "engine/endpoint_matcher.h"
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
 #include "engine/client_handler_factory.h"
+#include "endpoint_generator/local_comm_res_generator_v1.h"
 
 namespace hixl {
-namespace {
-constexpr uint32_t kMaxUbCsClientNum = 4U;
 
 enum class MatchRuleType {
   GROUP,
@@ -33,6 +33,9 @@ struct MatchRule {
   CommType type;
   const char *reason;
 };
+
+namespace {
+constexpr uint32_t kMaxUbCsClientNum = 4U;
 
 constexpr MatchRule kCrossInstanceRules[] = {
     {MatchRuleType::SINGLE, HandlerCreateArgs::HandlerType::DIRECT, kProtocolUboe, kPlacementDevice,
@@ -168,11 +171,35 @@ const char *EndpointMatcher::HandlerTypeToString(HandlerCreateArgs::HandlerType 
   }
 }
 
+namespace {
+bool NpuLocalIdsMatch(const MatchKey &stored, const MatchKey &query) {
+  if (stored.local_id < 0 || query.local_id < 0) {
+    return false;
+  }
+  return stored.dst_eid == FormatNpuDstEid(query.local_id) && query.own_dst_eid == FormatNpuDstEid(stored.local_id);
+}
+}  // namespace
+
+bool MatchKey::Matches(const MatchKey &query) const {
+  const bool both_dst = !dst_eid.empty() && !query.dst_eid.empty();
+  const bool npu_hit = both_dst && dst_eid != query.dst_eid && NpuLocalIdsMatch(*this, query);
+  if (both_dst && dst_eid != query.dst_eid && !npu_hit) {
+    return false;
+  }
+  if (!npu_hit && plane != query.plane) {
+    return false;
+  }
+  if (placement != query.placement) {
+    return false;
+  }
+  return true;
+}
+
 void EndpointMatcher::BuildMatchMap(const std::vector<EndpointConfig> &endpoints,
                                     std::map<MatchKey, EndpointConfig> &out) {
   for (const auto &ep : endpoints) {
     if (IsUbProtocol(ep.protocol)) {
-      out[{ep.dst_eid, ep.plane, ep.placement}] = ep;
+      out[{ep.dst_eid, ep.plane, ep.placement, ep.device_info.local_id, std::string{}}] = ep;
     }
   }
 }
@@ -215,7 +242,7 @@ Status EndpointMatcher::TryMatchUb(const EndpointConfig &local, const std::map<M
     return SUCCESS;
   }
   for (const auto &placement : {kPlacementDevice, kPlacementHost}) {
-    MatchKey key{local.comm_id, local.plane, placement};
+    MatchKey key{local.comm_id, local.plane, placement, local.device_info.local_id, local.dst_eid};
     auto it = FindMatchingKey(peers, key);
     if (it != peers.end()) {
       CommType type = ParseCommType(local.placement, it->second.placement);
@@ -269,7 +296,8 @@ void EndpointMatcher::MatchD2D(const std::vector<EndpointConfig> &local,
   });
   const char *selected = "NONE";
   for (const auto &ep : candidates) {
-    const auto it = FindMatchingKey(peers, {ep.comm_id, ep.plane, kPlacementDevice});
+    const MatchKey query{ep.comm_id, ep.plane, kPlacementDevice, ep.device_info.local_id, ep.dst_eid};
+    const auto it = FindMatchingKey(peers, query);
     if (it != peers.end()) {
       pairs.push_back({ep, it->second, CommType::COMM_TYPE_UB_D2D});
       selected = EndpointLinkType(ep);
@@ -329,43 +357,47 @@ Status EndpointMatcher::TryMatchUbCtpD2DOnlyByGroup(const std::vector<EndpointCo
   return SUCCESS;
 }
 
+Status EndpointMatcher::TryOneMatchRule(const std::vector<EndpointConfig> &local,
+                                        const std::vector<EndpointConfig> &remote,
+                                        std::vector<HandlerCreateArgs::EndpointPair> &pairs,
+                                        HandlerCreateArgs::HandlerType &handler_type, LinkType priority,
+                                        const MatchRule &rule) {
+  Status status = FAILED;
+  pairs.clear();
+  switch (rule.rule_type) {
+    case MatchRuleType::GROUP:
+      status = TryMatchGroup(local, remote, pairs, priority);
+      break;
+    case MatchRuleType::SINGLE:
+      if (rule.protocol == kProtocolUbCtp && rule.type == CommType::COMM_TYPE_UB_D2D) {
+        status = TryMatchUbCtpD2DOnlyByGroup(local, remote, pairs, priority);
+      } else {
+        status = TryMatchSingle(local, remote, rule.protocol, rule.placement, rule.type, pairs);
+      }
+      break;
+    default:
+      break;
+  }
+  if (status != SUCCESS) {
+    return status;
+  }
+  handler_type = rule.handler_type;
+  const char *selected_protocol = (rule.protocol == nullptr) ? "ub_group" : rule.protocol;
+  const char *selected_placement = (rule.placement == nullptr) ? "mixed" : rule.placement;
+  HIXL_EVENT("EndpointMatcher selected link, handler:%s, reason:%s, protocol:%s, placement:%s, comm_type:%s",
+             HandlerTypeToString(rule.handler_type), rule.reason, selected_protocol, selected_placement,
+             CommTypeToString(rule.type));
+  LogMatchedEndpoints(pairs, handler_type);
+  return SUCCESS;
+}
+
 Status EndpointMatcher::TryMatchByPriority(const std::vector<EndpointConfig> &local,
                                            const std::vector<EndpointConfig> &remote,
                                            std::vector<HandlerCreateArgs::EndpointPair> &pairs,
                                            HandlerCreateArgs::HandlerType &handler_type, LinkType priority) {
-  auto try_match_rule = [&local, &remote, &pairs, &handler_type, priority](const MatchRule &rule) -> Status {
-    Status status = FAILED;
-    pairs.clear();
-    switch (rule.rule_type) {
-      case MatchRuleType::GROUP:
-        status = TryMatchGroup(local, remote, pairs, priority);
-        break;
-      case MatchRuleType::SINGLE:
-        if (rule.protocol == kProtocolUbCtp && rule.type == CommType::COMM_TYPE_UB_D2D) {
-          status = TryMatchUbCtpD2DOnlyByGroup(local, remote, pairs, priority);
-        } else {
-          status = TryMatchSingle(local, remote, rule.protocol, rule.placement, rule.type, pairs);
-        }
-        break;
-      default:
-        break;
-    }
-    if (status == SUCCESS) {
-      handler_type = rule.handler_type;
-      const char *selected_protocol = (rule.protocol == nullptr) ? "ub_group" : rule.protocol;
-      const char *selected_placement = (rule.placement == nullptr) ? "mixed" : rule.placement;
-      HIXL_EVENT("EndpointMatcher selected link, handler:%s, reason:%s, protocol:%s, placement:%s, comm_type:%s",
-                 HandlerTypeToString(rule.handler_type), rule.reason, selected_protocol, selected_placement,
-                 CommTypeToString(rule.type));
-      LogMatchedEndpoints(pairs, handler_type);
-      return SUCCESS;
-    }
-    return FAILED;
-  };
-
   const bool cross_instance = IsCrossInstance(local, remote);
   if (!cross_instance && AreUbCtpEndpointsAllDevice(local) && AreUbCtpEndpointsAllDevice(remote)) {
-    if (try_match_rule(kSameInstanceUbCtpDeviceOnlyRule) == SUCCESS) {
+    if (TryOneMatchRule(local, remote, pairs, handler_type, priority, kSameInstanceUbCtpDeviceOnlyRule) == SUCCESS) {
       return SUCCESS;
     }
   }
@@ -374,7 +406,7 @@ Status EndpointMatcher::TryMatchByPriority(const std::vector<EndpointConfig> &lo
   const size_t rule_count = cross_instance ? sizeof(kCrossInstanceRules) / sizeof(kCrossInstanceRules[0])
                                            : sizeof(kSameInstanceRules) / sizeof(kSameInstanceRules[0]);
   for (size_t i = 0; i < rule_count; ++i) {
-    if (try_match_rule(rules[i]) == SUCCESS) {
+    if (TryOneMatchRule(local, remote, pairs, handler_type, priority, rules[i]) == SUCCESS) {
       return SUCCESS;
     }
   }
@@ -402,6 +434,8 @@ Status EndpointMatcher::MatchEndpoints(const std::vector<EndpointConfig> &local,
   const auto priority = priorities.has_value() && !priorities->empty() ? priorities->front() : LinkType::PEER2NET;
   HIXL_CHK_BOOL_RET_STATUS(!local.empty() && !remote.empty(), PARAM_INVALID,
                            "EndpointMatcher requires non-empty local and remote endpoints");
+  HIXL_CHK_STATUS_RET(ValidateFm16DstEids(local), "EndpointMatcher invalid local FM16 dst_eid");
+  HIXL_CHK_STATUS_RET(ValidateFm16DstEids(remote), "EndpointMatcher invalid remote FM16 dst_eid");
   const bool cross_instance = IsCrossInstance(local, remote);
   HIXL_EVENT("EndpointMatcher select start, cross_instance:%d, local_net_instance:%s, remote_net_instance:%s",
              static_cast<int32_t>(cross_instance), local[0].net_instance_id.c_str(), remote[0].net_instance_id.c_str());

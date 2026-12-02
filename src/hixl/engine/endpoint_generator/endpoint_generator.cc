@@ -31,6 +31,7 @@
 #include "common/json_utils.h"
 #include "common/soc_type.h"
 #include "endpoint_generator_base.h"
+#include "local_comm_res_generator_v1.h"
 
 namespace hixl {
 namespace {
@@ -43,6 +44,9 @@ void ParseDeviceInfo(const nlohmann::json &item, EndpointConfig &endpoint) {
   const auto &device_info = item["device_info"];
   if (device_info.contains("phy_device_id") && device_info["phy_device_id"].is_number_integer()) {
     endpoint.device_info.phy_device_id = device_info["phy_device_id"].get<int32_t>();
+  }
+  if (device_info.contains("local_id") && device_info["local_id"].is_number_integer()) {
+    endpoint.device_info.local_id = device_info["local_id"].get<int32_t>();
   }
   if (device_info.contains("super_device_id") && device_info["super_device_id"].is_number_integer()) {
     endpoint.device_info.super_device_id = device_info["super_device_id"].get<int64_t>();
@@ -453,6 +457,7 @@ void AppendEndpointJson(const EndpointConfig &endpoint, const std::string &dst_e
   item["net_instance_id"] = endpoint.net_instance_id;
   item["server_id"] = endpoint.server_id;
   item["device_info"] = {{"phy_device_id", endpoint.device_info.phy_device_id},
+                         {"local_id", endpoint.device_info.local_id},
                          {"super_device_id", endpoint.device_info.super_device_id},
                          {"super_pod_id", endpoint.device_info.super_pod_id},
                          {"server_id", endpoint.device_info.server_id}};
@@ -582,6 +587,50 @@ Status EndpointGenerator::ParseLocalCommRes(const nlohmann::json &config, const 
   return SUCCESS;
 }
 
+static Status ReadGen2SuperPodIds(int32_t logic_device_id, int64_t &super_device_id, int64_t &super_pod_id,
+                                  int64_t &server_id) {
+  HIXL_CHK_ACL_RET(
+      aclrtGetDeviceInfo(static_cast<uint32_t>(logic_device_id), ACL_DEV_ATTR_SUPER_POD_ID, &super_pod_id));
+  HIXL_CHK_ACL_RET(
+      aclrtGetDeviceInfo(static_cast<uint32_t>(logic_device_id), ACL_DEV_ATTR_SUPER_POD_DEVICE_ID, &super_device_id));
+  int64_t acl_server_id = -1;
+  auto acl_ret =
+      aclrtGetDeviceInfo(static_cast<uint32_t>(logic_device_id), ACL_DEV_ATTR_SUPER_POD_SERVER_ID, &acl_server_id);
+  if (acl_ret == ACL_SUCCESS && acl_server_id != kInvalidSuperPodServerId) {
+    server_id = acl_server_id;
+    return SUCCESS;
+  }
+  HIXL_EVENT(
+      "[PopulateLocalDeviceInfo] no valid super pod server id, skip server_id, acl_ret=%d, "
+      "value=%" PRId64 ", logic_device_id=%d",
+      static_cast<int>(acl_ret), acl_server_id, logic_device_id);
+  return SUCCESS;
+}
+
+static Status StampFm16LocalId(int32_t phy_device_id, std::vector<EndpointConfig> &endpoint_list) {
+  HIXL_CHK_STATUS_RET(ValidateFm16DstEids(endpoint_list),
+                      "[PopulateLocalDeviceInfo] invalid FM16 dst_eid, phy_device_id=%d", phy_device_id);
+  bool need_local_id = false;
+  for (const auto &ep : endpoint_list) {
+    if (ep.placement == kPlacementDevice && IsNpuPlaceholderDstEid(ep.dst_eid)) {
+      need_local_id = true;
+      break;
+    }
+  }
+  if (!need_local_id) {
+    return SUCCESS;
+  }
+  int32_t topo_id = -1;
+  HIXL_CHK_STATUS_RET(MapPhyDeviceToFm16TopoId(phy_device_id, topo_id),
+                      "[PopulateLocalDeviceInfo] failed to map FM16 local id, phy_device_id=%d", phy_device_id);
+  for (auto &ep : endpoint_list) {
+    if (ep.placement == kPlacementDevice && IsNpuPlaceholderDstEid(ep.dst_eid)) {
+      ep.device_info.local_id = topo_id;
+    }
+  }
+  return SUCCESS;
+}
+
 bool EndpointGenerator::HasDeviceEndpoint(const std::vector<EndpointConfig> &endpoint_list) {
   return std::any_of(endpoint_list.cbegin(), endpoint_list.cend(),
                      [](const EndpointConfig &ep) { return ep.placement == kPlacementDevice; });
@@ -608,21 +657,8 @@ Status EndpointGenerator::PopulateLocalDeviceInfo(std::vector<EndpointConfig> &e
   int64_t super_pod_id = -1;
   int64_t server_id = -1;
   if (soc_type == SocType::kGen2) {
-    HIXL_CHK_ACL_RET(
-        aclrtGetDeviceInfo(static_cast<uint32_t>(logic_device_id), ACL_DEV_ATTR_SUPER_POD_ID, &super_pod_id));
-    HIXL_CHK_ACL_RET(
-        aclrtGetDeviceInfo(static_cast<uint32_t>(logic_device_id), ACL_DEV_ATTR_SUPER_POD_DEVICE_ID, &super_device_id));
-    int64_t acl_server_id = -1;
-    auto acl_ret =
-        aclrtGetDeviceInfo(static_cast<uint32_t>(logic_device_id), ACL_DEV_ATTR_SUPER_POD_SERVER_ID, &acl_server_id);
-    if (acl_ret == ACL_SUCCESS && acl_server_id != kInvalidSuperPodServerId) {
-      server_id = acl_server_id;
-    } else {
-      HIXL_EVENT(
-          "[PopulateLocalDeviceInfo] no valid super pod server id, skip server_id, acl_ret=%d, "
-          "value=%" PRId64 ", logic_device_id=%d",
-          static_cast<int>(acl_ret), acl_server_id, logic_device_id);
-    }
+    HIXL_CHK_STATUS_RET(ReadGen2SuperPodIds(logic_device_id, super_device_id, super_pod_id, server_id),
+                        "PopulateLocalDeviceInfo ReadGen2SuperPodIds failed, logic_device_id=%d", logic_device_id);
   }
 
   for (auto &ep : endpoint_list) {
@@ -630,13 +666,14 @@ Status EndpointGenerator::PopulateLocalDeviceInfo(std::vector<EndpointConfig> &e
       continue;
     }
     ep.device_info.phy_device_id = phy_device_id;
+    ep.device_info.local_id = phy_device_id;
     ep.device_info.super_device_id = super_device_id;
     ep.device_info.super_pod_id = super_pod_id;
     if (server_id >= 0) {
       ep.device_info.server_id = server_id;
     }
   }
-  return SUCCESS;
+  return StampFm16LocalId(phy_device_id, endpoint_list);
 }
 
 Status EndpointGenerator::BuildDefaultDeviceEndpointInfoList(
