@@ -51,7 +51,7 @@
 
 在变更文件中搜索以下模式：
 
-```
+```text
 extern "C"
 PYBIND11_MODULE
 m\.def\(

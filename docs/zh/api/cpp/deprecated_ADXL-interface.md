@@ -91,14 +91,14 @@ Status Initialize(const AscendString &local_engine, const std::map<AscendString,
 |local_engine|输入|AdxlEngine标识，在所有参与建链的范围内需要确保唯一。格式为host_ip:host_port或host_ip，不建议配置为回环IP，在多个AdxlEngine交互场景，回环IP容易冲突。当设置host_port且host_port>0时， 则当前AdxlEngine作为Server端需要对配置端口进行侦听。如果没设置host_port或者host_port<=0代表是Client，不启动侦听。|
 |options|输入|初始化参数值。具体请参考表1。|
 
-**表 1**  options
+**表1** options
 
 |参数名|可选/必选|描述|
 |--|--|--|
 |OPTION_BUFFER_POOL|可选|字符串取值"adxl.BufferPool"。在需要使用中转buffer进行传输的场景下：不支持使用HCCS协议进行Host To Host直传传输时。RDMA注册Host内存大小受限时。多个小块内存传输(例如128K)需要使用中转传输提升性能时。可使用此option配置中转内存池的大小，取值格式为"$BUFFER_NUM:$BUFFER_SIZE"，**系统默认会配置为"4:8(单位MB)"**，可以通过配置为"0:0"来关闭中转内存池，在有并发的场景下建议增大$BUFFER_NUM个数，另外，所有使用的地方需要配置相同的值。|
 |OPTION_RDMA_TRAFFIC_CLASS|可选|字符串取值"adxl.RdmaTrafficClass"。用于配置RDMA网卡的traffic class。和环境变量HCCL_RDMA_TC功能，如同时配置，当前option优先级更高；未同时配置，以配置的一方为准。取值范围为[0,255]，且需要配置为4的整数倍，默认值为132。更多信息请参考[HCCL环境变量参考](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/hccl_env/README.md)。|
 |OPTION_RDMA_SERVICE_LEVEL|可选|字符串取值"adxl.RdmaServiceLevel"。用于配置RDMA网卡的service level。和环境变量HCCL_RDMA_SL功能相同，如同时配置，当前option优先级更高；未同时配置，以配置的一方为准。取值范围为[0, 7]，默认值为4。更多信息请参考[HCCL环境变量参考](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/hccl_env/README.md)。|
-|OPTION_LOCAL_COMM_RES|可选|字符串取值"adxl.LocalCommRes"。配置本地通信资源信息，格式是json格式的字符串。|
+|OPTION_LOCAL_COMM_RES|可选|字符串取值"adxl.LocalCommRes"。配置本地通信资源信息，格式是JSON格式的字符串。|
 |OPTION_AUTO_CONNECT|可选|字符串取值"AutoConnect"。<br>- 0：不开启AutoConnect模式<br>- 1：开启AutoConnect模式<br><br>开启该选项后，可跳过建链，直接进行传输。开启该选项后，传输发生异常或对端销毁后自动清理异常链路（对端销毁需要心跳机制来检测，心跳间隔默认10s）。|
 
 **调用示例**
@@ -665,7 +665,7 @@ static Status GetCapability(FeatureType feature_type, int32_t &value)
 
 |**参数名称**|输入/输出|**取值说明**|
 |--|--|--|
-|feature_type|输入|特性类型，取值参见 FeatureType。|
+|feature_type|输入|特性类型，取值参见FeatureType。|
 |value|输出|特性支持情况。1表示支持（FEATURE_SUPPORTED），0表示不支持（FEATURE_NOT_SUPPORTED）。|
 
 **调用示例**

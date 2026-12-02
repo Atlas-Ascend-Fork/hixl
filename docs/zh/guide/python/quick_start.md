@@ -37,9 +37,9 @@
 
 请参考《[CANN软件安装](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum)》安装好驱动固件以及CANN软件。
 
-异构场景下，接收方和发送方的MTU(Maximum Transmission Unit，最大传输单元)配置需要保持一致，MTU的查询和配置请参考《[HCCN Tool 接口参考](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference)》。
+异构场景下，接收方和发送方的MTU(Maximum Transmission Unit，最大传输单元)配置需要保持一致，MTU的查询和配置请参考《[HCCN Tool接口参考](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference)》。
 
-使用hccn\_tool查询Device IP，并且进行卡间网络检测，要求各个集群上的卡间有RDMA链路连接，否则无法使能LLM-DataDist能力。hccn\_tool详细介绍请参考《[HCCN Tool 接口参考](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference)》。以下是常用命令参考。
+使用hccn\_tool查询Device IP，并且进行卡间网络检测，要求各个集群上的卡间有RDMA链路连接，否则无法使能LLM-DataDist能力。hccn\_tool详细介绍请参考《[HCCN Tool接口参考](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference)》。以下是常用命令参考。
 
 |命令|使用场景|
 |--|--|
@@ -78,7 +78,7 @@
 
 ## 完整样例参考
 
-本示例是以transformers的LLAMA模型为样例，主要展示PD分离前后的脚本变化点，提供如何从非分离脚本改为PD分离脚本的一个参考，PD分离脚本示例请单击[Gitee](https://gitee.com/ascend/torchair/tree/master#version_match)，根据版本配套表下载对应版本的sample包，从“npu\_tuned\_model/llm/llama/benchmark/pd\_separate”目录中获取样例。样例中将全量模型和增量模型进行分离，部署到不同集群节点上执行。
+本示例是以transformers的LLaMA模型为样例，主要展示PD分离前后的脚本变化点，提供如何从非分离脚本改为PD分离脚本的一个参考，PD分离脚本示例请单击[Gitee](https://gitee.com/ascend/torchair/tree/master#version_match)，根据版本配套表下载对应版本的sample包，从“npu\_tuned\_model/llm/llama/benchmark/pd\_separate”目录中获取样例。样例中将全量模型和增量模型进行分离，部署到不同集群节点上执行。
 
 如上分离脚本在整个推理流程中是如何被服务层调度的，请参考如下步骤。
 

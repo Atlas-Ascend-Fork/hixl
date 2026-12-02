@@ -84,16 +84,16 @@ Status Initialize(const AscendString &local_engine, const std::map<AscendString,
 
 | 参数名 | 输入/输出 | 描述 |
 | --- | --- | --- |
-| local_engine | 输入 | HIXL标识，在所有参与建链的范围内需要确保唯一。如果是ipv4，格式为host_ip:host_port或host_ip。如果是ipv6，格式为[host_ip]:host_port或[host_ip]。不建议配置为回环IP，在多个HIXL交互场景，回环IP容易冲突。<br>当设置host_port且host_port>0时代表当前HIXL作为Server端，需要对配置端口进行侦听。如果没设置host_port或者host_port<=0代表是Client，不启动侦听。<br>named engine：传入非ip:port格式的唯一字符串（如node-0；IPv6 地址形式 [ip] 或 [ip]:port 视为地址），未配置 connect_config.listen_info 时初始化自动探测IP并自动分配端口，始终作为Server端侦听，实际地址通过ExportLocalMD导出；名字不含':'、'/'、空格、制表符及控制字符，长度1~255字节；可通过GlobalResourceConfig的connect_config.listen_info指定侦听地址。 |
+| local_engine | 输入 | HIXL标识，在所有参与建链的范围内需要确保唯一。如果是ipv4，格式为host_ip:host_port或host_ip。如果是ipv6，格式为[host_ip]:host_port或[host_ip]。不建议配置为回环IP，在多个HIXL交互场景，回环IP容易冲突。<br>当设置host_port且host_port>0时代表当前HIXL作为Server端，需要对配置端口进行侦听。如果没设置host_port或者host_port<=0代表是Client，不启动侦听。<br>named engine：传入非ip:port格式的唯一字符串（如node-0；IPv6地址形式 [ip] 或 [ip]:port视为地址），未配置connect_config.listen_info时初始化自动探测IP并自动分配端口，始终作为Server端侦听，实际地址通过ExportLocalMD导出；名字不含':'、'/'、空格、制表符及控制字符，长度1~255字节；可通过GlobalResourceConfig的connect_config.listen_info指定侦听地址。 |
 | options | 输入 | HIXL初始化参数字典（key-value均为字符串）。支持的选项及取值见 [options选项说明](#options选项说明)。 |
 
 <a id="options选项说明"></a>
 
 **options选项说明**
 
-`options` 为 key-value 字符串字典，key 为下表的"选项键"，value 均为字符串。取值与约束见后续各选项小节，各产品支持的选项见下方的"各产品支持的选项"。
+`options` 为key-value字符串字典，key为下表的"选项键"，value均为字符串。取值与约束见后续各选项小节，各产品支持的选项见下方的"各产品支持的选项"。
 
-**表 1** options清单
+**表1** options清单
 
 | 选项键 | 常量 | 取值格式 | 必选/可选 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
@@ -150,7 +150,7 @@ options[hixl::OPTION_ENABLE_USE_FABRIC_MEM] = "1";
   - 所有使用该配置的位置需填写相同的值。
   - 并发场景下建议增大 `${BUFFER_NUM}`。
   <!-- npu="A3,910b" id51 -->
-  - 配置为 `"0:0"` 且hcomm/toolkit版本大于等于9.1.0时，HIXL使用HixlCS能力进行建链，默认不限制链路数，可通过 channel_pool.max_channel 限制本端作为 client 主动建出的链路数。
+  - 配置为 `"0:0"` 且hcomm/toolkit版本大于等于9.1.0时，HIXL使用HixlCS能力进行建链，默认不限制链路数，可通过channel_pool.max_channel限制本端作为client主动建出的链路数。
   - Atlas A2系列产品场景下，若不配置本选项，Server侧采用HCCS传输协议时仅支持D2D。
   <!-- end id51 -->
 - 示例：
@@ -235,8 +235,8 @@ options[hixl::OPTION_AUTO_CONNECT] = "1";
 | tls_config.ciphers | 字符串 | 可选 | OpenSSL加密套件，仅对TLS 1.2生效，详见 [tls_config](#grc_tls_config)。 |
 | local_comm_res_path | 字符串 | 可选 | 本地通信资源JSON文件路径，与LocalCommRes配套，详见 [local_comm_res_path](#grc_local_comm_res_path)。 |
 | topo_file_path | 字符串 | 可选 | 自动生成LocalCommRes时使用的硬件拓扑JSON文件路径，详见 [topo_file_path](#grc_topo_file_path)。 |
-| connect_config.listen_info | 字符串 | 可选 | named engine 的侦听地址，格式 `ip:port`（IPv6 为 `[ip]:port`），端口必须为 [1,65535]，端口 0 返回参数错误。建议使用非通配（`0.0.0.0`/`::`）、非回环（`127.x`/`::1`）、非链路本地（`169.254.x`/`fe80:`）的地址，否则对端可能无法拨通。仅 named engine 生效，ip:port 形式的引擎或 CommEngine 配置该字段返回 PARAM_INVALID。 |
-| connect_config.timeout | 整数或数字字符串 | 可选 | 内部隐式建链的超时时间，单位 ms，取值范围 [1, 3600000]，默认 3000；`TransferSync` 未配置时沿用其 `timeout_in_millis` 入参。仅 HixlEngine 生效（ip:port 形式的引擎与 named engine 均可配置），CommEngine 配置该字段返回 PARAM_INVALID。 |
+| connect_config.listen_info | 字符串 | 可选 | named engine的侦听地址，格式 `ip:port`（IPv6为 `[ip]:port`），端口必须为 [1,65535]，端口0返回参数错误。建议使用非通配（`0.0.0.0`/`::`）、非回环（`127.x`/`::1`）、非链路本地（`169.254.x`/`fe80:`）的地址，否则对端可能无法拨通。仅named engine生效，ip:port形式的引擎或CommEngine配置该字段返回PARAM_INVALID。 |
+| connect_config.timeout | 整数或数字字符串 | 可选 | 内部隐式建链的超时时间，单位ms，取值范围 [1, 3600000]，默认3000；`TransferSync` 未配置时沿用其 `timeout_in_millis` 入参。仅HixlEngine生效（ip:port形式的引擎与named engine均可配置），CommEngine配置该字段返回PARAM_INVALID。 |
 
 **产品支持情况**
 
@@ -360,7 +360,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 
 使用示例：
 
-```sh
+```text
 {
     "comm_resource_config.protocol_desc": ["ub_ctp:device", "ub_ctp:host"], //可选，限定可用的通信协议与通信设备位置范围
     "comm_resource_config.listen_port": "26666", //可选，device侧网卡监听端口，取值范围[1, 65535]
@@ -409,7 +409,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 
 使用示例：
 
-```sh
+```text
 {
     "transfer_config.max_transfer_count_per_batch": 1920 //可选，单个内部传输批次最多包含的buffer数量，默认1920，Host RoCE默认1022
 }
@@ -419,14 +419,14 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 
 <a id="grc_fabric_memory"></a>
 
-- **max_capacity**：虚拟内存池的大小，取值范围：(0, 1024]之间的整数，默认值32，单位TB，实际可用范围由底层决定。A3平台未显式配置`start_address`时默认限制在[40 TB, 80 TB)安全窗口内（上限40 TB，超过需显式配置`start_address`并确认驱动支持VA >= 80 TB）；若降级为2 TB分段预留，单块连续注册/申请的内存上限为2 TB。
+- **max_capacity**：虚拟内存池的大小，取值范围：(0, 1024]之间的整数，默认值32，单位TB，实际可用范围由底层决定。A3平台未显式配置`start_address`时默认限制在[40TB, 80TB)安全窗口内（上限40TB，超过需显式配置`start_address`并确认驱动支持VA >= 80TB）；若降级为2TB分段预留，单块连续注册/申请的内存上限为2TB。
 - **start_address**：虚拟内存池起始地址，取值范围：[0, 1024]之间的整数，默认值40，单位TB。
 - **task_stream_num**：单个任务使用的流数量，取值范围：[1, 8]，默认值1；enable_aicpu_unfold为true时仅支持1。
 - **enable_aicpu_unfold**：是否由AI CPU展开，布尔类型，默认true。
 
 使用示例：
 
-```sh
+```text
 {
     "fabric_memory.max_capacity": "128", //虚拟内存池的大小。取值范围：(0, 1024]之间的整数，默认值：32，单位TB，实际可用范围由底层决定
     "fabric_memory.start_address": "40", //虚拟内存池起始地址。取值范围：[0, 1024]之间的整数，默认值：40，单位TB
@@ -444,7 +444,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 
 使用示例：
 
-```sh
+```text
 {
     "connect_pool.thread_num": "2", //连接池线程数量。取值范围：[1, 64]之间的整数，默认值：2
     "connect_pool.task_queue_capacity": "256" //连接池任务队列容量。取值范围：[1, 65535]之间的整数，默认值：128
@@ -480,7 +480,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 - **high_waterline**：链路回收的高水位阈值，取值范围：(0, 1)之间的小数，需要和channel_pool.low_waterline同时配置，仅通信域模式。
 - **low_waterline**：链路回收的低水位阈值，即回收后保留的链路数比例，取值范围：(0, 1)之间的小数，需要小于高水位、与高水位同时配置，仅通信域模式。
 
-HIXL_CS模式下只需配置max_channel，高低水位配置不生效。此时本端作为client最多保留max_channel条链路。已建立链路与在途建链合计达到max_channel时，建新链路前会销毁最久未使用的空闲链路（正在传输的链路不会被销毁）。如果池内链路全部在传输，或在途建链已占满名额，则本次建链返回RESOURCE_EXHAUSTED。显式 Connect 会重建已销毁的链路。
+HIXL_CS模式下只需配置max_channel，高低水位配置不生效。此时本端作为client最多保留max_channel条链路。已建立链路与在途建链合计达到max_channel时，建新链路前会销毁最久未使用的空闲链路（正在传输的链路不会被销毁）。如果池内链路全部在传输，或在途建链已占满名额，则本次建链返回RESOURCE_EXHAUSTED。显式Connect会重建已销毁的链路。
 
 通信域模式下链路池工作时，当链路数达到高水位阈值，选取 (当前链路数 - 低水位阈值对应的链路数) 条链路进行销毁（其中正在传输的链路不会被销毁）。相关参数计算如下：
 
@@ -493,7 +493,7 @@ HIXL_CS模式下只需配置max_channel，高低水位配置不生效。此时�
 
 通信域模式使用示例：
 
-```sh
+```text
 {
     "channel_pool.max_channel": "10", //最大链路个数。取值范围：(0, 512]之间的整数，默认值：512
     "channel_pool.high_waterline": "0.3", //链路回收的高水位阈值，取值范围：(0, 1)之间的小数，需要和channel_pool.low_waterline同时配置
@@ -557,7 +557,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"channel_pool.max_channel": "
 
 <a id="通信资源配置字段说明"></a>
 
-**表 LocalCommRes 字段清单**
+**表LocalCommRes字段清单**
 
 | 字段名 | 数据类型 | 必选/可选 | 简介 |
 | --- | --- | --- | --- |
@@ -577,9 +577,9 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"channel_pool.max_channel": "
 
 - **version**：版本号，决定建链方式。支持以下配置方式：
   <!-- npu="A3,910b" id62 -->
-  - `"1.0"` 或 `"1.2"`（ranktable格式）：使用集合通信的通信域方式进行建链，建议单卡建链数量不超过512。仅需配置ranktable中当前llm datadist所使用的Device信息，无需配置 `server_count` 和 `rank_id` 字段。
+  - `"1.0"` 或 `"1.2"`（ranktable格式）：使用集合通信的通信域方式进行建链，建议单卡建链数量不超过512。仅需配置ranktable中当前LLM-DataDist所使用的Device信息，无需配置 `server_count` 和 `rank_id` 字段。
   <!-- end id62 -->
-  - `"1.3"`（推荐）：使用HixlCS能力进行建链，默认不限制链路数，可通过 channel_pool.max_channel 限制本端作为 client 主动建出的链路数。仅配置 `version` 字段即可，其余字段自动生成。需要HDK版本大于等于25.5.0且toolkit包版本大于等于9.1.0。
+  - `"1.3"`（推荐）：使用HixlCS能力进行建链，默认不限制链路数，可通过channel_pool.max_channel限制本端作为client主动建出的链路数。仅配置 `version` 字段即可，其余字段自动生成。需要HDK版本大于等于25.5.0且toolkit包版本大于等于9.1.0。
 
 自动生成的适用产品与限制：
 
@@ -596,7 +596,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"channel_pool.max_channel": "
 
 <a id="lcr_server_id"></a>
 
-- **server_id**：本机服务器标识，用于判断传输任务是否跨机。该字段用于判断H2H传输是否出框，仅用于 protocol_desc 为 ub_ctp:host 的场景；用户可自行配置server_id，如果不配置该选项，当 protocol_desc 中包含 `ub_ctp:host` 选项时，会自动生成server_id。
+- **server_id**：本机服务器标识，用于判断传输任务是否跨机。该字段用于判断H2H传输是否出框，仅用于protocol_desc为ub_ctp:host的场景；用户可自行配置server_id，如果不配置该选项，当protocol_desc中包含 `ub_ctp:host` 选项时，会自动生成server_id。
 
 <a id="lcr_endpoint_list"></a>
 
@@ -902,7 +902,7 @@ Status Connect(const AscendString &remote_engine, int32_t timeout_in_millis = 10
   - Atlas A3系列产品
   <!-- end id17 -->
   <!-- end id15 -->
-- 当OPTION_LOCAL_COMM_RES配置version为"1.3"时（推荐使用，需要HDK版本大于等于25.5.0且toolkit包版本大于等于9.1.0），使用HixlCS能力进行建链，默认不限制链路数，可通过 channel_pool.max_channel 限制本端作为 client 主动建出的链路数。
+- 当OPTION_LOCAL_COMM_RES配置version为"1.3"时（推荐使用，需要HDK版本大于等于25.5.0且toolkit包版本大于等于9.1.0），使用HixlCS能力进行建链，默认不限制链路数，可通过channel_pool.max_channel限制本端作为client主动建出的链路数。
 - 建议超时时间配置200ms以上。
 - 调用该接口前需提前注册所有本地以及远端内存，否则建链后注册不支持远端访问。
   <!-- npu="A3,910b" id18 -->
@@ -1077,7 +1077,7 @@ Status GetAsyncConnectStatus(const AscendString &remote_engine, AsyncConnectStat
 | 参数名称 | 输入/输出 | 取值说明 |
 | --- | --- | --- |
 | remote_engine | 输入 | 远端HIXL的唯一标识。 |
-| status | 输出 | 异步连接状态，枚举值如下。<br><br>-  NOT_CONNECT 未连接<br>-  CONNECT_PENDING 建链待执行<br>-  CONNECTING 建链执行中<br>-  CONNECTED 建链成功<br>-  CONNECT_FAILED 建链失败<br>-  DISCONNECT_PENDING 断链待执行<br>-  DISCONNECTING 断链执行中 |
+| status | 输出 | 异步连接状态，枚举值如下。<br><br>-  NOT_CONNECT未连接<br>-  CONNECT_PENDING建链待执行<br>-  CONNECTING建链执行中<br>-  CONNECTED建链成功<br>-  CONNECT_FAILED建链失败<br>-  DISCONNECT_PENDING断链待执行<br>-  DISCONNECTING断链执行中 |
 
 **调用示例**
 
@@ -1109,7 +1109,7 @@ Status GetAsyncConnectStatus(std::map<AscendString, AsyncConnectStatus> &statuse
 
 | 参数名称 | 输入/输出 | 取值说明 |
 | --- | --- | --- |
-| statuses | 输出 | 异步连接状态，枚举值如下。<br><br>-  NOT_CONNECT 未连接<br>-  CONNECT_PENDING 建链待执行<br>-  CONNECTING 建链执行中<br>-  CONNECTED 建链成功<br>-  CONNECT_FAILED 建链失败<br>-  DISCONNECT_PENDING 断链待执行<br>-  DISCONNECTING 断链执行中 |
+| statuses | 输出 | 异步连接状态，枚举值如下。<br><br>-  NOT_CONNECT未连接<br>-  CONNECT_PENDING建链待执行<br>-  CONNECTING建链执行中<br>-  CONNECTED建链成功<br>-  CONNECT_FAILED建链失败<br>-  DISCONNECT_PENDING断链待执行<br>-  DISCONNECTING断链执行中 |
 
 **调用示例**
 
@@ -1230,7 +1230,7 @@ Status TransferSync(const AscendString &remote_engine,
 | remote_engine | 输入 | 远端HIXL的唯一标识。 |
 | operation | 输入 | 将远端内存读到本地或者将本地内存写到远端。 |
 | op_descs | 输入 | 批量操作的本地以及远端地址。 |
-| optional_args | 输入 | 可选参数。user_data 会随请求登记并在批量 GetTransferStatus 的 TransferResult.user_data 中原样返回。 |
+| optional_args | 输入 | 可选参数。user_data会随请求登记并在批量GetTransferStatus的TransferResult.user_data中原样返回。 |
 | req | 输出 | 请求的句柄，用户查询传输的请求状态。 |
 
 **调用示例**
@@ -1465,7 +1465,7 @@ static Status GetCapability(FeatureType feature_type, int32_t &value)
 
 | 参数名称 | 输入/输出 | 取值说明 |
 | --- | --- | --- |
-| feature_type | 输入 | 特性类型，取值参见 FeatureType。 |
+| feature_type | 输入 | 特性类型，取值参见FeatureType。 |
 | value | 输出 | 特性支持情况。1表示支持（FEATURE_SUPPORTED），0表示不支持（FEATURE_NOT_SUPPORTED）。 |
 
 **调用示例**
@@ -1493,7 +1493,7 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 
 **功能说明**
 
-导出本端引擎元数据（JSON 格式：version、engine_name、listen_info、mem），供对端通过 ImportRemoteMD 导入。mem 为本端当前全部已注册内存的列表，每项为 {addr, size}；未注册任何内存时为空数组。
+导出本端引擎元数据（JSON格式：version、engine_name、listen_info、mem），供对端通过ImportRemoteMD导入。mem为本端当前全部已注册内存的列表，每项为 {addr, size}；未注册任何内存时为空数组。
 
 **函数原型**
 
@@ -1505,7 +1505,7 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 
 | 参数名称 | 输入/输出 | 取值说明 |
 | --- | --- | --- |
-| md | 输出 | 导出的元数据 JSON 字符串。 |
+| md | 输出 | 导出的元数据JSON字符串。 |
 | export_args | 输入 | 预留扩展参数，当前不做校验，缺省即可。 |
 
 **调用示例**
@@ -1529,13 +1529,13 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 
 **约束说明**
 
-- 需先调用 Initialize；未处于监听状态（如 ip:port 形式的引擎仅传 ip 未传端口）时返回 UNSUPPORTED。
-- 本端已注册内存超过 4096 条时返回 PARAM_INVALID。
-- named engine（local_engine 传非 ip:port 格式的唯一字符串；IPv6 地址形式 `[ip]` 或 `[ip]:port` 视为地址）在未配置 `connect_config.listen_info` 时，初始化自动探测 IP（优先物理网卡、同优先级内 IPv4 优先，均不可用时才使用虚拟网卡；回环、链路本地与未指定地址不会被选中）并自动分配端口（端口 0），实际端口以本接口导出的 listen_info 为准。
-- `GlobalResourceConfig` 新增 `connect_config.listen_info` 配置（格式 ip:port，端口必须为 [1,65535]，端口 0 返回参数错误），仅 named engine 生效；ip:port 形式的引擎配置该字段返回 PARAM_INVALID。
-- named engine 仅 hixl_cs 引擎支持。
+- 需先调用Initialize；未处于监听状态（如ip:port形式的引擎仅传ip未传端口）时返回UNSUPPORTED。
+- 本端已注册内存超过4096条时返回PARAM_INVALID。
+- named engine（local_engine传非ip:port格式的唯一字符串；IPv6地址形式 `[ip]` 或 `[ip]:port` 视为地址）在未配置 `connect_config.listen_info` 时，初始化自动探测IP（优先物理网卡、同优先级内IPv4优先，均不可用时才使用虚拟网卡；回环、链路本地与未指定地址不会被选中）并自动分配端口（端口0），实际端口以本接口导出的listen_info为准。
+- `GlobalResourceConfig` 新增 `connect_config.listen_info` 配置（格式ip:port，端口必须为 [1,65535]，端口0返回参数错误），仅named engine生效；ip:port形式的引擎配置该字段返回PARAM_INVALID。
+- named engine仅hixl_cs引擎支持。
   <!-- npu="910b" id88 -->
-  - Atlas A2系列产品：需通过 EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0 选中 hixl_cs；若依赖自动生成 endpoint，local_engine 仍需为 IP（此时请使用 ip:port 格式）。
+  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local_engine仍需为IP（此时请使用ip:port格式）。
   <!-- end id88 -->
 
 ## ImportRemoteMD
@@ -1554,7 +1554,7 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 
 | 参数名称 | 输入/输出 | 取值说明 |
 | --- | --- | --- |
-| md | 输入 | 远端通过 ExportLocalMD 导出的元数据。 |
+| md | 输入 | 远端通过ExportLocalMD导出的元数据。 |
 | remote_engine | 输出 | 解析出的远端引擎名，后续传输以其为目标。 |
 | import_args | 输入 | 预留扩展参数，当前不做校验，缺省即可。 |
 
@@ -1576,17 +1576,17 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 
 **约束说明**
 
-- 需先调用 Initialize；调用方需自行保证本接口与 Connect/Disconnect 不在同一引擎上并发调用，不建议与 Finalize 并发调用。
-- 不暴露超时参数，内部建链超时由 `connect_config.timeout` 配置，未配置时为 3000 ms。
-- md 非法、缺字段或与自身元数据自导入时返回 PARAM_INVALID；未知字段忽略（前向兼容），version 须为 `1.0`；链路存活时引擎 listen_info 与链路拨号地址不一致（含首次导入前已按该引擎名建链的情况）返回 PARAM_INVALID，需先 Disconnect 清理旧链路，再 ImportRemoteMD 新 md 恢复。
-- md 长度不超过 1 MB，`mem` 条目数不超过 4096，`engine_name` 须满足引擎名规则（ip:port 地址形式，或不含 ':'、'/'、空格、制表符及控制字符的 1~255 字节名字）；不满足时返回 PARAM_INVALID。
-- 链路存活且 md 的 listen_info、mem 均未变化、链路建立后本端未注册新内存时，本接口直接返回 SUCCESS，不重建链路，在途传输不受影响；否则（mem 变化、建链后本端注册了新内存）断链重连（只重建传输通道，已注册内存保留；本端增量已在注册时推送到链路）并重新同步远端内存；链路有未完成的在途异步传输（或处于链路池占用中）时返回 `FAILED`、不重建链路、不中断在途任务，待其到达终态后重新调用。mem 按集合比较，与条目顺序无关。
-- 链路已失效时（如对端重启后换了地址），本接口会先清理该失效链路，再按新 md 重建，无需手动 Disconnect；正在传输或建链中的链路视为存活。
-- 导入的元数据保留至引擎 Finalize；对端持续使用新引擎名（如带序号滚动重启）时保留的元数据不断累积，长跑进程需控制引擎生命周期。
-- 对端注册或注销内存后，需由对端重新调用 ExportLocalMD 并重新分发 md；否则本端无法感知变化，对其新内存的传输在提交时返回 PARAM_INVALID（memory is not registered）。
+- 需先调用Initialize；调用方需自行保证本接口与Connect/Disconnect不在同一引擎上并发调用，不建议与Finalize并发调用。
+- 不暴露超时参数，内部建链超时由 `connect_config.timeout` 配置，未配置时为3000ms。
+- md非法、缺字段或与自身元数据自导入时返回PARAM_INVALID；未知字段忽略（前向兼容），version须为 `1.0`；链路存活时引擎listen_info与链路拨号地址不一致（含首次导入前已按该引擎名建链的情况）返回PARAM_INVALID，需先Disconnect清理旧链路，再ImportRemoteMD新md恢复。
+- md长度不超过1MB，`mem` 条目数不超过4096，`engine_name` 须满足引擎名规则（ip:port地址形式，或不含 ':'、'/'、空格、制表符及控制字符的1~255字节名字）；不满足时返回PARAM_INVALID。
+- 链路存活且md的listen_info、mem均未变化、链路建立后本端未注册新内存时，本接口直接返回SUCCESS，不重建链路，在途传输不受影响；否则（mem变化、建链后本端注册了新内存）断链重连（只重建传输通道，已注册内存保留；本端增量已在注册时推送到链路）并重新同步远端内存；链路有未完成的在途异步传输（或处于链路池占用中）时返回 `FAILED`、不重建链路、不中断在途任务，待其到达终态后重新调用。mem按集合比较，与条目顺序无关。
+- 链路已失效时（如对端重启后换了地址），本接口会先清理该失效链路，再按新md重建，无需手动Disconnect；正在传输或建链中的链路视为存活。
+- 导入的元数据保留至引擎Finalize；对端持续使用新引擎名（如带序号滚动重启）时保留的元数据不断累积，长跑进程需控制引擎生命周期。
+- 对端注册或注销内存后，需由对端重新调用ExportLocalMD并重新分发md；否则本端无法感知变化，对其新内存的传输在提交时返回PARAM_INVALID（memory is not registered）。
 - named engine名字规则：不含':'、'/'、空格、制表符及控制字符，长度1~255字节；含':'的非地址字符串会被拒绝（防止地址笔误静默变引擎名）。
-- named engine 仅 hixl_cs 引擎支持。
+- named engine仅hixl_cs引擎支持。
   <!-- npu="910b" id87 -->
-  - Atlas A2系列产品：需通过 EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0 选中 hixl_cs；若依赖自动生成 endpoint，local_engine 仍需为 IP（此时请使用 ip:port 格式）。
+  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local_engine仍需为IP（此时请使用ip:port格式）。
   <!-- end id87 -->
-- 后续传输使用本接口返回的 remote_engine 作为目标引擎标识。
+- 后续传输使用本接口返回的remote_engine作为目标引擎标识。

@@ -8,16 +8,16 @@ HCCL provides a one-sided communication library. It is exposed as a basic commun
 The one-way link establishment process of LLM-DataDist V2 integrates with the HCCL one-sided communication library and supports the existing capabilities of the current APIs.
 
 ## Key Features
+
 - [ ] LLM-DataDist provides the capability to integrate with HCCL one-sided communication APIs.
-```
+
 It supports parsing the local communication resource option. Hixl provides link management and transfer capabilities, and it remains compatible with native capabilities.
 The link establishment, unlink, memory registration, deregistration, and data transfer processes need to be abstracted. Related capabilities also need to be implemented based on Hixl and Hccl communication domains.
-```
 
 ## Technical Solution
 
 **New APIs and Options**:
-```
+```cpp
 # The existing option key is as follows. It is used to describe locally available communication resource information and needs to support the 1.3 format.
 constexpr const char OPTION_LOCAL_COMM_RES[] = "llm.LocalCommRes";
 # The option value is a JSON string. The supported 1.3 format is as follows:
@@ -65,6 +65,7 @@ config.transfer_backend = "hixl"
 ```
 
 # Communication Device Configuration Field Description
+
 | Field Name | Data Type | Required/Optional | Description | Supported Values/Filling Rules |
 | ---- | ---- | ---- | ---- | ---- |
 | version | String | Required | Version number | 1.3 |
@@ -78,7 +79,7 @@ config.transfer_backend = "hixl"
 
 
 **C++ Call Pseudocode**:
-```
+```cpp
 LlmDataDist llm_datadist_p(1U, LlmRole::kPrompt);
 std::map<AscendString, AscendString> options_p;
 options_p[llm_datadist::OPTION_LISTEN_IP_INFO] = "127.0.0.1:26000";
@@ -310,11 +311,12 @@ sequenceDiagram
 ## End-to-End Usage Guide
 
 Python usage reference:
-```
+```text
 examples/python/llm_datadist/hixl_transfer_backend_sample.py
 ```
 
 ## Notes
+
 1. During initialization, specify the transfer backend option as hixl.
 2. During initialization, specify the locally listened IP address and port.
 3. Before initiating transfer with the peer, establish a link in advance.

@@ -140,7 +140,7 @@ pre-commit run oat-check --from-ref origin/master --to-ref HEAD
 **场景**：尝试提交二进制文件（.so, .dll, .exe 等）。
 
 **输出**：
-```
+```text
 ====================================================================
   OAT: Compliance issues found. Commit blocked.
 ====================================================================
@@ -196,7 +196,7 @@ git commit -m "update: add binary files to gitignore"
 **场景**：源代码文件缺少或许可证头格式不正确。
 
 **输出**：
-```
+```text
 ====================================================================
   OAT: Compliance issues found. Commit blocked.
 ====================================================================
@@ -280,7 +280,7 @@ vim oat_reports/result.txt
 
 **摘要报告内容示例**
 
-```
+```text
 ===================================
 OAT Scan Result Summary
 ===================================
@@ -323,7 +323,7 @@ git commit --no-verify
 **场景**：hook 运行过程中发生内部错误。
 
 **输出**：
-```
+```text
 [OAT] [ERROR] OAT scan failed: <错误信息>
 ```
 

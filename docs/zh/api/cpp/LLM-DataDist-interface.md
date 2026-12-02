@@ -93,16 +93,16 @@ Status Initialize(const std::map<AscendString, AscendString> &options)
 | --- | --- | --- |
 | options | 输入 | 初始化参数值。具体请参考表1。 |
 
-**表 1**  options
+**表1** options
 
 | 参数名 | 可选/必选 | 描述 |
 | --- | --- | --- |
 | OPTION_LISTEN_IP_INFO | 可选 | 配置当前option表示LLM-DataDist是Server，不配置表示Client。<br>当LLM-DataDist是Server时，需配置Host侧的IP地址和端口。<br>配置示例：如"192.168.1.1:26000"，不支持传入多个IP地址和端口。 |
 | OPTION_DEVICE_ID | 必选 | 设置当前进程的Device ID，如"0"，不支持单进程多卡场景。 |
-| OPTION_SYNC_CACHE_WAIT_TIME | 可选 | kv相关操作的超时时间，单位：ms。不配置默认为1000ms。相关接口如下。<br><br>  - PullKvCache<br>  - PullKvBlocks<br>  - PushKvCache<br>  - PushKvBlocks |
-| OPTION_LOCAL_COMM_RES | 可选 | 配置本地通信资源信息，格式是json格式的字符串。 |
+| OPTION_SYNC_CACHE_WAIT_TIME | 可选 | KV相关操作的超时时间，单位：ms。不配置默认为1000ms。相关接口如下。<br><br>  - PullKvCache<br>  - PullKvBlocks<br>  - PushKvCache<br>  - PushKvBlocks |
+| OPTION_LOCAL_COMM_RES | 可选 | 配置本地通信资源信息，格式是JSON格式的字符串。 |
 | OPTION_TRANSFER_BACKEND | 可选 | 配置LLM-DataDist使用的传输后端引擎，当前支持配置的后端为"hixl"。hixl传输后端使用方法如下：<br><br>- 初始化option需指定OPTION_LISTEN_IP_INFO：当配置使用hixl传输后端时，每个传输端既可作为client也可以作为server。<br><br>- 与对端发起传输前需要调用LinkLlmClusters发起建链。 |
-| OPTION_GLOBAL_RESOURCE_CONFIG | 可选 | 配置全局资源信息，格式为json格式的字符串。`tls_config.*`用于配置LLM-DataDist控制面TLS，不依赖OPTION_TRANSFER_BACKEND；其他字段仅在OPTION_TRANSFER_BACKEND配置为"hixl"时透传至HIXL。字段说明和约束请参考[OPTION_GLOBAL_RESOURCE_CONFIG控制面TLS配置](#llm_tls_config)及[HIXL接口文档的Initialize章节](./HIXL-interface.md#initialize)。不配置时保持默认行为。<br>配置示例：'{"comm_resource_config.listen_port": 26666, "comm_resource_config.max_active_channels": 128}'。<br>非法JSON、字段类型错误或非法取值会导致初始化失败。 |
+| OPTION_GLOBAL_RESOURCE_CONFIG | 可选 | 配置全局资源信息，格式为JSON格式的字符串。`tls_config.*`用于配置LLM-DataDist控制面TLS，不依赖OPTION_TRANSFER_BACKEND；其他字段仅在OPTION_TRANSFER_BACKEND配置为"hixl"时透传至HIXL。字段说明和约束请参考[OPTION_GLOBAL_RESOURCE_CONFIG控制面TLS配置](#llm_tls_config)及[HIXL接口文档的Initialize章节](./HIXL-interface.md#initialize)。不配置时保持默认行为。<br>配置示例：'{"comm_resource_config.listen_port": 26666, "comm_resource_config.max_active_channels": 128}'。<br>非法JSON、字段类型错误或非法取值会导致初始化失败。 |
 
 OPTION_LOCAL_COMM_RES参数补充说明如下：
 
@@ -114,7 +114,7 @@ OPTION_LOCAL_COMM_RES参数补充说明如下：
   <!-- npu="A3" id7 -->
   - Atlas A3系列产品
   <!-- end id7 -->
-- 配置version为"1.0"或"1.2"的ranktable格式：使用集合通信的通信域方式进行建链，链路上限存在单卡512限制。仅需配置ranktable中当前llm datadist所使用Device信息，无需配置ranktable中的server_count和rank_id字段。该方法适用于如下型号：
+- 配置version为"1.0"或"1.2"的ranktable格式：使用集合通信的通信域方式进行建链，链路上限存在单卡512限制。仅需配置ranktable中当前LLM-DataDist所使用Device信息，无需配置ranktable中的server_count和rank_id字段。该方法适用于如下型号：
   <!-- npu="910b" id8 -->
   - Atlas A2系列产品
   <!-- end id8 -->
@@ -239,7 +239,7 @@ Status SetRole(LlmRole role, const std::map<AscendString, AscendString> &options
 | role | 输入 | 角色类型，类型为LlmRole。 |
 | options | 输入 | 设置角色的参数，当前支持的参数请参见表1。 |
 
-**表 1**  配置项
+**表1** 配置项
 
 | 配置项 | 可选/必选 | 描述 |
 | --- | --- | --- |
@@ -574,7 +574,7 @@ Status RegisterKvCache(const CacheDesc &cache_desc,
 | cache_desc | 输入 | 本地Cache的描述信息。 |
 | addrs | 输入 | 本地Cache的地址。地址个数不超过240。 |
 | cfg | 输入 | 预留参数。 |
-| cache_id | 输出 | 注册的Cache的ID。可用于后续调用传输kv接口时构造Cache。 |
+| cache_id | 输出 | 注册的Cache的ID。可用于后续调用传输KV接口时构造Cache。 |
 
 **调用示例**
 
@@ -590,7 +590,7 @@ Status RegisterKvCache(const CacheDesc &cache_desc,
 需要在Initialize接口初始化完成后调用。
 
 <!-- npu="A3,910b" id17 -->
-当HDK版本低于25.5.0时，最大注册20GB的Host内存。当HDK版本大于等于25.5.0时，最大注册1TB的host内存。注册内存越大，占用的OS内存越多。该约束支持的型号如下：
+当HDK版本低于25.5.0时，最大注册20GB的Host内存。当HDK版本大于等于25.5.0时，最大注册1TB的Host内存。注册内存越大，占用的OS内存越多。该约束支持的型号如下：
 
 <!-- npu="910b" id18 -->
 - Atlas A2系列产品

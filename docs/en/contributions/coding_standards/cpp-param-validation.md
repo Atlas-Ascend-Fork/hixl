@@ -51,7 +51,7 @@ The following cases **should not be reported** as security issues:
 
 Search for the following patterns in the changed files:
 
-```
+```text
 extern "C"
 PYBIND11_MODULE
 m\.def\(

@@ -27,7 +27,7 @@ NN模型执行时调用的HCCL集合通信接口是双边通信，即需要两�
     # P侧脚本
     from llm_datadist import LLMDataDist, LLMRole, LLMStatusCode, LLMClusterInfo, LLMConfig
 
-    # llm datadist初始化
+    # LLM-DataDist初始化
     llm_datadist = LLMDataDist(LLMRole.PROMPT, cluster_id=0)
     llm_config = LLMConfig()
     llm_config.listen_ip_info = "192.168.1.1:26000" # local_host_ip + port
@@ -40,7 +40,7 @@ NN模型执行时调用的HCCL集合通信接口是双边通信，即需要两�
     # D侧脚本
     from llm_datadist import LLMDataDist, LLMRole, LLMStatusCode, LLMClusterInfo, LLMConfig
 
-    # llm datadist初始化
+    # LLM-DataDist初始化
     llm_datadist = LLMDataDist(LLMRole.DECODER, cluster_id=1)
     llm_config = LLMConfig()
     llm_config.device_id =0
@@ -116,7 +116,7 @@ if ret != LLMStatusCode.LLM_SUCCESS:
 
 KV Cache管理涉及的主要接口及功能如下：
 
-**表1**  KV Cache管理的主要接口及功能
+**表1** KV Cache管理的主要接口及功能
 
 |接口名称|功能|
 |--|--|
@@ -223,7 +223,7 @@ KV Cache管理涉及的主要接口及功能如下：
 本示例介绍Blocks Cache（将Cache使用块状形式管理）传输场景下接口的使用，主要涉及KV Cache的注册、解注册、传输。如下将根据业务角色给出伪代码示例。
 
 1. P侧和D侧根据[链路管理](functions.md#链路管理)的示例完成LLMDataDist的初始化。
-2. 在P侧和D侧模型的每层按照计算好的num\_blocks数量调用申请tensor，比如torch tensor，并注册给LLMDatadist。Blocks Cache场景下，不同请求对创建的num\_blocks大小的KV Cache进行复用，上层框架自行管理，业务结束后释放申请的内存。
+2. 在P侧和D侧模型的每层按照计算好的num\_blocks数量调用申请tensor，比如torch tensor，并注册给LLM-DataDist。Blocks Cache场景下，不同请求对创建的num\_blocks大小的KV Cache进行复用，上层框架自行管理，业务结束后释放申请的内存。
 
     ```python
     # P/D侧

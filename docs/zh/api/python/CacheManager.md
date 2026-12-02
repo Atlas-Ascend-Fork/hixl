@@ -55,7 +55,7 @@ pull_cache(cache_key: Union[CacheKey, CacheKeyByIdAndIndex],
 | size | int | 设置为>0的整数，表示要拉取的tensor大小。<br>或设置为-1，表示完整拷贝：本地单个KV的大小。<br>默认为-1。 |
 | **kwargs | NA | 这个是Python函数的可扩展参数通用写法，一般通过key=value的方式直接传入参数。<br>可选参数的详细信息请参考表1。 |
 
-**表 1**  \*\*kwargs的可选参数
+**表1** \*\*kwargs的可选参数
 
 | 参数名称 | 数据类型 | 取值说明 |
 | --- | --- | --- |
@@ -107,7 +107,7 @@ pull_blocks(src_cache_key: Union[CacheKey, CacheKeyByIdAndIndex, BlocksCacheKey]
 | dst_blocks | Union[Tuple[int], List[int]] | 本地的block index列表。 |
 | **kwargs | NA | 这个是Python函数的可扩展参数通用写法，一般通过key=value的方式直接传入参数。<br>可选参数的详细信息请参考表1。 |
 
-**表 1**  \*\*kwargs的可选参数
+**表1** \*\*kwargs的可选参数
 
 | 参数名称 | 数据类型 | 取值说明 |
 | --- | --- | --- |
@@ -172,7 +172,7 @@ register_cache(cache_desc: CacheDesc, addrs: List[int], cache_keys: Union[Tuple[
 - 注册内存地址需自行保证不重复。
 
   <!-- npu="A3,910b" id6 -->
-- 当HDK版本低于25.5.0时，最大注册20GB的Host内存。当HDK版本大于等于25.5.0时，最大注册1TB的host内存。注册内存越大，占用的OS内存越多。该约束支持的型号如下：
+- 当HDK版本低于25.5.0时，最大注册20GB的Host内存。当HDK版本大于等于25.5.0时，最大注册1TB的Host内存。注册内存越大，占用的OS内存越多。该约束支持的型号如下：
   <!-- npu="910b" id7 -->
   - Atlas A2系列产品
   <!-- end id7 -->

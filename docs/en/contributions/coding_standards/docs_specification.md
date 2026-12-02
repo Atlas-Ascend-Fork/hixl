@@ -1,6 +1,6 @@
 # HIXL Logging and Documentation Specifications
 
->  **Applicable Scope**: These specifications apply to log printing in all code within the HIXL repository, as well as the review of all Markdown documents in the repository. When a PR modifies `.md` files or log output, these specifications must be enforced.
+> **Applicable Scope**: These specifications apply to log printing in all code within the HIXL repository, as well as the review of all Markdown documents in the repository. When a PR modifies `.md` files or log output, these specifications must be enforced.
 
 ## Rule List
 

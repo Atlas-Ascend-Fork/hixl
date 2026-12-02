@@ -134,7 +134,7 @@ sync_kv_timeout(sync_kv_timeout)
 
 | 参数名称 | 数据类型 | 取值说明 |
 | --- | --- | --- |
-| sync_kv_timeout | int或str | 同步kv超时时间，单位：ms。不配置默认为1000ms。 |
+| sync_kv_timeout | int或str | 同步KV超时时间，单位：ms。不配置默认为1000ms。 |
 
 **调用示例**
 
@@ -406,7 +406,7 @@ local_comm_res(local_comm_res)
 
 | 参数名称 | 数据类型 | 取值说明 |
 | --- | --- | --- |
-| local_comm_res | str | 配置本地通信资源信息，格式是json的字符串。<br>- 不配置或配置为空串：将自动生成相关信息，使用集合通信的通信域方式进行建链，链路上限存在单卡512限制。说明：当buffer_pool（或adxl.BufferPool）配置为"0:0"（关闭中转内存池）且hcomm/toolkit版本大于等于9.1.0时，将使用HixlCS能力进行建链，没有链路上限限制。<br>- 配置version为"1.0"或"1.2"的ranktable格式：使用集合通信的通信域方式进行建链，链路上限存在单卡512限制。仅需配置ranktable中当前llm datadist所使用Device信息，无需配置ranktable中的server_count和rank_id字段。<br>- 配置version为"1.3"（推荐使用，需要HDK版本大于等于25.5.0且toolkit包版本大于等于9.1.0）：使用HixlCS能力进行建链，没有链路上限限制。通信资源配置字段说明请参考[HIXL接口文档](../cpp/HIXL-interface.md#通信资源配置字段说明)。<br><br>若未配置enable_cache_manager和enable_remote_cache_accessible参数，在配置了当前option后，这两个参数默认为True。 |
+| local_comm_res | str | 配置本地通信资源信息，格式是JSON的字符串。<br>- 不配置或配置为空串：将自动生成相关信息，使用集合通信的通信域方式进行建链，链路上限存在单卡512限制。说明：当buffer_pool（或adxl.BufferPool）配置为"0:0"（关闭中转内存池）且hcomm/toolkit版本大于等于9.1.0时，将使用HixlCS能力进行建链，没有链路上限限制。<br>- 配置version为"1.0"或"1.2"的ranktable格式：使用集合通信的通信域方式进行建链，链路上限存在单卡512限制。仅需配置ranktable中当前LLM-DataDist所使用Device信息，无需配置ranktable中的server_count和rank_id字段。<br>- 配置version为"1.3"（推荐使用，需要HDK版本大于等于25.5.0且toolkit包版本大于等于9.1.0）：使用HixlCS能力进行建链，没有链路上限限制。通信资源配置字段说明请参考[HIXL接口文档](../cpp/HIXL-interface.md#通信资源配置字段说明)。<br><br>若未配置enable_cache_manager和enable_remote_cache_accessible参数，在配置了当前option后，这两个参数默认为True。 |
 
 <!-- npu="A3,910b" id11 -->
 对于使用Device RoCE场景，同一通信集群内Device RoCE地址配置需保持一致，不支持IPv6-only节点与IPv4/IPv6双栈节点混合接入。该约束支持的型号如下：
@@ -428,9 +428,9 @@ local_comm_res = '''{
 ```
 
 <!-- npu="910b" id8 -->
-Atlas A2系列产品场景下，配置version为"1.0"时，仅需配置ranktable中当前llm datadist所使用Device信息，无需配置ranktable中的server_count和rank_id字段。ranktable具体信息请参见《[HCCL集合通信库](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/README.md)》。配置示例如下。
+Atlas A2系列产品场景下，配置version为"1.0"时，仅需配置ranktable中当前LLM-DataDist所使用Device信息，无需配置ranktable中的server_count和rank_id字段。ranktable具体信息请参见《[HCCL集合通信库](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/README.md)》。配置示例如下。
 
-```sh
+```json
 {
     "server_list": [
         {
@@ -456,9 +456,9 @@ local_comm_res = ""
 ```
 
 <!-- npu="A3" id9 -->
-Atlas A3系列产品场景下，配置version为"1.2"时，仅需配置ranktable中当前llm datadist所使用Device信息，无需配置ranktable中的server_count和rank_id字段。ranktable具体信息请参见《[HCCL集合通信库](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/README.md)》。配置示例如下。
+Atlas A3系列产品场景下，配置version为"1.2"时，仅需配置ranktable中当前LLM-DataDist所使用Device信息，无需配置ranktable中的server_count和rank_id字段。ranktable具体信息请参见《[HCCL集合通信库](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/README.md)》。配置示例如下。
 
-```sh
+```text
 {
     "server_list": [
         {
@@ -643,7 +643,7 @@ global_resource_config(global_resource_config)
 
 | 参数名称 | 数据类型 | 取值说明 |
 | --- | --- | --- |
-| global_resource_config | str | json格式的字符串。`tls_config.*`字段说明参见下方控制面TLS配置说明；其他字段的说明和约束请参考[HIXL接口文档的Initialize章节](../cpp/HIXL-interface.md#initialize)。 |
+| global_resource_config | str | JSON格式的字符串。`tls_config.*`字段说明参见下方控制面TLS配置说明；其他字段的说明和约束请参考[HIXL接口文档的Initialize章节](../cpp/HIXL-interface.md#initialize)。 |
 
 **控制面TLS配置说明**
 

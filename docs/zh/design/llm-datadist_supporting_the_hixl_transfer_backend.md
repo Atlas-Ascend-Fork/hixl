@@ -8,19 +8,19 @@ HCCL提供单边通信库，与集合通信库并列，共同作为通信库对�
 LLM-DataDist V2的单向建链流程对接HCCL单边通信库，支持当前接口已有能力。
 
 ## 功能要点
+
 - [ ] LLM-DataDist提供对接HCCL单边通信API能力。
-```
+
 支持解析本地通信资源option，通过Hixl提供链路管理与传输能力，并兼容原生能力。
 需要对建链、断链、内存注册、注销以及数据传输流程进行抽象，同时支持基于Hixl和Hccl通信域实现相关能力。
-```
 
 ## 技术方案
 
 **新增API和option**：
-```
+```cpp
 # 已有option key如下，用于描述本地可以使用的通信资源信息，需要支持1.3版本格式
 constexpr const char OPTION_LOCAL_COMM_RES[] = "llm.LocalCommRes";
-# option value为json格式字符串，支持1.3版本格式如下：
+# option value为JSON格式字符串，支持1.3版本格式如下：
 std::string local_comm_res = R"(
 {
   "version": "1.3",
@@ -65,6 +65,7 @@ config.transfer_backend = "hixl"
 ```
 
 # 通信设备配置字段说明
+
 | 字段名 | 数据类型 | 必选/可选 | 说明 | 支持值/填写规则 |
 | ---- | ---- | ---- | ---- | ---- |
 | version | 字符串 | 必选 | 版本号 | "1.3" |
@@ -78,7 +79,7 @@ config.transfer_backend = "hixl"
 
 
 **C++调用伪码**:
-```
+```cpp
 LlmDataDist llm_datadist_p(1U, LlmRole::kPrompt);
 std::map<AscendString, AscendString> options_p;
 options_p[llm_datadist::OPTION_LISTEN_IP_INFO] = "127.0.0.1:26000";
@@ -310,11 +311,12 @@ sequenceDiagram
 ## 端到端使用指导
 
 python使用参考
-```
+```text
 examples/python/llm_datadist/hixl_transfer_backend_sample.py
 ```
 
 ## 备注
+
 1. 初始化需指定传输后端option为hixl
 2. 初始化需指定本地监听的ip和端口
 3. 与对端发起传输前需要提前建链

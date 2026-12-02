@@ -6,7 +6,7 @@ HIXL（Huawei Xfer Library）即昇腾单边通信库，面向集群场景提供
 
 在分布式内存池的场景下，上层框架，比如Mooncake Store具备KV Cache管理的能力，但是在传输层需要依赖本地地址和远端地址进行内存的远端读写。HIXL即昇腾单边通信库在该场景下应运而生，提供了一个纯粹的基于本地地址和远端地址的传输能力。
 
-**表1**  HIXL和LLM-DataDist比较
+**表1** HIXL和LLM-DataDist比较
 
 |维度|HIXL|LLM-DataDist|
 |--|--|--|
@@ -52,9 +52,9 @@ HIXL（Huawei Xfer Library）即昇腾单边通信库，面向集群场景提供
 
 请参考《[CANN软件安装](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum)》安装好驱动固件以及CANN软件。
 
-使用hccn\_tool查询Device IP，并且进行卡间网络检测，要求各个集群上的卡间有RDMA链路连接，否则无法使能HIXL能力。hccn\_tool详细介绍请参考《[HCCN Tool 接口参考](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference)》。
+使用hccn\_tool查询Device IP，并且进行卡间网络检测，要求各个集群上的卡间有RDMA链路连接，否则无法使能HIXL能力。hccn\_tool详细介绍请参考《[HCCN Tool接口参考](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference)》。
 
-异构场景下，接收方和发送方的MTU(Maximum Transmission Unit，最大传输单元)配置需要保持一致，MTU的查询和配置请参考《[HCCN Tool 接口参考](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference)》。
+异构场景下，接收方和发送方的MTU(Maximum Transmission Unit，最大传输单元)配置需要保持一致，MTU的查询和配置请参考《[HCCN Tool接口参考](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference)》。
 
 使用本文档过程中，还涉及到如下环境变量，具体请参见[HCCL环境变量参考](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/hccl_env/README.md)。
 
@@ -128,7 +128,7 @@ HIXL（Huawei Xfer Library）即昇腾单边通信库，面向集群场景提供
 
 #### named engine 与元数据交换
 
-以唯一字符串（非 `ip:port` 格式，如 `node-0`）作为引擎标识初始化 HIXL 时，未配置 `connect_config.listen_info` 会先探测本机可拨号 IP，再自动分配侦听端口；`ExportLocalMD` / `ImportRemoteMD` 用于交换引擎名、实际侦听地址与已注册内存列表，Import 侧据此建链并同步远端内存。
+以唯一字符串（非 `ip:port` 格式，如 `node-0`）作为引擎标识初始化HIXL时，未配置 `connect_config.listen_info` 会先探测本机可拨号IP，再自动分配侦听端口；`ExportLocalMD` / `ImportRemoteMD` 用于交换引擎名、实际侦听地址与已注册内存列表，Import侧据此建链并同步远端内存。
 
 ```cpp
 Hixl server;
@@ -145,13 +145,13 @@ client.ImportRemoteMD(md, remote_engine);  // remote_engine == "node-A"，之后
 
 约束：
 
-- named engine 仅 HixlEngine（hixl_cs）支持；`connect_config.listen_info`（端口 [1,65535]）仅 named engine 生效，ip:port 引擎配置该字段返回参数错误。
+- named engine仅HixlEngine（hixl_cs）支持；`connect_config.listen_info`（端口 [1,65535]）仅named engine生效，ip:port引擎配置该字段返回参数错误。
   <!-- npu="910b" id4 -->
-  - Atlas A2系列产品：需通过 EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0 选中 hixl_cs；若依赖自动生成 endpoint，local_engine 仍需为 IP（此时请使用 ip:port 格式）。
+  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local_engine仍需为IP（此时请使用ip:port格式）。
   <!-- end id4 -->
-- 重复 Import 同一份元数据、mem 未变且建链后本端未新增内存时直接返回，链路与在途传输不受影响；mem 变化、建链后本端注册了新内存时断链重连（同一个 Client 对象，只重建传输通道；已注册内存保留，本端增量已在注册时推送到链路）并重新同步远端内存；链路有未完成的在途异步传输时返回 `FAILED`、不重建、不中断在途任务，待其到达终态后重新调用。
-- 链路失效（如对端重启）时先清理再按新 md 重建；存活链路的拨号地址与 md 的 listen_info 不一致时返回参数错误，需先 Disconnect 再导入。元数据是导出时刻的快照，远端注册或注销内存后须重新 ExportLocalMD 并重新分发。
-- 参数、错误码与完整约束（md 长度 1 MB、mem 条目 4096、engine_name 规则、`connect_config.timeout` 等）见 HIXL-interface 的 ExportLocalMD / ImportRemoteMD 章节。
+- 重复Import同一份元数据、mem未变且建链后本端未新增内存时直接返回，链路与在途传输不受影响；mem变化、建链后本端注册了新内存时断链重连（同一个Client对象，只重建传输通道；已注册内存保留，本端增量已在注册时推送到链路）并重新同步远端内存；链路有未完成的在途异步传输时返回 `FAILED`、不重建、不中断在途任务，待其到达终态后重新调用。
+- 链路失效（如对端重启）时先清理再按新md重建；存活链路的拨号地址与md的listen_info不一致时返回参数错误，需先Disconnect再导入。元数据是导出时刻的快照，远端注册或注销内存后须重新ExportLocalMD并重新分发。
+- 参数、错误码与完整约束（md长度1MB、mem条目4096、engine_name规则、`connect_config.timeout` 等）见HIXL-interface的ExportLocalMD / ImportRemoteMD章节。
 
 #### 断链
 

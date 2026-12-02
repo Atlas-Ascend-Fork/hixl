@@ -565,7 +565,7 @@ class SafeFileWriter {
 
 ##### Rule 14.3 Virtual functions must not use default parameter values
 
-##### Recommendation 14.4 Use strongly-typed parameters\member variables; avoid using void*
+##### Recommendation 14.4 Use strongly-typed parameters and member variables; avoid using void*
 
 ##### Recommendation 14.5 Functions should have a single responsibility
 

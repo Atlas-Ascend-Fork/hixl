@@ -141,7 +141,7 @@ pre-commit run oat-check --from-ref origin/master --to-ref HEAD
 **Scenario**: You try to commit a binary file such as .so, .dll, or .exe.
 
 **Output**:
-```
+```text
 ====================================================================
   OAT: Compliance issues found. Commit blocked.
 ====================================================================
@@ -197,7 +197,7 @@ git commit -m "update: add binary files to gitignore"
 **Scenario**: A source code file is missing a license header or has an incorrectly formatted license header.
 
 **Output**:
-```
+```text
 ====================================================================
   OAT: Compliance issues found. Commit blocked.
 ====================================================================
@@ -281,7 +281,7 @@ vim oat_reports/result.txt
 
 **Summary Report Content Example**
 
-```
+```text
 ===================================
 OAT Scan Result Summary
 ===================================
@@ -324,7 +324,7 @@ git commit --no-verify
 **Scenario**: An internal error occurs while the hook is running.
 
 **Output**:
-```
+```text
 [OAT] [ERROR] OAT scan failed: <error message>
 ```
 

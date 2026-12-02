@@ -123,7 +123,7 @@ print(kv_cache.tensor_addrs)
 
 **功能说明**
 
-创建cpu cache。
+创建CPU Cache。
 
 **函数原型**
 
@@ -136,7 +136,7 @@ create_cpu_cache(cache_desc: CacheDesc, addrs: List[int])
 | 参数名称 | 数据类型 | 取值说明 |
 | --- | --- | --- |
 | cache_desc | CacheDesc | cache的描述。 |
-| addrs | List[int] | cpu cache的地址。 |
+| addrs | List[int] | CPU Cache的地址。 |
 
 **调用示例**
 
