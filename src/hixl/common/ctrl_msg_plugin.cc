@@ -516,6 +516,19 @@ Status CtrlMsgPlugin::SetSendTimeout(uint32_t timeout_ms) {
   return SUCCESS;
 }
 
+Status CtrlMsgPlugin::SetTcpUserTimeout(uint32_t timeout_ms) const {
+  std::shared_lock<std::shared_mutex> lock(lifecycle_mutex_);
+  HIXL_CHK_BOOL_RET_STATUS(fd_ >= 0, FAILED, "Invalid fd:%d", fd_);
+  const auto ret = setsockopt(fd_, IPPROTO_TCP, TCP_USER_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+  const int saved_errno = errno;
+  HIXL_CHK_BOOL_RET_STATUS(ret == 0, FAILED,
+                           "Call api:setsockopt failed, option:TCP_USER_TIMEOUT, ret:%d, fd:%d, timeout:%u ms, "
+                           "errno:%d, error_msg:%s",
+                           ret, fd_, timeout_ms, saved_errno, strerror(saved_errno));
+  HIXL_EVENT("set TCP_USER_TIMEOUT success, fd:%d, timeout:%u ms", fd_, timeout_ms);
+  return SUCCESS;
+}
+
 Status CtrlMsgPlugin::Handshake(bool server, int32_t timeout_ms) {
   if (!tls_enabled_) {
     return SUCCESS;

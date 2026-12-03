@@ -29,6 +29,9 @@
 namespace hixl {
 namespace {
 constexpr uint64_t kMaxRecvRespBodySize = static_cast<uint64_t>(4ULL * 1024ULL * 1024ULL);
+// Bound retransmission for a silent peer instead of waiting for tcp_retries2 (~15 min).
+// 120 s avoids false unlink under batch D restart/congestion; A2 e2e detected the peer at ~130 s.
+constexpr uint32_t kTcpUserTimeoutMs = 120000U;
 
 std::string SerializeNotifyMsg(const NotifyMsg &msg) {
   nlohmann::json j{{"name", msg.name}, {"notify_msg", msg.notify_msg}};
@@ -60,6 +63,8 @@ Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_
   HIXL_CHK_STATUS_RET(connection_->Initialize(), "Failed to initialize control connection");
   std::vector<EndpointConfig> remote_endpoint_list;
   HIXL_CHK_STATUS_RET(connection_->Connect(server_ip_, server_port_, timeout_ms), "Connect socket failed");
+  HIXL_CHK_STATUS_RET(connection_->SetTcpUserTimeout(kTcpUserTimeoutMs),
+                      "Failed to set TCP_USER_TIMEOUT, peer_ip:%s, peer_port:%u", server_ip_.c_str(), server_port_);
   HIXL_CHK_STATUS_RET(SendEndpointInfoReq(connection_, CtrlMsgType::kGetEndpointInfoReq, timeout_ms),
                       "HixlClient send GetEndpointInfoReq failed, connection:%s", connection_->Desc().c_str());
   HIXL_CHK_STATUS_RET(RecvEndpointInfoResp(connection_, remote_endpoint_list, timeout_ms),
@@ -74,14 +79,7 @@ Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_
   HIXL_EVENT("[HixlClient] link selected, local_engine:%s, remote_engine:%s, handler:%s, pair_count:%zu",
              local_engine_.c_str(), remote_engine_.c_str(), EndpointMatcher::HandlerTypeToString(handler_type),
              matched_pairs.size());
-  for (size_t i = 0; i < matched_pairs.size(); ++i) {
-    const auto &pair = matched_pairs[i];
-    HIXL_EVENT(
-        "[HixlClient] link pair[%zu], local_engine:%s, remote_engine:%s, comm_type:%s, "
-        "local_endpoint:{%s}, remote_endpoint:{%s}",
-        i, local_engine_.c_str(), remote_engine_.c_str(), CommTypeToString(pair.type), pair.local.ToString().c_str(),
-        pair.remote.ToString().c_str());
-  }
+  LogLinkPairs("link");
   HandlerCreateArgs args{};
   args.server_ip = server_ip_;
   args.server_port = server_port_;

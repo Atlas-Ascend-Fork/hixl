@@ -19,6 +19,8 @@
 #include <fstream>
 #include <cstdio>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
@@ -893,6 +895,21 @@ TEST_F(HixlClientUTest, InitializeKeepsControlSocket) {
   EXPECT_EQ(st, SUCCESS);
   EXPECT_NE(client.connection_, nullptr);
   EXPECT_EQ(client.Finalize(), SUCCESS);
+}
+
+TEST_F(HixlClientUTest, InitializeSetsTcpUserTimeoutOnControlSocket) {
+  StartServer(MockHixlServerMode::k4UbNormal);
+  std::vector<EndpointConfig> local_endpoint_list;
+  local_endpoint_list.push_back(MakeRoceDiffNetLocalEp());
+
+  Status st = client_->Initialize(local_endpoint_list, kDefaultTimeoutMs);
+
+  ASSERT_EQ(st, SUCCESS);
+  uint32_t user_timeout = 0;
+  socklen_t opt_len = sizeof(user_timeout);
+  ASSERT_EQ(getsockopt(client_->connection_->Fd(), IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout, &opt_len), 0);
+  EXPECT_EQ(user_timeout, 120000U);
+  EXPECT_EQ(client_->Finalize(), SUCCESS);
 }
 
 // Initialize 失败（对端无监听）时 connection_ 必须被置为 nullptr，Finalize 不得误关复用该 fd 号的无关资源
@@ -2632,6 +2649,42 @@ TEST_F(HixlClientUTest, CheckAliveInvalidControlSocketFails) {
 
   Status ret = client.CheckAlive();
   EXPECT_EQ(ret, FAILED);
+}
+
+TEST_F(HixlClientUTest, CheckAliveFailsWhenPeerStopsAcknowledging) {
+  CtrlMsgPlugin listener;
+  ASSERT_EQ(listener.Initialize(), SUCCESS);
+  ASSERT_EQ(listener.Listen("127.0.0.1", 0, 1), SUCCESS);
+  // 对端不接受数据时，小接收缓冲让窗口尽快关闭，剩余数据停留在未确认状态。
+  int rcvbuf = 2048;
+  ASSERT_EQ(setsockopt(listener.Fd(), SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)), 0);
+  sockaddr_in address{};
+  socklen_t size = sizeof(address);
+  ASSERT_EQ(getsockname(listener.Fd(), reinterpret_cast<sockaddr *>(&address), &size), 0);
+
+  ClientConfig config{};
+  config.remote_engine = "127.0.0.1:16001";
+  HixlClient client("127.0.0.1", ntohs(address.sin_port), config);
+  client.connection_ = std::make_shared<CtrlMsgPlugin>();
+  ASSERT_EQ(client.connection_->Initialize(), SUCCESS);
+  ASSERT_EQ(client.connection_->Connect("127.0.0.1", ntohs(address.sin_port), kDefaultTimeoutMs), SUCCESS);
+  ASSERT_EQ(client.connection_->SetTcpUserTimeout(200U), SUCCESS);
+  CtrlMsgPluginPtr accepted;
+  ASSERT_EQ(listener.Accept(accepted), SUCCESS);
+  ASSERT_NE(accepted, nullptr);
+
+  const std::vector<char> payload(256U * 1024U, 'x');
+  EXPECT_THAT(client.connection_->Send(payload.data(), payload.size(), 100U), AnyOf(SUCCESS, TIMEOUT));
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  Status ret = SUCCESS;
+  while (ret == SUCCESS && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    ret = client.CheckAlive();
+  }
+  EXPECT_EQ(ret, FAILED);
+  EXPECT_EQ(client.connection_, nullptr);
+  EXPECT_EQ(client.Finalize(), SUCCESS);
 }
 
 TEST_F(HixlClientUTest, RecvNotifyAckValidatesResultField) {

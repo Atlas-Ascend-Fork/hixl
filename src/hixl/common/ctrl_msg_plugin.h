@@ -56,6 +56,8 @@ class CtrlMsgPlugin {
   Status SetTcpNoDelay();
   Status SetTcpKeepAlive();
   Status SetSendTimeout(uint32_t timeout_ms);
+  // Abort the connection when sent data stays unacked for timeout_ms (ms); 0 restores tcp_retries2 default.
+  Status SetTcpUserTimeout(uint32_t timeout_ms) const;
   bool HasPending();
   bool IsUsable() const;
   // SHA-256 fingerprint of the peer TLS certificate. UNSUPPORTED when TLS is not in use.

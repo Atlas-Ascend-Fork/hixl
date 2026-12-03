@@ -15,6 +15,7 @@
 #include <limits>
 #include <vector>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -387,6 +388,34 @@ TEST_F(CtrlMsgPluginTest, FailedListenPreservesExistingSocket) {
   EXPECT_EQ(listener.Listen("127.0.0.1", ntohs(addr.sin_port), 8), FAILED);
   EXPECT_EQ(listener.Fd(), listen_fd);
   EXPECT_NE(fcntl(listen_fd, F_GETFD), -1);
+}
+
+TEST_F(CtrlMsgPluginTest, SetTcpUserTimeoutRejectsInvalidOrNonTcpFdAndStoresTimeout) {
+  EXPECT_EQ(test::Connection(-1)->SetTcpUserTimeout(1500U), FAILED);
+  int unix_fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, unix_fds), 0);
+  HIXL_MAKE_GUARD(close_unix_fds, ([&unix_fds]() {
+                    (void)close(unix_fds[0]);
+                    (void)close(unix_fds[1]);
+                  }));
+  EXPECT_EQ(test::Connection(unix_fds[0])->SetTcpUserTimeout(1500U), FAILED);
+
+  CtrlMsgPlugin listener;
+  ASSERT_EQ(listener.Initialize(), SUCCESS);
+  ASSERT_EQ(listener.Listen("127.0.0.1", 0, 1), SUCCESS);
+  sockaddr_in address{};
+  socklen_t size = sizeof(address);
+  ASSERT_EQ(getsockname(listener.Fd(), reinterpret_cast<sockaddr *>(&address), &size), 0);
+
+  CtrlMsgPlugin client;
+  ASSERT_EQ(client.Initialize(), SUCCESS);
+  ASSERT_EQ(client.Connect("127.0.0.1", ntohs(address.sin_port), 1000), SUCCESS);
+  ASSERT_EQ(client.SetTcpUserTimeout(1500U), SUCCESS);
+
+  uint32_t user_timeout = 0;
+  socklen_t opt_len = sizeof(user_timeout);
+  ASSERT_EQ(getsockopt(client.Fd(), IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout, &opt_len), 0);
+  EXPECT_EQ(user_timeout, 1500U);
 }
 
 }  // namespace hixl
