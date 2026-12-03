@@ -233,6 +233,10 @@ ge::Status DataTransferClient::PullCacheByGet(const CacheEntry &cache_entry, con
                           "local cache is not remote accessible.");
   LLM_CHK_BOOL_RET_STATUS(remote_cache_entry.remote_accessible, ge::LLM_PARAM_INVALID,
                           "remote cache is not remote accessible.");
+  // 远端 stride 来自对端广播的访问表元数据,未被校验正值;为 0 时会在 D2D 任务拆分的整除/取模处
+  // 触发 SIGFPE。对端配置错误不应导致本端进程崩溃,在此入口统一拦截(#1134)。
+  LLM_CHK_BOOL_RET_STATUS(remote_cache_entry.stride > 0U, ge::LLM_PARAM_INVALID,
+                          "remote cache stride is invalid (0), cache_id:%ld", request.cache_id);
   D2DDataTransferJob job;
   uint64_t offset = 0;
   if (cache_entry.cache_mem_type != CacheMemType::BLOCKS) {

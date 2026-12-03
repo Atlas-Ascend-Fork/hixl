@@ -18,7 +18,9 @@
 #include <vector>
 #include <dirent.h>
 #include <gtest/gtest.h>
+#include <securec.h>
 #include "data_transfer/d2h_data_transfer_job.h"
+#include "data_transfer/data_transfer_client.h"
 #include "llm_datadist_v2.h"
 #include "depends/mmpa/src/mmpa_stub.h"
 #include "depends/llm_datadist/src/data_cache_engine_test_helper.h"
@@ -2235,5 +2237,81 @@ TEST_F(DataCacheEngineTest, LoadFromBufferOverflowNumCacheIndices) {
   header->num_caches = 0;
   header->num_cache_indices = UINT64_MAX;
   EXPECT_EQ(cache_table.LoadFromBuffer(buffer.data(), buffer.size()), ge::LLM_PARAM_INVALID);
+}
+
+constexpr int64_t kPullByGetCacheId = 21001;
+
+std::shared_ptr<void> MakePullTestAddr(size_t size) {
+  return std::shared_ptr<void>(new uint8_t[size](), [](void *p) { delete[] static_cast<uint8_t *>(p); });
+}
+
+llm::CacheEntry MakePullTestLocalCache() {
+  llm::CacheEntry entry{};
+  entry.cache_addrs.emplace_back(MakePullTestAddr(4096U));
+  entry.tensor_size = 4096U;
+  entry.stride = 1024U;
+  entry.batch_size = 1U;
+  entry.num_blocks = 0U;
+  entry.placement = llm::CachePlacement::DEVICE;
+  entry.remote_accessible = true;
+  entry.cache_mem_type = llm::CacheMemType::MIX;
+  return entry;
+}
+
+// 复用本文件已有的 TestCacheTableHeader/TestCacheSummary 布局，构造远端广播的访问表：
+// 非块缓存（MIX），单 tensor，stride 由用例指定。
+std::vector<uint8_t> MakePullRemoteTable(uint64_t stride) {
+  TestCacheTableHeader header{};
+  header.version_num = 1U;
+  header.num_caches = 1U;
+  header.num_cache_indices = 0U;
+  TestCacheSummary summary{};
+  summary.cache_id = kPullByGetCacheId;
+  summary.batch_size = 1U;
+  summary.tensor_size = 4096U;
+  summary.stride = stride;
+  summary.placement = static_cast<uint64_t>(llm::CachePlacement::DEVICE);
+  summary.num_tensors = 1U;
+  summary.remote_accessible = true;
+  summary.cache_mem_type = static_cast<uint32_t>(llm::CacheMemType::MIX);
+  // 柔性数组 tensor_addresses 不占用栈上 struct 的存储，地址需序列化到 summary 之后的缓冲区
+  const uint64_t tensor_addr = 0x1000U;  // hccl stub 不解引用远端地址
+  std::vector<uint8_t> buffer(sizeof(header) + sizeof(summary) + sizeof(tensor_addr), 0U);
+  auto rc = memcpy_s(buffer.data(), buffer.size(), &header, sizeof(header));
+  EXPECT_EQ(rc, EOK);
+  rc = memcpy_s(buffer.data() + sizeof(header), buffer.size() - sizeof(header), &summary, sizeof(summary));
+  EXPECT_EQ(rc, EOK);
+  rc = memcpy_s(buffer.data() + sizeof(header) + sizeof(summary), buffer.size() - sizeof(header) - sizeof(summary),
+                &tensor_addr, sizeof(tensor_addr));
+  EXPECT_EQ(rc, EOK);
+  return buffer;
+}
+
+// 回归用例(#1134)：对端广播 stride=0 时，PullCacheByGet 应在建 job、做整除前返回 LLM_PARAM_INVALID，
+// 避免 GetSendTask 处 SIGFPE。正值路径不在此重复验证（既有 D2D/BatchGet 用例已覆盖）。
+TEST_F(DataCacheEngineTest, PullCacheByGetRejectsZeroRemoteStride) {
+  DataCacheEngineTestContext context;
+  context.Initialize(102428800U, false, true);  // use_batch_get=true，访问表用完整共享缓冲
+  auto &entity = context.GetCommEntry();
+  // ConstructTransferInfo -> GetTransferCacheReq 要求 entity 已具备 mem_info（正常由 link/准备内存流程设置）。
+  // 这里直接构造 remote_cache_accessible 形态的最小 mem_info（该形态不依赖 reg pool）。
+  llm::EntityMemInfoPtr mem_info = std::make_unique<llm::EntityMemInfo>(true, nullptr, nullptr);
+  ASSERT_EQ(mem_info->Initialize(), ge::SUCCESS);
+  entity.SetEntityMemInfo(mem_info);
+
+  llm::CacheEntry local_cache = MakePullTestLocalCache();
+  llm::DataTransferClient client(entity, nullptr);
+  llm::CacheKey cache_key{};
+  cache_key.prompt_cache_id = kPullByGetCacheId;
+  cache_key.prompt_cluster_id = 0U;
+  llm::PullCacheParam pull_cache_param{};
+  pull_cache_param.size = 1024;  // <= 双端 stride，cont 拉取
+  pull_cache_param.batch_index = 0U;
+
+  auto table = MakePullRemoteTable(0U);  // 对端广播 stride=0
+  ASSERT_EQ(entity.GetCacheAccessTable().LoadFromBuffer(table.data(), table.size()), ge::SUCCESS);
+
+  EXPECT_EQ(client.PullCacheByGet(local_cache, cache_key, pull_cache_param, 1000), ge::LLM_PARAM_INVALID);
+  context.Finalize();
 }
 }  // namespace llm
