@@ -1785,6 +1785,41 @@ TEST_F(ClientManagerTest, HeartbeatSkipsBusyClient) {
   EXPECT_EQ(manager.Finalize(), SUCCESS);
 }
 
+// Busy: reuse an in-sync md; reject a needed rebuild; a failed rebuild keeps the link.
+TEST_F(ClientManagerTest, ImportRemoteMDWhileBusy) {
+  ClientManager manager;
+  EXPECT_EQ(manager.Initialize(false), SUCCESS);
+  auto handler = std::make_unique<MockClientHandler>();
+  MockClientHandler *raw = handler.get();
+  const ClientPtr client = CreateMockClient(std::move(handler));
+  manager.clients_["127.0.0.1:26300"] = client;
+  ClientConfig config{};
+  config.remote_engine = "127.0.0.1:26300";
+  config.timeout_ms = 1000U;
+  EngineMd md{kEngineMdVersion, "127.0.0.1:26300", "127.0.0.1:26300", {}};
+  md.mem.push_back(EngineMdMem{0x1000U, 0x100U});
+  client->imported_mem_ = md.mem;
+
+  // md matches the baseline: reuse while busy, transport untouched.
+  client->AcquireUse();  // pool use / async in flight
+  EXPECT_EQ(manager.ImportRemoteMD(config, md, {}), SUCCESS);
+  EXPECT_EQ(raw->connect_calls, 0U);
+  EXPECT_EQ(raw->disconnect_calls, 0U);
+
+  // Rebuild needed while busy: rejected, link kept.
+  client->local_mem_changed_ = true;
+  EXPECT_EQ(manager.ImportRemoteMD(config, md, {}), FAILED);
+  EXPECT_EQ(raw->disconnect_calls, 0U);
+  EXPECT_EQ(manager.GetClient("127.0.0.1:26300"), client);
+
+  // Rebuild fails when idle: error returned as-is, link kept.
+  client->ReleaseUse();
+  raw->connect_ret = FAILED;
+  EXPECT_EQ(manager.ImportRemoteMD(config, md, {}), FAILED);
+  EXPECT_EQ(manager.GetClient("127.0.0.1:26300"), client);
+  EXPECT_EQ(manager.Finalize(), SUCCESS);
+}
+
 TEST_F(ClientManagerTest, ChannelPoolEvictsLeastRecentlyUsedClientWhenFull) {
   ClientManager manager;
   ASSERT_EQ(manager.Initialize(false, 2U), SUCCESS);
@@ -3021,17 +3056,17 @@ TEST_F(HixlEngineTest, ImportRemoteMDChangedMemSetRebuildsLink) {
   RegisterMockTransferReq(engine, link, stale_req, nullptr);
   std::string remote_engine;
   const std::string md = MakeMd("node-B", addr, R"({"addr":"0x1000","size":4096})");
-  // 有在途异步传输：拒绝导入，链路与请求原样。
+  // In-flight transfer: rebuild rejected, link and request untouched.
   EXPECT_EQ(engine.ImportRemoteMD(md, remote_engine), FAILED);
   EXPECT_EQ(engine.client_manager_.GetClientByReq(stale_req), link);
   EXPECT_EQ(engine.client_manager_.GetClient("node-B"), link);
   EXPECT_EQ(raw_handler->disconnect_calls, 0U);
   EXPECT_EQ(raw_handler->connect_calls, 0U);
-  // 基线未被改动（注入时的空集合）。
+  // Baseline unchanged (empty set at injection).
   ASSERT_TRUE(link->imported_mem_.has_value());
   EXPECT_TRUE(link->imported_mem_->empty());
 
-  // 请求到达终态后：重建链路并更新基线。
+  // After the request completes: rebuild and update the baseline.
   link->request_manager_.requests_.erase(stale_req);
   engine.client_manager_.EraseTransferReq(stale_req);
   ASSERT_EQ(engine.ImportRemoteMD(md, remote_engine), SUCCESS);
@@ -3082,7 +3117,7 @@ TEST_F(HixlEngineTest, ImportRemoteMDExistingLinkAddressRules) {
 
   // node-D: live link whose registration predates the md (a stale extra entry the snapshot no
   // longer has) — rebuilt even when the address matches (connect fails fast on the released port,
-  // so the result must not be PARAM_INVALID); the address is recorded.
+  // so the result must not be PARAM_INVALID); the failed link stays in the pool.
   CtrlMsgPlugin stale_listener;  // its own backlog: the shared listener only fits two injected links
   ASSERT_TRUE(StartLoopbackListener(stale_listener));
   const uint16_t stale_port = RequireFreeLoopbackPort();
@@ -3091,8 +3126,8 @@ TEST_F(HixlEngineTest, ImportRemoteMDExistingLinkAddressRules) {
   ASSERT_NE(stale_link, nullptr);
   stale_link->local_mem_changed_ = true;
   EXPECT_NE(engine.ImportRemoteMD(MakeMd("node-D", stale_addr), remote_engine), PARAM_INVALID);
-  EXPECT_TRUE(stale_link->is_finalized_);
-  EXPECT_EQ(engine.client_manager_.GetClient("node-D"), nullptr);
+  EXPECT_FALSE(stale_link->is_finalized_);
+  EXPECT_EQ(engine.client_manager_.GetClient("node-D"), stale_link);
   EXPECT_EQ(GetListenAddr(engine, "node-D"), stale_addr);
 
   // node-C: no link — the create fails fast on the released port and adopts nothing; the address
@@ -3101,15 +3136,15 @@ TEST_F(HixlEngineTest, ImportRemoteMDExistingLinkAddressRules) {
   EXPECT_NE(engine.ImportRemoteMD(MakeMd("node-C", new_addr), remote_engine), PARAM_INVALID);
   EXPECT_FALSE(GetListenAddr(engine, "node-C").has_value());
 
-  // node-E: a dead link (never connected) is pruned before the import and the create fails fast on
-  // the released port — neither reported as existing nor reused.
+  // node-E: a dead link (never connected) is no longer pruned before the import; it stays in the
+  // pool and the import reports the address mismatch as-is.
   const uint16_t dead_port = RequireFreeLoopbackPort();
   const std::string dead_addr = "127.0.0.1:" + std::to_string(dead_port);
   const ClientPtr dead_link = InjectClient(engine, "node-E");
   ASSERT_NE(dead_link, nullptr);
-  EXPECT_NE(engine.ImportRemoteMD(MakeMd("node-E", dead_addr), remote_engine), PARAM_INVALID);
-  EXPECT_TRUE(dead_link->is_finalized_);
-  EXPECT_EQ(engine.client_manager_.GetClient("node-E"), nullptr);
+  EXPECT_EQ(engine.ImportRemoteMD(MakeMd("node-E", dead_addr), remote_engine), PARAM_INVALID);
+  EXPECT_FALSE(dead_link->is_finalized_);
+  EXPECT_EQ(engine.client_manager_.GetClient("node-E"), dead_link);
 
   engine.Finalize();
 }
@@ -3129,14 +3164,10 @@ TEST_F(HixlEngineTest, ImportRemoteMDNewLocalMemTriggersRebuild) {
                                           std::make_unique<MockClientHandler>(), raw_handler);
   ASSERT_NE(client, nullptr);
   std::string remote_engine;
-  ASSERT_EQ(engine.ImportRemoteMD(md, remote_engine), SUCCESS);
-  EXPECT_EQ(raw_handler->disconnect_calls, 0U);
-  EXPECT_EQ(raw_handler->connect_calls, 0U);
-
   int32_t late_mem = 0;
   MemHandle late_handle = nullptr;
   Register(engine, &late_mem, late_handle);
-  // 增量已在注册时推送到链路，导入前 handler 就能看到。
+  // Local additions are pushed on register, so the handler sees them before import.
   ASSERT_EQ(raw_handler->registered_mems.size(), 1U);
   EXPECT_EQ(raw_handler->registered_mems[0].mem_handle, late_handle);
   ASSERT_EQ(engine.ImportRemoteMD(md, remote_engine), SUCCESS);
@@ -3166,10 +3197,11 @@ TEST_F(HixlEngineTest, ImportRemoteMDFailsWhenTeardownFails) {
 
   const std::string md = MakeMd("node-A", addr, R"({"addr":"0x2000","size":8192})");
   std::string remote_engine;
-  // A failed teardown is reported, the link is removed and the address stays resolvable for a retry.
+  // A failed teardown is reported as-is; the link stays in the pool for the transfer path or the
+  // heartbeat to deal with, and the address stays resolvable for a retry.
   EXPECT_EQ(engine.ImportRemoteMD(md, remote_engine), FAILED);
   EXPECT_EQ(raw_handler->disconnect_calls, 1U);
-  EXPECT_EQ(engine.client_manager_.GetClient("node-A"), nullptr);
+  EXPECT_EQ(engine.client_manager_.GetClient("node-A"), client);
   EXPECT_EQ(GetListenAddr(engine, "node-A"), addr);
 
   engine.Finalize();

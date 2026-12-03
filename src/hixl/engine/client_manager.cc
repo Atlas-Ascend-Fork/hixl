@@ -506,56 +506,13 @@ Status ClientManager::DeregisterMem(MemHandle mem_handle) {
   return SUCCESS;
 }
 
-// 取池中链路；空闲死链销毁后返回空（AutoConnect 默认关闭，死链无人清理；NOT_CONNECTED = 心跳已先清）。
-Status ClientManager::GetUsableClient(const std::string &remote_engine, ClientPtr &client) {
-  client = GetClient(remote_engine);
-  if (client == nullptr || client->IsBusy() || client->CheckAlive() == SUCCESS) {
-    return SUCCESS;
-  }
-  const Status destroy_ret = DestroyClient(remote_engine);
-  HIXL_CHK_BOOL_RET_STATUS(destroy_ret == SUCCESS || destroy_ret == NOT_CONNECTED, destroy_ret,
-                           "Failed to destroy stale client, remote_engine:%s", remote_engine.c_str());
-  client = nullptr;
-  return SUCCESS;
-}
-
-// 已有链路导入；地址冲突保留链路，其余失败销毁，被并发移除则兜底销毁。
-Status ClientManager::ImportOnLink(const ClientConfig &config, const EngineMd &md, const ClientPtr &existing) {
-  // 有在途异步传输或链路池占用时拒绝导入：链路原样，待其在途任务到达终态后重试。
-  if (existing->IsBusy()) {
-    HIXL_LOGE(FAILED, "Link is busy with in-flight transfers, remote_engine:%s", config.remote_engine.c_str());
-    return FAILED;
-  }
-  const Status ret = existing->ImportRemoteMD(config.timeout_ms, md);
-  if (ret != SUCCESS) {
-    // PARAM_INVALID 仅地址冲突：保留链路；其余失败销毁这条不一致的链路。
-    if (ret != PARAM_INVALID) {
-      (void)DestroyClient(config.remote_engine);
-    }
-    return ret;
-  }
-  if (GetClient(config.remote_engine) != existing) {
-    // 导入窗口内链路被并发移除或替换（新建链路无本 md 基线）：销毁防泄漏，按失败上报。
-    HIXL_LOGW("link removed or replaced during import, remote_engine:%s", config.remote_engine.c_str());
-    (void)existing->Finalize();
-    return NOT_CONNECTED;
-  }
-  return SUCCESS;
-}
-
 Status ClientManager::ImportRemoteMD(const ClientConfig &config, const EngineMd &md,
                                      const std::vector<MemHandleInfo> &mem_info_list) {
-  ClientPtr existing;
-  HIXL_CHK_STATUS_RET(GetUsableClient(config.remote_engine, existing));
-  if (existing == nullptr) {
-    ClientPtr client;
-    const Status create_ret = GetOrCreateClient(config, mem_info_list, static_cast<int32_t>(config.timeout_ms), client);
-    // 新建或并发抢建都按已有链路走导入。
-    HIXL_CHK_BOOL_RET_STATUS(create_ret == SUCCESS || create_ret == ALREADY_CONNECTED, create_ret,
-                             "Failed to create link, remote_engine:%s", config.remote_engine.c_str());
-    existing = client;
-  }
-  return ImportOnLink(config, md, existing);
+  ClientPtr client;
+  const Status ret = GetOrCreateClient(config, mem_info_list, static_cast<int32_t>(config.timeout_ms), client);
+  HIXL_CHK_BOOL_RET_STATUS(ret == SUCCESS || ret == ALREADY_CONNECTED, ret,
+                           "Failed to get or create link, remote_engine:%s", config.remote_engine.c_str());
+  return client->ImportRemoteMD(config.timeout_ms, md);
 }
 
 void ClientManager::SendHeartbeat() {

@@ -12,7 +12,6 @@
 #define CANN_HIXL_SRC_HIXL_ENGINE_HIXL_CLIENT_H_
 
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -145,7 +144,7 @@ class HixlClient {
    */
   bool IsBusy() const;
 
-  // PARAM_INVALID 仅表示地址冲突（链路保留）。
+  // Returns the underlying error as-is. The link stays in the pool and may be disconnected after a failed rebuild.
   Status ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md);
 
   const std::string &GetRemoteEngine() const;

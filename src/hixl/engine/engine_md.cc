@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ifaddrs.h>
@@ -31,6 +30,8 @@
 namespace hixl {
 namespace {
 
+constexpr int kHexBase = 16;
+
 // 不打印日志的 IP 判定：CheckIp 失败会打 ERROR，而引擎名判定在成功路径也要用它
 bool IsIp(const std::string &ip) {
   struct in_addr addr;
@@ -45,7 +46,7 @@ bool ParseAddr(const std::string &text, uint64_t &addr) {
   }
   errno = 0;
   char *end = nullptr;
-  addr = std::strtoull(text.c_str(), &end, 16);
+  addr = std::strtoull(text.c_str(), &end, kHexBase);
   return errno != ERANGE && end == text.c_str() + text.size();
 }
 
