@@ -1,7 +1,7 @@
 name: PR-pipeline_hixl
 
 concurrency:
-  max: 5
+  max: 15
   exceed-action: QUEUE
   enable: true
   preemption:
@@ -181,17 +181,12 @@ stages:
           ut_type: 'ut_test_python'
           ut_package: 'coverage_*.info'
           image_version: ${{ jobs.JOB_image.outputs.UT_Test_Python }}
-    pre:
-    - type: auto
-    fail-fast: false
-  stage4:
-    name: PreSmoke
-    jobs:
       A2_smoke:
         permissions:
           repository: read
           id-token: write
         name: PreSmoke_A2
+        needs: []
         timeout-minutes: 30
         steps:
           -
@@ -250,6 +245,7 @@ stages:
           repository: read
           id-token: write
         name: PreSmoke_A3
+        needs: []
         timeout-minutes: 30
         steps:
           -
@@ -308,6 +304,7 @@ stages:
           repository: read
           id-token: write
         name: PreSmoke_A5
+        needs: []
         timeout-minutes: 30
         steps:
           -
@@ -363,7 +360,6 @@ stages:
     pre:
     - type: auto
     fail-fast: true
-
 post:
   jobs:
     job_post:
