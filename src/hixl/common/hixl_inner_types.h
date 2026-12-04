@@ -29,8 +29,14 @@ struct HixlOneSideOpParam {
   uint64_t local_flag_addr;
   uint32_t notify_id;
   uint32_t use_notify_record;
-  uint32_t reserved[18] = {};
+  // 参数包及描述符位于 host 映射到 device 的内存时为 true，kernel 先整体拷贝到本地再访问，避免逐字段跨 host-device
+  // 链路访问。
+  bool args_on_host;
+  uint8_t reserved[71] = {};  // The flag consumes one byte of the original 72-byte reserved field.
 };
+
+// host 与 device kernel 之间的内部 ABI：sizeof 必须保持不变。
+static_assert(sizeof(HixlOneSideOpParam) == 128U, "HixlOneSideOpParam ABI must stay 128 bytes.");
 
 // Max descriptors one device kernel launch accepts; the host chunks transfers by it and sizes the pooled
 // argument sets from it.

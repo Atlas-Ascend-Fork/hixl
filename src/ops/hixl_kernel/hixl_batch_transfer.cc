@@ -133,9 +133,25 @@ Status HandleRemoteFlag(const HixlOneSideOpParam *param) {
   return param->use_notify_record == 0 ? ReadRemoteFlag(param) : RecordRemoteNotify(param);
 }
 
+// Kernel args backed by host-mapped memory are reached across the host-device link, so the param is read once
+// and the descriptors are pulled into local memory in one copy instead of one access per field.
+void LoadKernelArgsToLocal(const HixlOneSideOpParam *remote, HixlOneSideOpParam &local,
+                           std::vector<HixlOneSideOpDesc> &descs) {
+  local = *remote;
+  if (local.args_on_host) {
+    const auto *op_list = reinterpret_cast<const HixlOneSideOpDesc *>(static_cast<uintptr_t>(local.op_desc_list_addr));
+    descs.assign(op_list, op_list + local.list_num);
+    local.op_desc_list_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(descs.data()));
+  }
+}
+
 Status HixlBatchTransfer(bool is_read, const HixlOneSideOpParam *param) {
   HIXL_LOGD("[HixlBatchPutAndGet] HixlBatchTransfer %s start.", is_read ? "read" : "write");
   HIXL_CHK_STATUS_RET(ValidateBatchTransferParam(param), "[HixlBatchPutAndGet] validate param failed");
+  HixlOneSideOpParam local_param{};
+  std::vector<HixlOneSideOpDesc> local_descs;
+  LoadKernelArgsToLocal(param, local_param, local_descs);
+  param = &local_param;
   auto ctx = TransferContextManager::Instance().Get(param->thread);
   HIXL_CHK_BOOL_RET_STATUS(ctx != nullptr && ctx->GetState() == TRANSFER_THREAD_STATE_INITIALIZED, FAILED,
                            "[HixlBatchPutAndGet] transfer context unavailable, thread:%lu",

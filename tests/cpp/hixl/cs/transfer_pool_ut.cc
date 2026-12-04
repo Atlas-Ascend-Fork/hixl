@@ -1320,6 +1320,8 @@ TEST_F(TransferPoolTest, TransferKernelArgsPoolRuntimeFallbackWhenArenaUnavailab
   void *param_dev = nullptr;
   ASSERT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, buffer, param_dev), SUCCESS);
   ASSERT_NE(param_dev, nullptr);
+  // The temporary buffer is device memory, so the kernel must read it in place.
+  EXPECT_FALSE(static_cast<const HixlOneSideOpParam *>(param_dev)->args_on_host);
   pool->ReleaseTransferKernelArgs(buffer);
 }
 
@@ -1383,6 +1385,22 @@ TEST_F(TransferPoolTest, TransferKernelArgsPoolInitializeFailsWhenRegistrationFa
   pool->Finalize();
 }
 
+// Borrows one launch buffer and returns the args_on_host flag written into its param. The halHostRegister stub
+// maps the arena onto itself, so the launch address is also the host view of the argument package.
+bool AcquiredArgsOnHost(TransferPool *pool) {
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  TransferKernelArgsBuffer buffer{};
+  void *param_dev = nullptr;
+  EXPECT_EQ(pool->AcquireTransferKernelArgs(&desc, 1U, param, buffer, param_dev), SUCCESS);
+  const auto *written = static_cast<const HixlOneSideOpParam *>(param_dev);
+  const bool args_on_host = (written != nullptr) && written->args_on_host;
+  pool->ReleaseTransferKernelArgs(buffer);
+  return args_on_host;
+}
+
 // The arena follows the same host-device link rule as the err-flag block, for both link types.
 TEST_F(TransferPoolTest, TransferKernelArgsPoolOnUbAttachedA5UsesHostMappedPath) {
   llm::AclRuntimeStub::SetInstance(
@@ -1394,6 +1412,8 @@ TEST_F(TransferPoolTest, TransferKernelArgsPoolOnUbAttachedA5UsesHostMappedPath)
   // The arena is registered through the same flag as the err-flag block.
   EXPECT_GE(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 2U);
   EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
+  // A host-mapped arena is reached across the host-device link, so the kernel has to copy the args first.
+  EXPECT_TRUE(AcquiredArgsOnHost(pool));
   pool->Finalize();
 }
 
@@ -1406,6 +1426,7 @@ TEST_F(TransferPoolTest, TransferKernelArgsPoolOnPcieAttachedA5UsesDeviceMappedP
   ASSERT_EQ(pool->InitializeTransferKernelArgsPool(), SUCCESS);
   EXPECT_GE(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 2U);
   EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  EXPECT_FALSE(AcquiredArgsOnHost(pool));
   pool->Finalize();
 }
 
@@ -1420,6 +1441,7 @@ TEST_F(TransferPoolTest, TransferKernelArgsPoolOnA2UsesDeviceMappedPathWithoutLi
   EXPECT_EQ(acl_stub->link_query_count_, 0U);
   EXPECT_GE(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 2U);
   EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  EXPECT_FALSE(AcquiredArgsOnHost(pool));
   pool->Finalize();
 }
 

@@ -106,10 +106,11 @@ class TransferKernelArgsPool {
                        TransferKernelArgsBuffer &args_buffer, void *&param_dev);
   Status AcquireRuntime(const HixlOneSideOpDesc *descs, uint32_t desc_num, const HixlOneSideOpParam &param,
                         TransferKernelArgsBuffer &args_buffer, void *&param_dev);
-  // Writes the argument package into the host view of one launch buffer: descriptors after the param,
-  // then the param with op_desc_list_addr pointing at the device view of the descriptors.
+  // Writes the argument package into the host view of one launch buffer: descriptors after the param, then the
+  // param with op_desc_list_addr pointing at the device view of the descriptors and args_on_host telling the kernel
+  // whether the buffer is host memory mapped to the device.
   Status WriteArgs(uint8_t *host_base, uint8_t *dev_base, const HixlOneSideOpDesc *descs, uint32_t desc_num,
-                   const HixlOneSideOpParam &param) const;
+                   const HixlOneSideOpParam &param, bool args_on_host) const;
 
   int32_t device_id_{-1};
   std::mutex mutex_{};

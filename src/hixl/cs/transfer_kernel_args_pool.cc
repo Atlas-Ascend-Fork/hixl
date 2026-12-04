@@ -188,7 +188,7 @@ Status TransferKernelArgsPool::AcquirePooled(const HixlOneSideOpDesc *descs, uin
   const uint64_t offset = static_cast<uint64_t>(index) * static_cast<uint64_t>(SlotBytes());
   auto *host_base = static_cast<uint8_t *>(arena_host_) + offset;
   auto *dev_base = static_cast<uint8_t *>(arena_dev_) + offset;
-  HIXL_CHK_STATUS_RET(WriteArgs(host_base, dev_base, descs, desc_num, param),
+  HIXL_CHK_STATUS_RET(WriteArgs(host_base, dev_base, descs, desc_num, param, !arena_from_device_),
                       "[TransferKernelArgsPool] write pooled kernel args failed. device_id=%d slot=%u", device_id_,
                       index);
   HIXL_DISMISS_GUARD(rollback_guard);
@@ -200,7 +200,7 @@ Status TransferKernelArgsPool::AcquirePooled(const HixlOneSideOpDesc *descs, uin
 }
 
 Status TransferKernelArgsPool::WriteArgs(uint8_t *host_base, uint8_t *dev_base, const HixlOneSideOpDesc *descs,
-                                         uint32_t desc_num, const HixlOneSideOpParam &param) const {
+                                         uint32_t desc_num, const HixlOneSideOpParam &param, bool args_on_host) const {
   const uint64_t desc_bytes = static_cast<uint64_t>(desc_num) * sizeof(HixlOneSideOpDesc);
   const errno_t desc_ret = memcpy_s(host_base + ParamBytes(), DescBytes(), descs, desc_bytes);
   HIXL_CHK_BOOL_RET_STATUS(desc_ret == EOK, FAILED,
@@ -209,6 +209,7 @@ Status TransferKernelArgsPool::WriteArgs(uint8_t *host_base, uint8_t *dev_base, 
                            static_cast<int32_t>(desc_ret), device_id_, static_cast<unsigned long long>(desc_bytes));
   HixlOneSideOpParam local_param = param;
   local_param.op_desc_list_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(dev_base + ParamBytes()));
+  local_param.args_on_host = args_on_host;
   const errno_t param_ret = memcpy_s(host_base, ParamBytes(), &local_param, sizeof(local_param));
   HIXL_CHK_BOOL_RET_STATUS(param_ret == EOK, FAILED,
                            "[TransferKernelArgsPool] Call api:memcpy_s failed, ret=%d, device_id=%d "
@@ -231,7 +232,8 @@ Status TransferKernelArgsPool::AcquireRuntime(const HixlOneSideOpDesc *descs, ui
                              device_va = nullptr;
                            }
                          }));
-  HIXL_CHK_STATUS_RET(WriteArgs(staging.data(), static_cast<uint8_t *>(device_va), descs, desc_num, param),
+  // The temporary buffer is device memory, so the kernel reads it in place.
+  HIXL_CHK_STATUS_RET(WriteArgs(staging.data(), static_cast<uint8_t *>(device_va), descs, desc_num, param, false),
                       "[TransferKernelArgsPool] write temporary kernel args failed. device_id=%d", device_id_);
   // aclrtMemcpy is synchronous, so the staging buffer is no longer referenced once it returns.
   HIXL_CHK_ACL_RET(aclrtMemcpy(device_va, bytes, staging.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE),
