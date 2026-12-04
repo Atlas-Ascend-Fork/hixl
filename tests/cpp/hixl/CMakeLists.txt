@@ -14,6 +14,7 @@ set(HIXL_TEST_FILES
         common/thread_pool_ut.cc
         common/json_utils_ut.cc
         common/ctrl_msg_plugin_ut.cc
+        common/tls/tls_config_ut.cc
         common/tls/tls_context_ut.cc
         common/tls/tls_session_ut.cc
         common/tls/tls_manager_ut.cc

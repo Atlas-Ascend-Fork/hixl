@@ -28,8 +28,11 @@ struct TlsConfig {
   std::string key_fingerprint;
 
   TlsConfig() = default;
+  // Copies never share the key buffer, so wiping one object cannot clear the key held by another one.
   TlsConfig(const TlsConfig &other);
   TlsConfig &operator=(const TlsConfig &other);
+  TlsConfig(TlsConfig &&other) noexcept;
+  TlsConfig &operator=(TlsConfig &&other) noexcept;
   ~TlsConfig();
 
   bool Enabled() const {
@@ -39,6 +42,9 @@ struct TlsConfig {
   // The private key is only held in memory; wipe it as soon as the owning TLS resources are released.
   void WipeKey();
   void UpdateKeyFingerprint();
+
+ private:
+  void Swap(TlsConfig &other) noexcept;
 };
 
 Status ParseTlsConfig(const nlohmann::json &json, TlsConfig &config);

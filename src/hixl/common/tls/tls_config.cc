@@ -68,19 +68,42 @@ std::string ComputeKeyFingerprint(const std::string &key_pem) {
 }
 }  // namespace
 
-TlsConfig::TlsConfig(const TlsConfig &other) = default;
+TlsConfig::TlsConfig(const TlsConfig &other)
+    : configured(other.configured),
+      cert_file(other.cert_file),
+      ca_file(other.ca_file),
+      ciphers(other.ciphers),
+      key_fingerprint(other.key_fingerprint) {
+  key_pem.assign(other.key_pem.data(), other.key_pem.size());
+}
 
 TlsConfig &TlsConfig::operator=(const TlsConfig &other) {
   if (this != &other) {
-    WipeKey();
-    configured = other.configured;
-    cert_file = other.cert_file;
-    ca_file = other.ca_file;
-    ciphers = other.ciphers;
-    key_pem = other.key_pem;
-    key_fingerprint = other.key_fingerprint;
+    TlsConfig copy(other);
+    Swap(copy);
   }
   return *this;
+}
+
+TlsConfig::TlsConfig(TlsConfig &&other) noexcept {
+  Swap(other);
+}
+
+TlsConfig &TlsConfig::operator=(TlsConfig &&other) noexcept {
+  if (this != &other) {
+    WipeKey();
+    Swap(other);
+  }
+  return *this;
+}
+
+void TlsConfig::Swap(TlsConfig &other) noexcept {
+  std::swap(configured, other.configured);
+  cert_file.swap(other.cert_file);
+  ca_file.swap(other.ca_file);
+  ciphers.swap(other.ciphers);
+  key_pem.swap(other.key_pem);
+  key_fingerprint.swap(other.key_fingerprint);
 }
 
 TlsConfig::~TlsConfig() {
