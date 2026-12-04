@@ -11,6 +11,7 @@
 #ifndef CANN_HIXL_INCLUDE_HIXL_HIXL_TYPES_H_
 #define CANN_HIXL_INCLUDE_HIXL_HIXL_TYPES_H_
 
+#include <cstddef>
 #include <cstdint>
 #include "external/ge_common/ge_api_error_codes.h"
 

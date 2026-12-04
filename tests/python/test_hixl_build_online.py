@@ -200,8 +200,89 @@ class TestHixlBuildOnline(unittest.TestCase):
             "ASCEND_OPP_PATH": "",
         }
         with mock.patch.dict(os.environ, env):
-            with self.assertRaisesRegex(RuntimeError, "CANN"):
-                self.mod._CannContext()
+            with mock.patch.object(
+                self.mod._CannContext, "_default_roots", staticmethod(lambda: [])
+            ):
+                with self.assertRaisesRegex(RuntimeError, "CANN"):
+                    self.mod._CannContext()
+
+    def test_candidate_roots_env_before_default_roots(self):
+        """环境变量指定的根始终排在默认安装路径之前."""
+        env = {
+            "ASCEND_HOME_PATH": str(self.tmpdir),
+            "CANN_PATH": "",
+            "ASCEND_OPP_PATH": "",
+        }
+        default_root = Path("/default/cann")
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.object(
+                self.mod._CannContext,
+                "_default_roots",
+                staticmethod(lambda: [default_root]),
+            ):
+                self.assertEqual(
+                    self.mod._CannContext._candidate_roots(),
+                    [self.tmpdir, default_root],
+                )
+
+    def test_cann_context_falls_back_to_default_roots(self):
+        """未设置 CANN 环境变量时, 回退到标准默认安装路径 (issue #1054 B4)."""
+        env = {
+            "ASCEND_HOME_PATH": "",
+            "CANN_PATH": "",
+            "ASCEND_OPP_PATH": "",
+        }
+        fake_root = self.tmpdir / "cann"
+        self._make_fake_cann(fake_root)
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.object(
+                self.mod._CannContext,
+                "_default_roots",
+                staticmethod(lambda: [fake_root]),
+            ):
+                ctx = self.mod._CannContext()
+        self.assertEqual(ctx.include_dir, fake_root / "include")
+        self.assertEqual(ctx.lib_dir, fake_root / "lib64")
+
+    def test_default_roots_cover_standard_install_layouts(self):
+        """默认路径覆盖 root(/usr/local/Ascend) 与普通用户(~/Ascend) 的标准安装布局."""
+        home = Path("/home/tester")
+        with mock.patch.object(self.mod.Path, "home", return_value=home):
+            roots = self.mod._CannContext._default_roots()
+        self.assertIn(Path("/usr/local/Ascend/cann"), roots)
+        self.assertIn(Path("/usr/local/Ascend/ascend-toolkit/latest"), roots)
+        self.assertIn(home / "Ascend" / "cann", roots)
+        self.assertIn(home / "Ascend" / "ascend-toolkit" / "latest", roots)
+
+    def test_default_roots_skip_user_level_when_home_unresolvable(self):
+        """home 无法解析 (Python < 3.12 的 Path.home 抛 KeyError) 时仅跳过用户级路径."""
+        with mock.patch.object(
+            self.mod.Path, "home", side_effect=KeyError("uid not in passwd")
+        ):
+            self.assertEqual(
+                self.mod._CannContext._default_roots(),
+                [
+                    Path("/usr/local/Ascend/cann"),
+                    Path("/usr/local/Ascend/ascend-toolkit/latest"),
+                    Path("/usr/local/Ascend/latest"),
+                ],
+            )
+
+    def test_cann_context_survives_unresolvable_home(self):
+        """仅靠 ASCEND_HOME_PATH 即可工作的精简容器: 默认路径探测失败不影响环境变量根."""
+        env = {
+            "ASCEND_HOME_PATH": str(self.tmpdir),
+            "CANN_PATH": "",
+            "ASCEND_OPP_PATH": "",
+        }
+        self._make_fake_cann(self.tmpdir)
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.object(
+                self.mod.Path, "home", side_effect=KeyError("uid not in passwd")
+            ):
+                ctx = self.mod._CannContext()
+        self.assertEqual(ctx.include_dir, self.tmpdir / "include")
+        self.assertEqual(ctx.lib_dir, self.tmpdir / "lib64")
 
     def test_cache_hit_returns_without_compile(self):
         pkg_dir = self.tmpdir / "pkg"
@@ -359,23 +440,25 @@ class TestHixlBuildOnline(unittest.TestCase):
         self.assertIn("err", str(ctx.exception))
 
     def test_unresolvable_home_raises_build_online_error(self):
-        """home 无法解析 (Path.home 抛 RuntimeError): 转为契约内 BuildOnlineError."""
+        """home 无法解析 (Path.home 抛 RuntimeError/KeyError): 转为契约内 BuildOnlineError."""
         pkg_dir = self.tmpdir / "pkg"
         pkg_dir.mkdir()
         manager = self._new_manager(pkg_dir)
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(
-                mock.patch.object(self.mod.os, "getuid", return_value=12345)
-            )
-            stack.enter_context(
-                mock.patch.object(
-                    self.mod.Path,
-                    "home",
-                    side_effect=RuntimeError("Could not resolve homePath"),
-                )
-            )
-            with self.assertRaises(self.mod.BuildOnlineError):
-                manager._compute_cache_dir()
+        home_errors = (
+            RuntimeError("Could not resolve homePath"),
+            KeyError("uid not in passwd"),
+        )
+        for error in home_errors:
+            with self.subTest(error=type(error).__name__):
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(
+                        mock.patch.object(self.mod.os, "getuid", return_value=12345)
+                    )
+                    stack.enter_context(
+                        mock.patch.object(self.mod.Path, "home", side_effect=error)
+                    )
+                    with self.assertRaises(self.mod.BuildOnlineError):
+                        manager._compute_cache_dir()
 
     def test_manifest_invalid_utf8_raises_build_online_error(self):
         """随包清单非法编码: 抛 BuildOnlineError (契约内), 不抛 UnicodeDecodeError."""
@@ -692,6 +775,11 @@ class TestHixlBuildOnline(unittest.TestCase):
             stack.enter_context(mock.patch.dict(os.environ, env))
             stack.enter_context(
                 mock.patch.object(self.mod.Path, "home", return_value=self.tmpdir)
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    self.mod._CannContext, "_default_roots", staticmethod(lambda: [])
+                )
             )
             cache_dir = manager._cache_dir()
         self.assertEqual(

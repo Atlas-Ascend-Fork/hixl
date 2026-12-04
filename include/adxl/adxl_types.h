@@ -11,6 +11,7 @@
 #ifndef CANN_HIXL_INCLUDE_ADXL_ADXL_TYPES_H_
 #define CANN_HIXL_INCLUDE_ADXL_ADXL_TYPES_H_
 
+#include <cstddef>
 #include <cstdint>
 
 #include "acl/acl_rt.h"

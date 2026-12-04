@@ -11,6 +11,7 @@
 #ifndef CANN_HIXL_INCLUDE_ADXL_ADXL_ENGINE_H_
 #define CANN_HIXL_INCLUDE_ADXL_ADXL_ENGINE_H_
 
+#include <cstddef>
 #include <memory>
 #include <map>
 #include <vector>

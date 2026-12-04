@@ -172,6 +172,29 @@ class _CannContext:
         opp_path = os.environ.get("ASCEND_OPP_PATH")
         if opp_path:
             roots.append(Path(opp_path).parent)
+        roots.extend(_CannContext._default_roots())
+        return roots
+
+    @staticmethod
+    def _default_roots() -> List[Path]:
+        """标准默认安装路径候选, 与 cmake/variables.cmake 及快速入门文档的默认路径一致.
+
+        root 用户装于 /usr/local/Ascend, 普通用户装于 ~/Ascend; 候选根仍需通过
+        include/lib64 校验, 环境变量指定的根始终优先于默认路径.
+        """
+        bases = [Path("/usr/local/Ascend")]
+        try:
+            bases.append(Path.home() / "Ascend")
+        except (RuntimeError, OSError, KeyError):
+            # Path.home 在 HOME 未设且 uid 不在 passwd 时, Python < 3.12 抛 KeyError
+            # (pwd.getpwuid 失败), 3.12+ 抛 RuntimeError; home 无法解析时跳过用户级
+            # 默认路径, 系统级默认路径仍探测
+            pass
+        roots: List[Path] = []
+        for base in bases:
+            roots.extend(
+                (base / "cann", base / "ascend-toolkit" / "latest", base / "latest")
+            )
         return roots
 
     @staticmethod
@@ -487,9 +510,10 @@ class BuildOnlineHixlManager:
             pass
         try:
             home = Path.home()
-        except (RuntimeError, OSError) as e:
-            # home 无法解析 (精简容器/损坏 passwd) 时 Path.home 抛 RuntimeError,
-            # 不被顶层 OSError 兜底接住, 定向转为契约内异常
+        except (RuntimeError, OSError, KeyError) as e:
+            # home 无法解析 (精简容器/损坏 passwd) 时 Path.home 在 Python < 3.12
+            # 抛 KeyError, 3.12+ 抛 RuntimeError, 均不被顶层 OSError 兜底接住,
+            # 定向转为契约内异常
             raise BuildOnlineError(
                 f"Cannot resolve home directory for build cache: {e!r}.\n"
                 "Hint: set $HOME to a writable path."

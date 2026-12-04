@@ -48,7 +48,6 @@ add_library(llm_datadist_base SHARED
 
 target_include_directories(llm_datadist_base PRIVATE
         ${HIXL_CODE_DIR}/include
-        ${HIXL_CODE_DIR}/tests/framework/ge_running_env/include
         ${HIXL_CODE_DIR}/src/llm_datadist
         ${HIXL_CODE_DIR}/src/llm_datadist/common
         ${HIXL_CODE_DIR}/tests/

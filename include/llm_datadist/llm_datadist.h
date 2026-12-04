@@ -108,7 +108,7 @@ using ge::DT_VARIANT;
 struct IpInfo {
   AscendString ip;
   uint16_t port = 0U;
-  uint8_t reserved[128];
+  uint8_t reserved[128] = {};
 };
 
 struct ClusterInfo {
@@ -116,7 +116,7 @@ struct ClusterInfo {
   int32_t remote_role_type = 0;
   std::vector<IpInfo> local_ip_infos;
   std::vector<IpInfo> remote_ip_infos;
-  uint8_t reserved[128];
+  uint8_t reserved[128] = {};
 };
 
 enum class LlmRole : int32_t { kPrompt = 1, kDecoder = 2, kMix = 3, kEnd };
@@ -125,7 +125,7 @@ struct CacheIndex {
   uint64_t cluster_id;
   int64_t cache_id;
   uint32_t batch_index;
-  uint8_t reserved[128];
+  uint8_t reserved[128] = {};
 };
 
 enum class CachePlacement : uint32_t {
@@ -138,21 +138,21 @@ struct CacheDesc {
   uint32_t num_tensors = 0U;
   DataType data_type = DT_UNDEFINED;
   std::vector<int64_t> shape;
-  uint8_t reserved[128];
+  uint8_t reserved[128] = {};
 };
 
 struct Cache {
   int64_t cache_id = -1;
   std::vector<uintptr_t> tensor_addrs;
   CacheDesc cache_desc;
-  uint8_t reserved[128];
+  uint8_t reserved[128] = {};
 };
 
 struct KvCacheExtParam {
   std::pair<int32_t, int32_t> src_layer_range = {-1, -1};
   std::pair<int32_t, int32_t> dst_layer_range{-1, -1};
   uint8_t tensor_num_per_layer = kDefaultTensorNumPerLayer;
-  uint8_t reserved[127];
+  uint8_t reserved[127] = {};
 };
 
 struct RegisterCfg {
