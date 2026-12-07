@@ -148,7 +148,7 @@ options[hixl::OPTION_ENABLE_USE_FABRIC_MEM] = "1";
 - Default: `"4:8"`.
 - Purpose: Configures the staging memory pool and enables staging transfers when staging buffers are required, for example, when RDMA Host memory registration is size-limited or when staging improves performance for multiple small memory blocks (such as 128K).
 - Constraints:
-  - When configured together with `"EnableUseFabricMem"`, this option supports only `"0:0"` (staging memory pool disabled).
+  - When using the `hixl_cs` engine (for example, by enabling Fabric Mem, setting `version` in `LocalCommRes` to `"1.3"`, or configuring `protocol_desc`), omitting `BufferPool` leaves the staging memory pool disabled. If you set `BufferPool` explicitly, the only supported value is `"0:0"`.
   - Use the same value wherever this configuration is used.
   - Increasing `${BUFFER_NUM}` is recommended for concurrent transfers.
   <!-- npu="A3,910b" id51 -->
