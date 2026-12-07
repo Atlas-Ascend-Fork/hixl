@@ -51,7 +51,11 @@ ge::Status ParseMemoryPoolConfig(const std::string &mem_pool_config, size_t &poo
     LLM_CHK_BOOL_RET_STATUS((pool_size >> page_shift) < std::numeric_limits<uint32_t>::max(), ge::LLM_PARAM_INVALID,
                             "memory_size (%zu) with page_shift (%zu) exceeds addressable limit", pool_size, page_shift);
   } catch (nlohmann::json::exception &e) {
-    REPORT_INNER_ERR_MSG("E19999", "Failed to parse memory pool config: %s", json_str.c_str());
+    REPORT_INNER_ERR_MSG(
+        "E19999",
+        "Invalid memory pool config (%s, JSON error %d). Expected a JSON object with required unsigned integer "
+        "memory_size in bytes and optional integer page_shift in [10, 31).",
+        json_obj.is_object() && !json_obj.contains("memory_size") ? "missing memory_size" : "invalid JSON input", e.id);
     LLMLOGE(ge::LLM_PARAM_INVALID, "Failed to parse memory pool config: \"%s\", exception = %s", json_str.c_str(),
             e.what());
     return ge::LLM_PARAM_INVALID;
