@@ -130,7 +130,4 @@ using CtrlMsgPtr = std::shared_ptr<CtrlMsg>;
 using MsgProcessor = std::function<Status(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len)>;
 }  // namespace hixl
 
-namespace hixl {
-HixlStatus HixlCSServerRegProc(HixlServerHandle server_handle, hixl::CtrlMsgType msg_type, hixl::MsgProcessor proc);
-}
 #endif  // CANN_HIXL_SRC_HIXL_CS_HIXL_CTRL_MSG_H_

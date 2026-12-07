@@ -12,9 +12,8 @@
 
 #include "utils/extern_math_util.h"
 
-#include "cs/hixl_cs.h"
+#include "cs/hixl_cs_inner.h"
 #include "nlohmann/json.hpp"
-#include "cs/hixl_cs_server.h"
 #include "common/hixl_checker.h"
 #include "common/ctrl_msg.h"
 #include "common/ctrl_msg_plugin.h"
@@ -170,8 +169,8 @@ Status HixlServer::Initialize(const std::string &ip, int32_t port,
 
 Status HixlServer::GetListenPort(uint32_t &port) const {
   HIXL_CHECK_NOTNULL(server_handle_);
-  // Internal access to HixlCSServer
-  return static_cast<HixlCSServer *>(server_handle_)->GetListenPort(port);
+  HIXL_CHK_STATUS_RET(HixlCSServerGetListenPort(server_handle_, &port), "Failed to get server listen port");
+  return SUCCESS;
 }
 
 Status HixlServer::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_handle) {

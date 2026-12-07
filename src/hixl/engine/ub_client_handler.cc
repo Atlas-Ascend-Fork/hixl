@@ -9,11 +9,11 @@
  */
 
 #include "engine/ub_client_handler.h"
-#include "cs/hixl_cs_client.h"
 #include "utils/extern_math_util.h"
 #include <algorithm>
 #include <chrono>
 #include "securec.h"
+#include "cs/hixl_cs_inner.h"
 #include "common/ctrl_msg.h"
 #include "common/ctrl_msg_plugin.h"
 #include "common/hixl_checker.h"
@@ -190,7 +190,7 @@ Status UbClientHandler::Disconnect() {
   std::lock_guard<std::mutex> lock(handle_mutex_);
   Status first_error = SUCCESS;
   for (const auto &entry : handles_) {
-    const Status ret = static_cast<Status>(static_cast<hixl::HixlCSClient *>(entry.second)->Disconnect());
+    const Status ret = static_cast<Status>(HixlCSClientDisconnect(entry.second));
     if (ret != SUCCESS && first_error == SUCCESS) {
       first_error = ret;
     }

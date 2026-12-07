@@ -31,6 +31,7 @@
 
 #include "cs/hixl_cs.h"
 #include "cs/hixl_cs_client.h"
+#include "cs/hixl_cs_inner.h"
 #include "cs/hcomm_host_channel.h"
 #include "engine/endpoint_test_utils.h"
 #define private public

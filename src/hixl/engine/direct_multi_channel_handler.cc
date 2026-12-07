@@ -10,11 +10,11 @@
 
 #include "engine/direct_multi_channel_handler.h"
 #include <algorithm>
+#include "cs/hixl_cs_inner.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
 #include "common/scope_guard.h"
-#include "cs/hixl_cs_client.h"
 #include "engine/client_handler_config_helper.h"
 
 namespace hixl {
@@ -67,7 +67,7 @@ Status DirectMultiChannelHandler::Disconnect() {
   }
   Status first_error = SUCCESS;
   for (HixlClientHandle handle : dispatcher_.Handles()) {
-    const Status ret = static_cast<Status>(static_cast<hixl::HixlCSClient *>(handle)->Disconnect());
+    const Status ret = static_cast<Status>(HixlCSClientDisconnect(handle));
     if (ret != SUCCESS && first_error == SUCCESS) {
       first_error = ret;
     }

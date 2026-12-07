@@ -29,6 +29,7 @@
 #include "depends/ctrl_msg_test_helper.h"
 
 #include "cs/hixl_cs.h"
+#include "cs/hixl_cs_inner.h"
 #include "hixl/hixl_types.h"
 #include "common/ctrl_msg.h"
 #include "common/ctrl_msg_plugin.h"
