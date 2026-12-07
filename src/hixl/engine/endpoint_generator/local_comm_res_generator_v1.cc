@@ -115,6 +115,9 @@ constexpr uint32_t kOddParity = 1;         // Odd parity
 constexpr uint32_t kEvenParity = 0;        // Even parity
 constexpr uint32_t kParityModuloBase = 2;  // Parity modulo base
 constexpr size_t kCpuDieSegLen = 2;        // Length of a "cX"/"dY" segment: marker char + one digit
+constexpr uint32_t kAsciiDigitZero = 48U;  // ASCII code of '0'
+constexpr uint32_t kAsciiDigitNine = 57U;  // ASCII code of '9'
+constexpr int32_t kDecimalRadix = 10;      // Decimal place value
 
 // Topo file names
 constexpr const char *kTopoFileAtlas950 = "atlas_950_1.json";
@@ -782,11 +785,12 @@ static bool ParseCanonicalFm16TopoId(const std::string &suffix, int32_t &topo_id
     return false;
   }
   int32_t value = 0;
-  for (const char digit : suffix) {
-    if (digit < '0' || digit > '9') {
+  for (const unsigned char digit : suffix) {
+    const uint32_t digit_code = static_cast<uint32_t>(digit);
+    if (digit_code < kAsciiDigitZero || digit_code > kAsciiDigitNine) {
       return false;
     }
-    value = value * 10 + (digit - '0');
+    value = value * kDecimalRadix + static_cast<int32_t>(digit_code - kAsciiDigitZero);
   }
   if (value > kFm16TopoIdMax) {
     return false;
@@ -1841,7 +1845,7 @@ Status GenerateLocalCommRes(int32_t phy_dev_id, LocalCommResGenerateMode mode, L
 
 static Status GenerateLocalCommResWithSpod(int32_t phy_dev_id, const std::string &topo_path,
                                            LocalCommResGenerateMode mode, const std::string &user_local_comm_res,
-                                           Fm16SpodSnapshot &snapshot, LocalCommRes &local_comm_res);
+                                           const Fm16SpodSnapshot &snapshot, LocalCommRes &local_comm_res);
 
 Status GenerateLocalCommRes(int32_t phy_dev_id, LocalCommResGenerateMode mode, const std::string &user_local_comm_res,
                             LocalCommRes &local_comm_res) {
@@ -1859,7 +1863,7 @@ Status GenerateLocalCommRes(int32_t phy_dev_id, const std::string &topo_path, Lo
 
 static Status GenerateLocalCommResWithSpod(int32_t phy_dev_id, const std::string &topo_path,
                                            LocalCommResGenerateMode mode, const std::string &user_local_comm_res,
-                                           Fm16SpodSnapshot &snapshot, LocalCommRes &local_comm_res) {
+                                           const Fm16SpodSnapshot &snapshot, LocalCommRes &local_comm_res) {
   // 1. Get product form
   uint32_t mainboard_id = 0;
   HIXL_CHK_STATUS_RET(GetMainboardId(phy_dev_id, mainboard_id),
@@ -1875,9 +1879,11 @@ static Status GenerateLocalCommResWithSpod(int32_t phy_dev_id, const std::string
                       phy_dev_id, topo_path.c_str());
   HIXL_EVENT("Use topo file, mainboard_id=0x%x, topo_path=%s", mainboard_id, topo_data.path.c_str());
 
-  // 3. Assemble result (D2D/D2U first; route_data and host edges only in kDeviceAndHost)
+  // 3. Assemble result (D2D/D2U first; route_data and host edges only in kDeviceAndHost).
+  // Later steps may fill SPOD fields. Copy so this parameter can stay const.
+  Fm16SpodSnapshot spod_snapshot = snapshot;
   LocalCommResBuildCtx ctx{phy_dev_id,       is_server, topo_data,           topo_path,
-                           route_gen_result, mode,      user_local_comm_res, snapshot};
+                           route_gen_result, mode,      user_local_comm_res, spod_snapshot};
   return BuildLocalCommResResult(ctx, local_comm_res);
 }
 

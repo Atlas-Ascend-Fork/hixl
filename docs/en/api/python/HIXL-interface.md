@@ -571,7 +571,7 @@ Local communication resource provisioning methods and their precedence are as fo
 | endpoint_list[].comm_id | String | Required | Communication identifier. See [endpoint_list](#lcr_endpoint_list). |
 | endpoint_list[].placement | String | Required | Communication device placement. See [endpoint_list](#lcr_endpoint_list). |
 | endpoint_list[].plane | String | Optional | Communication device plane. See [endpoint_list](#lcr_endpoint_list). |
-| endpoint_list[].dst_eid | String | Optional | ${eid} of the peer communication device connected to the current device. See [endpoint_list](#lcr_endpoint_list). |
+| endpoint_list[].dst_eid | String | Optional | Peer identifier. Usually the peer ${eid}. On a 16-card full-mesh machine, an automatically generated mesh edge uses `npu:<topo id>`. See [endpoint_list](#lcr_endpoint_list). |
 
 **Details and Examples**
 
@@ -607,7 +607,7 @@ Products and constraints for automatic generation:
   - `comm_id`: Communication identifier. Use ${eid} for **ub_ctp/ub_rtp**, an IPv4/IPv6 NIC address for **roce**, or the Device UBoE NIC IP address for **uboe**.
   - `placement`: Communication device placement. Supported values: `"host"` and `"device"`.
   - `plane`: Optional communication device plane. For **ub_ctp** devices with separate planes, specify a unique value for each plane, such as `"plane-a"`/`"plane-b"`.
-  - `dst_eid`: Optional ${eid} of the peer communication device connected to the current device. For **ub_ctp**, specify the peer ${eid} if a full-mesh directly connected peer exists.
+  - `dst_eid`: Optional peer identifier. For **ub_ctp**, when a full-mesh direct peer exists, this is usually the peer ${eid}. On a 16-card full-mesh machine, automatic mesh generation does not write the peer EID. It writes `npu:<topo id>`. A topo id is the peer node number in this topology, in the range 0 to 15. Only a canonical decimal is accepted, with no leading zeros except 0 itself. The engine matches it against the local topo id. An illegal value filled in manually returns PARAM_INVALID.
   - Interaction with `protocol_desc`: `comm_resource_config.protocol_desc` in `GlobalResourceConfig` filters this list by protocol and placement, for both inline and automatically generated configurations.
 
 <!-- npu="950" id54 -->

@@ -159,12 +159,14 @@ hixl_tool local_comm_res [options]
 
 | Option | Description                                                                                                                                                                                              | Default |
 |--------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
-| `--topo_file_path <path>` | Hardware topology JSON path (optional)                                                                                                                                                                   | Default topology when omitted |
+| `--topo_file_path <path>` | Hardware topology JSON path (optional)                                                                                                                                                                   | Default file selected by mainboard id |
 | `--comm_resource_config <json\|path>` | Fields inside `comm_resource_config`, as a JSON object string or a JSON file path. For example `{"nic_topo_path":"/etc/hixl/nic_topo.json"}`. Later communication-resource fields also go in this object | Unset |
 | `--device_id <id1,id2,...>` | Target user device IDs, comma-separated                                                                                                                                                                  | Auto-detect all devices |
 | `--protocol_desc <desc>` | Protocol description in `ub_ctp` or `protocol:placement` form, comma-separated                                                                                                                           | ScaleOut selected by InterconType + `ub_ctp:device`. `HCCL_INTRA_ROCE_ENABLE=1` generates Host RoCE only |
 | `--output <dir>` | Output directory                                                                                                                                                                                         | `/etc/` |
 | `--file_name_prefix <prefix>` | Output file-name prefix                                                                                                                                                                                  | `local_comm_res` |
+
+When `--topo_file_path` is omitted, the tool selects a file under `/usr/local/Ascend/driver/topo/950/` by mainboard id. Mainboard ids `0x23`, `0x25`, `0x27`, `0x29`, and `0x2B` use `atlas_850_2.json` when DCMI `super_pod_type` is 3. If that file is missing, generation fails. It does not fall back to `atlas_850_1.json`. A failure while reading `super_pod_type` for those five ids also does not fall back.
 
 ### 4.3 Output format
 
@@ -212,6 +214,7 @@ Field description:
   - `placement`: location (`device` / `host`)
   - `plane`: plane (`plane_pg_0` / `plane_pg_1`)
   - `net_instance_id`: owning network instance
+  - `dst_eid`: optional. On a normal full-mesh this is the peer port EID. On a 16-card full-mesh, a mesh edge is written as `npu:<topo id>`, not the peer physical EID. A topo id is the peer node number in this topology, in the range 0 to 15. Only a canonical decimal is accepted, with no leading zeros except 0 itself. The engine matches it against the local topo id. An illegal value filled in manually returns PARAM_INVALID.
 
 ### 4.4 `--protocol_desc` values
 

@@ -29,14 +29,14 @@ Read later terms against this table. The body does not define them again at firs
 | endpoint / edge | One candidate link in `endpoint_list`, of type `EndpointConfig`. It names the protocol, the local address, and the remote address. `Initialize` creates one listen endpoint for every edge. After `Connect` selects edges, it creates a separate transfer endpoint for each selected edge. |
 | `protocol` | The communication protocol of the edge, for example `ub_ctp`, `uboe`, `ub_rtp`, `roce`, `hccs`, or `ubmem`. |
 | `placement` | Whether the NIC is on the host or the device. It is not the memory type of the user buffer. Together with the protocol it is written as `protocol:placement`, for example `ub_ctp:device`. |
-| `comm_id` / `dst_eid` | `comm_id` is this edge's local address: an IP, an EID, or a device id. `dst_eid` is the remote address. Empty means the remote side is not known at generation time and is paired when the link is created. |
+| `comm_id` / `dst_eid` | `comm_id` is this edge's local address: an IP, an EID, or a device id. `dst_eid` is the peer identifier and is not always an EID. On a normal full-mesh it is the peer port EID. On a 16-card full-mesh edge it is `npu:<topo id>`. A topo id is the peer node number in this topology, in the range 0 to 15. Only a canonical decimal is accepted, with no leading zeros except 0 itself. The engine matches it against the local topo id. An illegal value filled in manually returns `PARAM_INVALID`. Empty means the remote side is not known at generation time and is paired when the link is created. |
 | `plane` | The name of a UB switch plane, for example `plane_pg_0`. It distinguishes which switch plane the edge uses. |
 | `net_instance_id` | The network instance this edge belongs to. Automatically generated ScaleOut and UB CTP edges use `superpod_<id>`. `Connect` compares only the first entry of each list, and that comparison chooses same-instance or cross-instance rules. |
 | rootinfo | The local UB address table built from the driver topo and device information. Only UB CTP generation reads it. |
 | ScaleOut | A device-side edge chosen from the interconnect type. The protocol is `uboe:device` or `ub_rtp:device`. This path does not read a topo file. |
 | UB CTP | A topo-based UB edge. `placement` may be device or host. Generation reads the topo, the NPUs, and rootinfo. |
 | PG EID | The endpoint identifier (EID) of one port group. The `comm_id` of a UB edge is often a PG EID. |
-| mesh / CLOS | Two connection shapes in the topo. Mesh (`PEER2PEER`) is a direct device link and the edge carries `dst_eid`. CLOS (`PEER2NET`) goes through a switch plane and the edge carries `plane`. |
+| mesh / CLOS | Two connection shapes in the topo. Mesh (`PEER2PEER`) is a direct device link and the edge carries `dst_eid`. On a normal full-mesh that field is the peer port EID. On a 16-card full-mesh it is `npu:<topo id>` (see the topo id definition above). CLOS (`PEER2NET`) goes through a switch plane and the edge carries `plane`. |
 
 ---
 
@@ -350,7 +350,7 @@ This path is `GenScaleOutByProtocolDesc`. There is no "skip on generation failur
 
 This column is the generation mode of `GenerateLocalCommRes`, not the final `endpoint_list`. When only `ub_ctp:host` is written, `ResolveUbCtpNeedAndMode` sees the host value and sets `kDeviceAndHost`. `CollectForwardEdges` still emits device edges such as D2D and D2U first, then route, H2U, H2D, and D2H. `AppendUbCtpEndpoints` merges all of those edges into the list. `FilterEndpointsByProtocolDescList` then keeps only `ub_ctp:host`, and the device edges are dropped. Only bare `ub_ctp` checks, after filtering, that both device and host remain. `ub_ctp:host` does not do that check. If device-edge generation fails, the filter has not run yet and initialization has already failed.
 
-`AppendUbCtpEndpoints` passes the physical id from `aclrtGetPhyDevIdByLogicDevId`, `topo_file_path` (an empty string when omitted), and the original user `LocalCommRes` text. When `topo_file_path` is empty, `ResolveDefaultLocalCommResPaths` uses the physical id to read the mainboard id, then selects a file by product form under `/usr/local/Ascend/driver/topo/950/`:
+`AppendUbCtpEndpoints` passes the physical id from `aclrtGetPhyDevIdByLogicDevId`, `topo_file_path` (an empty string when omitted), and the original user `LocalCommRes` text. When `topo_file_path` is empty, `ResolveDefaultLocalCommResPaths` uses the physical id to read the mainboard id. For mainboard ids `0x23`, `0x25`, `0x27`, `0x29`, and `0x2B`, it also reads `super_pod_type` from one DCMI `SPOD_INFO` query. It then selects a file by product form under `/usr/local/Ascend/driver/topo/950/`:
 
 | mainboard id | Default file |
 | --- | --- |
@@ -359,8 +359,11 @@ This column is the generation mode of `GenerateLocalCommRes`, not the final `end
 | `0x44` | `atlas_850_3.json` |
 | `0x46` | `atlas_550EL_100.json` |
 | `0x48` | `atlas_550EL_200.json` |
-| Server ids (odd values in `0x21`–`0x2B`, or even values in `0x40`–`0x42`) | `atlas_850_1.json` |
+| Server ids (odd values in `0x21`–`0x2B`, or even values in `0x40`–`0x42`) that do not match the next row | `atlas_850_1.json` |
+| `0x23` / `0x25` / `0x27` / `0x29` / `0x2B`, and `super_pod_type` is 3 | `atlas_850_2.json` |
 | Other | Not found. UB generation fails |
+
+`0x21`, `0x40`, and `0x42` stay on `atlas_850_1.json` even when `super_pod_type` is 3. The five ids above stay on `atlas_850_1.json` when `super_pod_type` is not 3, including 0 and the two-argument lookup that passes only the mainboard id. If DCMI `GetDeviceInfo` fails on those five ids, the result is `FAILED`, with no fallback to `atlas_850_1.json`. A missing selected default file returns `PARAM_INVALID`. A missing `atlas_850_2.json` is not replaced by `atlas_850_1.json`.
 
 The following differences from hcomm master `TopoGetFilePath` are unchanged and still open for discussion:
 
@@ -396,7 +399,7 @@ Under `kDeviceAndHost`, a route failure fails `GenerateLocalCommRes`. D2D and D2
 | `net_layer` | 0 | Used only on CLOS, to take that NPU's minimum layer |
 | `link_type` | empty | D2D requires `PEER2PEER` |
 | `topo_type` | empty | `1DMESH` or `CLOS` |
-| `local_a`, `local_b` | 0 | Physical NPU ids of the two ends. D2D uses both |
+| `local_a`, `local_b` | 0 | The two ends. On a normal topo they are physical NPU ids. On the 16-card full-mesh topo they are topo ids 0–15. D2D uses both |
 | `remote_a`, `remote_b` | -1 | The current generation logic does not read them after parsing |
 | `local_a_ports`, `local_b_ports` | empty when the field is absent | Port strings of the form `die/port`. The die can only be 0 or 1 |
 
@@ -413,7 +416,7 @@ Under `kDeviceAndHost`, a route failure fails `GenerateLocalCommRes`. D2D and D2
 Later uses differ:
 
 - **CLOS rootinfo, D2U, and H2U** use only the current physical id.
-- **Mesh rootinfo** uses `CollectFullMeshNpuIds`. Scan edges whose `topo_type` is `1DMESH` and whose one end is the current physical id. Put the current id and the peer id into a set, then intersect that set with the visible NPUs. This step does not look at `link_type`. When no such edge exists, mesh rootinfo is skipped and D2D has nothing to emit.
+- **Mesh rootinfo** uses `CollectFullMeshNpuIds`. Scan edges whose `topo_type` is `1DMESH` and whose one end is the current physical id. Put the current id and the peer id into a set, then intersect that set with the visible NPUs. This step does not look at `link_type`. When no such edge exists, mesh rootinfo is skipped and D2D has nothing to emit. The 16-card full-mesh does not take this path. See below.
 - **Route (`kDeviceAndHost` only)** builds one route for every physical id in the visible set. H2D turns all of those entries into edges. D2H then keeps only the current physical id.
 
 #### How rootinfo is generated
@@ -433,16 +436,18 @@ Later uses differ:
 2. The current physical id reuses the URMA list already loaded for CLOS. Peers use `TryLoadNpuUrmaDevices`. A device-count query failure logs an EVENT and skips that NPU.
 3. `FillNpuMeshRootInfo`: drop PG EIDs. Keep EIDs whose die equals the mesh die and whose port is in `0..8`. The key is `die/port`. When the die is -1, or no port matches, the map is empty and that NPU is not written into rootinfo.
 
+**16-card full-mesh rootinfo.** This path runs when the topo has `topo_type=1DMESH` and no `topo_type=CLOS`. The check uses only the topo contents. It does not use the mainboard id or the file name. It uses only the URMA devices already loaded for the current NPU, and it collects local mesh ports by topo id. It does not query the peer URMA devices, and it does not skip topo ids 8–15 because they are outside the visible NPU set. The same `die/port` matching two different physical EID strings returns `FAILED`. The same EID string twice is accepted.
+
 Root information is therefore two tables, both hanging on `NpuRootInfo`:
 
-- `port_to_eid`: mesh port to EID, used by D2D. It may contain the current id and peer ids.
+- `port_to_eid`: mesh port to EID, used by D2D. The normal path may contain the current id and peer ids. The 16-card full-mesh stores only the current physical id, and the entries are the local mesh ports.
 - `clos_pg_eids`: at most two PG EIDs, attached only to the current id. `CollectClosPgEids` takes `[0]` and `[1]` unchanged as the two planes.
 
 #### How edges are generated
 
 Every edge has `protocol` `ub_ctp`. `net_instance_id` is written at the end as `superpod_<super_pod_id>`. It comes from DCMI `SPOD_INFO`, queried after the physical id is converted to a logic id.
 
-**D2D, `GenerateD2DEdges`, does not depend on route.** If the current id has no rootinfo, or `port_to_eid` is empty, the function returns success with no D2D. Otherwise it scans the topo:
+**D2D, `GenerateD2DEdges`, does not depend on route.** A topo with `1DMESH` and no `CLOS` takes the 16-card full-mesh path at the end of this section. For every other topo, if the current id has no rootinfo, or `port_to_eid` is empty, the function returns success with no D2D. Otherwise it scans the topo:
 
 1. Drop edges whose `link_type` is not `PEER2PEER` or whose `topo_type` is not `1DMESH`.
 2. The current physical id must be `local_a` or `local_b`. The other end is the peer. Both port lists must be non-empty and of equal length. Otherwise the step fails.
@@ -450,9 +455,11 @@ Every edge has `protocol` `ub_ctp`. `net_instance_id` is written at the end as `
 4. Pair ports by index. If the local port is missing from its own `port_to_eid`, or the peer port is missing from the peer map, the step fails.
 5. On a hit, append one edge: `placement=device`, `comm_id` is the local port EID, `dst_eid` is the peer port EID, and `plane` is empty. During selection, a non-empty `dst_eid` means PEER2PEER.
 
+**16-card full-mesh D2D.** If the current physical id has no mesh port, the function returns success with no D2D. Otherwise the scan still keeps only edges whose `link_type` is `PEER2PEER` and whose `topo_type` is `1DMESH`, but it matches `local_a` / `local_b` by topo id, not by physical id. The topo id comes from the same DCMI `SPOD_INFO` read. `server_index` 0 keeps the logic id. `server_index` 1 adds 8. The logic id must be in 0–7. Any other `server_index`, or a logic id outside 0–7, returns `PARAM_INVALID`. The log text stays `Cannot find the topo for the current machine, please provide a topo file path`, and it includes `server_index` and the logic id. That text is unchanged even when the caller already passed a topo path. The port lists must be non-empty and of equal length, or the step returns `FAILED`. A local port missing from its own `port_to_eid` returns `FAILED`. The peer EID is not queried, and an invisible peer is not skipped. Each local port emits one edge: `placement=device`, `comm_id` is the local port EID, `dst_eid` is `npu:<peer topo id>`, and `plane` is empty. Generation does not write `device_info.local_id`. The JSON written by `hixl_tool` also omits that field. After the engine loads the list, `PopulateLocalDeviceInfo` fills the local topo id on device edges whose `dst_eid` is a legal `npu:` value. `net_instance_id` is still `superpod_<super_pod_id>`. Topo ids 0–15 share that one network instance, and topo ids are unique inside it.
+
 **D2U, `GenerateD2UEdges`, does not depend on route.** If `plane_pg_0` is non-empty, emit one edge. If `plane_pg_1` is non-empty, emit another. `placement=device`. `comm_id` is the matching PG EID. `plane` is the literal `plane_pg_0` or `plane_pg_1`. `dst_eid` is empty. During selection, this edge means PEER2NET.
 
-**Route runs only for `kDeviceAndHost`.** `GenerateRouteDataViaDsmi` parses the same topo path again, then collects the visible NPUs again. Then:
+**Route runs only for `kDeviceAndHost`.** Host edges (H2U, H2D, and D2H) currently cover only the standard Server and Pod forms. The 16-card full-mesh is outside that scheme. Under `kDeviceAndHost` the code still calls `GenerateRouteDataViaDsmi` and looks up the topo by physical id. This note does not describe that path as adapted, and it does not describe it as rejected. On a standard form, `GenerateRouteDataViaDsmi` parses the same topo path again, then collects the visible NPUs again. Then:
 
 1. Run `urma_admin show`. Group the output by UDMA device name. For a group that has a PG EID, record "device name to PG EID". If no group has one, the step fails.
 2. For a group whose EID count is at least 8, extract `cXdY` from the device name. Record "CPU die to that group's PG EID" as the host 8-port PG. If the name cannot be extracted, skip that group. The step fails only when no group provides a host 8-port PG.
@@ -567,7 +574,7 @@ When `num_workers > 1`, both DIRECT and UB switch to the matching multi-channel 
 
 ### 5.3 How a UB Group Is Paired
 
-UB accepts only `protocol == ub_ctp`. The remote index is `(dst_eid, plane, placement)`. `MatchKey` allows empty fields to match each other.
+UB accepts only `protocol == ub_ctp`. The remote index is `MatchKey`, with fields `dst_eid`, `plane`, `placement`, and `local_id`. The query puts the local `comm_id` in the `dst_eid` slot. The local edge's own `dst_eid` is kept in `own_dst_eid` and is not part of ordering. The peer map stores the peer edge's `dst_eid` in that slot. When both slots are non-empty and unequal, the only match is a mutual `npu:` reference: both `local_id` values are ≥ 0, the peer `dst_eid` equals `npu:` plus the local `local_id`, and the local `dst_eid` equals `npu:` plus the peer `local_id`. That hit does not compare `plane`. Every other case still requires the same `plane`, including CLOS where either slot is empty and a full mesh where both slots are the same physical EID. `placement` must be the same. `local_id < 0` means unset, so the `npu:` match fails. If `placement` is device and `dst_eid` starts with `npu:` but the suffix is not a canonical decimal from 0 to 15 (no leading zeros; `0` itself is allowed), `MatchEndpoints` returns `PARAM_INVALID` for the local list and the remote list before pairing.
 
 1. **D2D**: compare device with device only. Sort candidates by `link_priority`, then take the first pair that matches.
    - A non-empty `dst_eid` is PEER2PEER (mesh direct).
