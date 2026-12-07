@@ -61,7 +61,7 @@ class KvBenchmarkProcessCountTest(unittest.TestCase):
         with (
             patch.object(platform_detect, "find_npu_smi", return_value="npu-smi"),
             patch.object(
-                platform_detect, "detect_platform_from_npu_smi", return_value="a3"
+                platform_detect, "collect_npu_smi_info_text", return_value="Ascend910"
             ),
         ):
             self.assertEqual(KV.detect_platform_for_kv(None), "a3")

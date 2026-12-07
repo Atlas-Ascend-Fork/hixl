@@ -31,6 +31,7 @@ usage() {
   echo "  --loops <N>             Repeat full block-step ladder per comm combo (default: 5)"
   echo "  --device-ids <LIST>     Device IDs, comma-separated (default: 0,1,2,3,4,5,6,7)"
   echo "  --platform <a2|a3|a5>   Skip npu-smi detection and use this platform"
+  echo "  --base-hixl-port <PORT> Communication benchmark base port (default: 17000)"
   echo "  --target-host <IP>      Deprecated. Use run_comm_benchmark.py --role for dual-machine mode."
   echo "  --skip-comm             Skip communication benchmarks"
   echo "  --skip-kv               Skip KV cache benchmarks"
@@ -62,6 +63,7 @@ LOOPS=5
 DEVICE_IDS="0,1,2,3,4,5,6,7"
 PLATFORM=""
 TARGET_HOST="127.0.0.1"
+BASE_HIXL_PORT=17000
 SKIP_COMM=""
 SKIP_KV=""
 OUTPUT=""
@@ -108,6 +110,12 @@ while [ $# -gt 0 ]; do
     --platform=*)
       require_nonempty_eq_value "--platform=" "${1#*=}"
       PLATFORM="${1#*=}"; shift ;;
+    --base-hixl-port)
+      require_option_value "$1" "$#" "${2:-}"
+      BASE_HIXL_PORT="$2"; shift 2 ;;
+    --base-hixl-port=*)
+      require_nonempty_eq_value "--base-hixl-port=" "${1#*=}"
+      BASE_HIXL_PORT="${1#*=}"; shift ;;
     --target-host)
       require_option_value "$1" "$#" "${2:-}"
       TARGET_HOST="$2"; shift 2 ;;
@@ -173,6 +181,7 @@ fi
 
 # Build Python args
 PY_ARGS=(--loops "${LOOPS}" --device_ids "${DEVICE_IDS}")
+PY_ARGS+=(--base_hixl_port "${BASE_HIXL_PORT}")
 if [ -n "$PLATFORM" ]; then
   PY_ARGS+=(--platform "${PLATFORM}")
 fi

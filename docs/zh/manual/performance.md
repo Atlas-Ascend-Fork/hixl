@@ -73,6 +73,9 @@ bash benchmarks/run_all_bench.sh --loops 10 --device-ids 0,1,2,3,4,5,6,7
 # 指定平台
 bash benchmarks/run_all_bench.sh --platform a3
 
+# 设置通信 Benchmark 的起始端口（默认 17000）
+bash benchmarks/run_all_bench.sh --base-hixl-port 17000
+
 # 只跑通信或只跑 KV
 bash benchmarks/run_all_bench.sh --skip-kv
 bash benchmarks/run_all_bench.sh --skip-comm

@@ -73,6 +73,9 @@ bash benchmarks/run_all_bench.sh --loops 10 --device-ids 0,1,2,3,4,5,6,7
 # Specify the platform
 bash benchmarks/run_all_bench.sh --platform a3
 
+# Set the communication benchmark base port (default: 17000)
+bash benchmarks/run_all_bench.sh --base-hixl-port 17000
+
 # Run only communication, or only KV
 bash benchmarks/run_all_bench.sh --skip-kv
 bash benchmarks/run_all_bench.sh --skip-comm

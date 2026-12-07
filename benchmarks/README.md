@@ -71,6 +71,9 @@ bash benchmarks/run_all_bench.sh --loops 10 --device-ids 0,1,2,3,4,5,6,7
 # 跳过 npu-smi，强制指定平台
 bash benchmarks/run_all_bench.sh --platform a3
 
+# 设置通信 Benchmark 的起始端口（默认 17000）
+bash benchmarks/run_all_bench.sh --base-hixl-port 17000
+
 # 指定 perf.md 输出路径
 bash benchmarks/run_all_bench.sh --output /tmp/perf.md
 

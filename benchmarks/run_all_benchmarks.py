@@ -52,6 +52,7 @@ TRANSPORTS_A2 = ['hccs', 'roce']
 TRANSPORTS_A3 = ['hccs', 'roce', 'fabric_mem']
 TRANSPORTS_A5 = ['roce', 'uboe', 'ub_rtp', 'ub']
 BLOCK_SIZES = '16K:2M'
+MAX_TCP_PORT = 65535
 KV_MODELS = ['deepseek-r1', 'glm5', 'deepseek-v4']
 
 
@@ -278,6 +279,32 @@ def _comm_combo_iter(platform_id: str):
         yield transport, im, tm, op
 
 
+def _supported_comm_combos(platform_id: str):
+    for combo in _comm_combo_iter(platform_id):
+        transport, im, tm, _op = combo
+        if transport != 'hccs' or _hccs_supports_combo(platform_id, im, tm):
+            yield combo
+
+
+def _max_comm_hixl_port_offset(platform_id: str) -> int:
+    # Each supported combo uses a pair of ports (base + 2k, base + 2k + 1).
+    # The last combo starts at 2 * (N - 1), so the reserved span is 2 * (N - 1) + 1.
+    supported_count = sum(1 for _ in _supported_comm_combos(platform_id))
+    return max(0, 2 * (supported_count - 1) + 1)
+
+
+def _validate_base_hixl_port(base_port: int, platform_id: str) -> None:
+    max_port = MAX_TCP_PORT
+    port_offset = _max_comm_hixl_port_offset(platform_id)
+    last_port = base_port + port_offset
+    if not 1 <= base_port <= max_port or last_port > max_port:
+        highest_valid_base = max_port - port_offset
+        raise ValueError(
+            f'{base_port} must be in 1..{highest_valid_base} for {platform_id}; '
+            f'the communication suite uses ports through base_hixl_port + {port_offset}'
+        )
+
+
 def _parse_device_ids(value: str) -> list[int]:
     parts = [part.strip() for part in value.split(',')]
     if any(not part.isascii() or not part.isdecimal() for part in parts):
@@ -308,7 +335,12 @@ def parse_all_benchmark_args() -> argparse.Namespace:
         choices=['a2', 'a3', 'a5'],
         help='Skip npu-smi detection and use this platform.',
     )
-    parser.add_argument('--base_hixl_port', type=int, default=17000)
+    parser.add_argument(
+        '--base_hixl_port',
+        type=int,
+        default=17000,
+        help='Communication benchmark base port (default: 17000).',
+    )
     parser.add_argument(
         '--target_host',
         type=str,
@@ -345,13 +377,6 @@ def _validate_args(args: argparse.Namespace, devs: list[int]) -> int | None:
 
 def _run_one_comm_combo(args, platform_id: str, devs: list[int], comm_bin: str, port_offset: int) -> bool:
     transport, im, tm, op = args.combo
-    direction = _compute_direction(im, tm, op)
-    if transport == 'hccs' and not _hccs_supports_combo(platform_id, im, tm):
-        log.info(
-            f'[SKIP] {direction} transport=hccs not supported on this platform '
-            '(A2: HCCS D2D only; A3: add H2rD|rD2H; A5/Ascend950: no HCCS)'
-        )
-        return False
     hixl_opts = args.hixl_option or None
     comm_output = BENCHMARKS_DIR / 'comm_benchmark' / 'output'
     return run_combo(
@@ -385,12 +410,8 @@ def run_comm_suite(args: argparse.Namespace, platform_id: str, devs: list[int]) 
     comm_ok = 0
     comm_total = 0
     port_offset = 0
-    for combo in _comm_combo_iter(platform_id):
+    for combo in _supported_comm_combos(platform_id):
         args.combo = combo
-        transport, im, tm, _op = combo
-        if transport == 'hccs' and not _hccs_supports_combo(platform_id, im, tm):
-            _run_one_comm_combo(args, platform_id, devs, comm_bin, port_offset)
-            continue
         if _run_one_comm_combo(args, platform_id, devs, comm_bin, port_offset):
             comm_ok += 1
         comm_total += 1
@@ -435,6 +456,11 @@ def main() -> int:
     log.info(f'[INFO] Platform: {platform_id}, transports: {_transports_for_platform(platform_id)}')
     comm_ok = 0
     if not args.skip_comm:
+        try:
+            _validate_base_hixl_port(args.base_hixl_port, platform_id)
+        except ValueError as exc:
+            log.error(f'[ERROR] Invalid --base_hixl_port: {exc}')
+            return 1
         comm_ok, _ = run_comm_suite(args, platform_id, devs)
     kv_ok = 0
     if not args.skip_kv:

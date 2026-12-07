@@ -71,6 +71,9 @@ bash benchmarks/run_all_bench.sh --loops 10 --device-ids 0,1,2,3,4,5,6,7
 # Skip npu-smi and force platform
 bash benchmarks/run_all_bench.sh --platform a3
 
+# Set the communication benchmark base port (default: 17000)
+bash benchmarks/run_all_bench.sh --base-hixl-port 17000
+
 # Custom perf.md output path
 bash benchmarks/run_all_bench.sh --output /tmp/perf.md
 

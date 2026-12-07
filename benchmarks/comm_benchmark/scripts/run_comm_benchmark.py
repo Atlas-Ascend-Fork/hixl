@@ -69,6 +69,7 @@ TRANSPORTS_A2 = ['hccs', 'roce']
 TRANSPORTS_A3 = ['hccs', 'roce', 'fabric_mem']
 TRANSPORTS_A5 = ['roce', 'uboe', 'ub_rtp', 'ub']
 DEFAULT_BLOCK_SIZES = '16K:2M'
+MAX_TCP_PORT = 65535
 DEFAULT_TCP_ACCEPT_WAIT_SINGLE = 30
 DEFAULT_TCP_ACCEPT_WAIT_ALL = 300
 DEFAULT_INTER_RUN_DELAY_SEC = 3
@@ -1320,6 +1321,21 @@ def validate_single_mode_counts(target_count: int, initiator_count: int, device_
     return (target_count, initiator_count)
 
 
+def validate_single_mode_hixl_ports(base_port: int, target_count: int, initiator_count: int) -> bool:
+    # Single-machine mode uses local HIXL ports base_port..base_port+endpoint_count-1.
+    # Validate the whole range before launching any subprocess.
+    endpoint_count = target_count + initiator_count
+    last_port = base_port + endpoint_count - 1
+    if 1 <= base_port <= MAX_TCP_PORT and last_port <= MAX_TCP_PORT:
+        return True
+    highest_valid_base = MAX_TCP_PORT - endpoint_count + 1
+    log.error(
+        f'[ERROR] Invalid --base_hixl_port:{base_port}; this topology uses {endpoint_count} '
+        f'local HIXL ports, so the valid base range is 1..{highest_valid_base}'
+    )
+    return False
+
+
 def target_peer_count(pattern: str, initiator_count: int) -> int:
     return initiator_count if pattern == 'many_to_one' else 1
 
@@ -1504,6 +1520,10 @@ def launch(args):
         log.error(f'[ERROR] bench binary not found: {bench_bin}')
         log.error('[ERROR] Build with: bash build.sh --examples')
         return -1
+    if args.role is None:
+        counts = infer_single_mode_counts(args.pattern, devices, args.num_targets, args.num_initiators)
+        if counts is None or not validate_single_mode_hixl_ports(args.base_hixl_port, *counts):
+            return -1
     return _launch_by_role(LaunchDispatchSpec(args, bench_bin, devices, run_plan, single_bench_types, gate_soc))
 
 

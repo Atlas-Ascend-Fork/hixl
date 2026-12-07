@@ -43,9 +43,10 @@ def _run_npu_smi(npu_smi: str, args: list[str]) -> str:
     return (result.stdout or '') + (result.stderr or '')
 
 
-def collect_npu_smi_info_text() -> str:
+def collect_npu_smi_info_text(npu_smi: str | None = None) -> str:
     """Run npu-smi info (and board fallback); return all captured output."""
-    npu_smi = find_npu_smi()
+    if npu_smi is None:
+        npu_smi = find_npu_smi()
     if npu_smi is None:
         return ''
     text = _run_npu_smi(npu_smi, ['info'])
@@ -95,9 +96,11 @@ def detect_platform(platform_override: str | None = None) -> str:
             log.info(f'[INFO] Using platform from --platform: {platform_id}')
             return platform_id
         raise ValueError(f'Invalid --platform {platform_override!r}; expected a2, a3, or a5')
-    if find_npu_smi() is None:
+    npu_smi = find_npu_smi()
+    if npu_smi is None:
         return prompt_platform('[WARN] npu-smi not found or not executable')
-    platform_id = detect_platform_from_npu_smi()
+    text = collect_npu_smi_info_text(npu_smi)
+    platform_id = classify_platform_from_npu_smi_output(text)
     if platform_id == 'a5':
         log.info('[INFO] Detected A5 (Ascend950) from npu-smi info')
         return platform_id
@@ -107,6 +110,6 @@ def detect_platform(platform_override: str | None = None) -> str:
     if platform_id == 'a3':
         log.info('[INFO] Detected A3 (Ascend910) from npu-smi info')
         return platform_id
-    snippet = collect_npu_smi_info_text().strip().replace('\n', ' ')[:240]
+    snippet = text.strip().replace('\n', ' ')[:240]
     detail = f' snippet={snippet!r}' if snippet else ''
     return prompt_platform(f'[WARN] Could not detect platform from npu-smi info.{detail}')
