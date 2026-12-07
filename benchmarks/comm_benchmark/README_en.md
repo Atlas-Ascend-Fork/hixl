@@ -180,7 +180,6 @@ timing but delays the next transfer, so use separate performance and correctness
 |---|---|---|---|---|
 | **A2** | D2rD, rD2D | All 8 directions | Not supported | Not supported |
 | **A3** | D2rD, rD2D, H2rD, rD2H | All 8 directions | All 8 directions | Not supported |
-
 | **A5** | Not supported | All 8 directions (needs `--host_roce_ip`) | Not supported | All 8 directions |
 
 Transports expanded by dual-machine `--transport=all`:
