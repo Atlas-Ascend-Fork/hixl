@@ -540,6 +540,57 @@ TEST(CommEntityManagerTest, IdleFsmThreadDoesNotBusySpin) {
   llm::MockMmpaForHcclApi::Reset();
 }
 
+class CountingEntity : public llm::CommEntity {
+ public:
+  using llm::CommEntity::CommEntity;
+  ge::Status Finalize(bool force = false) override {
+    (void)force;
+    ++finalize_calls;
+    return ge::SUCCESS;
+  }
+  int finalize_calls{0};
+};
+
+TEST(CommEntityManagerTest, DestroyEntityReclaimsEntitiesOfSameCluster) {
+  llm::CommEntityManager manager;
+  auto first = std::make_shared<llm::CommEntity>(0U, 1U, 0U, 0U, 0U);
+  auto second = std::make_shared<llm::CommEntity>(2U, 1U, 0U, 0U, 0U);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(manager.AddEntity(1U, first), ge::SUCCESS);
+  EXPECT_EQ(manager.AddEntity(1U, second), ge::SUCCESS);
+  // 同一 cluster 的两个 entity 都保留在 entity_map_（cluster 映射仅指向最新）
+  EXPECT_EQ(manager.GetEntitySize(), 2U);
+  EXPECT_EQ(manager.DestroyEntity(1U), ge::SUCCESS);
+  // 全部回收，不留下无法按 cluster 触达的孤儿
+  EXPECT_EQ(manager.GetEntitySize(), 0U);
+}
+
+TEST(CommEntityManagerTest, DeleteEntitiesKeepsLiveMappingForSameCluster) {
+  llm::CommEntityManager manager;
+  auto destroyed = std::make_shared<llm::CommEntity>(0U, 1U, 0U, 0U, 0U);
+  auto live = std::make_shared<llm::CommEntity>(2U, 1U, 0U, 0U, 0U);
+  ASSERT_NE(destroyed, nullptr);
+  ASSERT_NE(live, nullptr);
+  destroyed->MarkEntityDestroyed();
+  live->MarkEntityIdle();
+  EXPECT_EQ(manager.AddEntity(1U, destroyed), ge::SUCCESS);
+  EXPECT_EQ(manager.AddEntity(1U, live), ge::SUCCESS);
+  manager.DeleteEntities();
+  EXPECT_EQ(manager.GetEntitySize(), 1U);
+  EXPECT_EQ(manager.GetEntityByRemoteClusterId(1U), live);
+}
+
+TEST(CommEntityManagerTest, DestroyEntitySkipsAlreadyDestroyedEntity) {
+  llm::CommEntityManager manager;
+  auto destroyed = std::make_shared<CountingEntity>(0U, 1U, 0U, 0U, 0U);
+  destroyed->MarkEntityDestroyed();
+  EXPECT_EQ(manager.AddEntity(1U, destroyed), ge::SUCCESS);
+  EXPECT_EQ(manager.DestroyEntity(1U), ge::SUCCESS);
+  EXPECT_EQ(destroyed->finalize_calls, 0);
+  EXPECT_EQ(manager.GetEntitySize(), 0U);
+}
+
 TEST_F(DataCacheEngineTest, InitializeMemoryPool_Failed) {
   DataCacheEngine cache_engine;
   CacheManager cache_manager;

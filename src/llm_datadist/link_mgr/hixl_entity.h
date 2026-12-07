@@ -23,8 +23,11 @@ struct CacheTableInfo {
 
 class HixlEntity : public CommEntity {
  public:
-  HixlEntity(const std::string &remote_ip, uint32_t remote_port, hixl::Engine *engine)
-      : CommEntity(0U, 0U, 0U, 0U, 0U), remote_ip_(remote_ip), remote_port_(remote_port), engine_(engine) {}
+  HixlEntity(const std::string &remote_ip, uint32_t remote_port, uint64_t peer_cluster_id, hixl::Engine *engine)
+      : CommEntity(0U, peer_cluster_id, 0U, 0U, 0U),
+        remote_ip_(remote_ip),
+        remote_port_(remote_port),
+        engine_(engine) {}
   ~HixlEntity() override = default;
   ge::Status Initialize(int32_t timeout_ms);
   ge::Status Finalize(bool force = false) override;

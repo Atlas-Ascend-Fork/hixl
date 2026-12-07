@@ -157,7 +157,13 @@ ge::Status CacheManager::RegisterCacheEntry(int64_t cache_id, const std::vector<
     std::lock_guard<std::mutex> lk(mu_);
     AddCacheIndices(cache_entry, cache_id, cache_keys);
     cache_id_to_entry_[cache_id] = std::move(cache_entry);
-    LLM_CHK_STATUS_RET(UpdateCacheTable(), "Failed to update cache table");
+    const auto ret = UpdateCacheTable();
+    if (ret != ge::SUCCESS) {
+      RemoveCacheIndices(cache_id);
+      cache_id_to_entry_.erase(cache_id);
+      LLM_CHK_STATUS(ret, "Failed to update cache table, rollback cache entry, cache_id = %ld.", cache_id);
+      return ret;
+    }
   }
   return ge::SUCCESS;
 }
@@ -216,7 +222,13 @@ ge::Status CacheManager::Allocate(int64_t cache_id, const CacheDesc &cache_desc,
                             "cache_id %ld already exists", cache_id);
     AddCacheIndices(cache_entry, cache_id, cache_keys);
     cache_id_to_entry_[cache_id] = std::move(cache_entry);
-    LLM_CHK_STATUS_RET(UpdateCacheTable(), "Failed to update cache table");
+    const auto ret = UpdateCacheTable();
+    if (ret != ge::SUCCESS) {
+      RemoveCacheIndices(cache_id);
+      cache_id_to_entry_.erase(cache_id);
+      LLM_CHK_STATUS(ret, "Failed to update cache table, rollback cache entry, cache_id = %ld.", cache_id);
+      return ret;
+    }
   }
   cache.cache_id = cache_id;
   (void)cache.per_device_tensor_addrs.emplace_back(std::move(tensor_addresses));

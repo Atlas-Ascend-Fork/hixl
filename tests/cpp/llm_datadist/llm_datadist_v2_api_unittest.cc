@@ -98,6 +98,76 @@ inline KvCacheTestContext SetupKvCachesAndLink(LlmDataDist &llm_datadist_d, LlmD
   return ctx;
 }
 
+inline ClusterInfo MakeLoopbackClusterInfo() {
+  IpInfo ip_info;
+  ip_info.ip = "127.0.0.1";
+  ip_info.port = 26000;
+  ClusterInfo cluster_info;
+  cluster_info.local_ip_infos = {ip_info};
+  cluster_info.remote_ip_infos = {ip_info};
+  return cluster_info;
+}
+
+template <typename Fn>
+void RunPushRangeCases(const Fn &run) {
+  // test default range and tensor num
+  run({}, true);
+  // test appointed range and tensor num
+  run({{0, 1}, {0, 1}, 1, {}}, true);
+  run({{0, 1}, {0, 1}, 2, {}}, true);
+  run({{0, 1}, {0, 1}, 7, {}}, false);
+  run({{0, 1}, {0, 1}, 17, {}}, false);
+  // test invalid range and tensor num
+  run({{-2, 0}, {0, 1}, 2, {}}, false);
+  run({{0, 1}, {0, 3}, 2, {}}, false);
+  run({{4, 5}, {0, 1}, 2, {}}, false);
+  run({{0, 1}, {4, 5}, 2, {}}, false);
+  // test one-sided ranges: push normalizes a default dst to the src range
+  run({{0, 0}, {-1, -1}, 2, {}}, true);
+  run({{0, 1}, {-1, -1}, 2, {}}, true);
+  run({{-1, -1}, {0, 0}, 2, {}}, false);
+  run({{-1, 0}, {0, 0}, 2, {}}, false);
+}
+
+template <typename Fn>
+void RunPullRangeCases(const Fn &run) {
+  run({}, true);
+  run({{0, 1}, {0, 1}, 2, {}}, true);
+  run({{0, 1}, {0, 1}, 1, {}}, true);
+  run({{0, 1}, {0, 1}, 2, {}}, true);
+  run({{0, 1}, {0, 1}, 7, {}}, false);
+  run({{0, 1}, {0, 1}, 17, {}}, false);
+  run({{0, 1}, {0, 2}, 2, {}}, false);
+  run({{-2, 1}, {0, 1}, 2, {}}, false);
+  // test one-sided or partial ranges
+  run({{0, 0}, {-1, -1}, 2, {}}, false);
+  run({{-1, -1}, {0, 0}, 2, {}}, false);
+  run({{0, 0}, {-1, 0}, 2, {}}, false);
+}
+
+inline void InitAndExpectLinkFailureWithLocalCommRes(const std::string &prompt_local_comm_res,
+                                                     const std::string &decoder_local_comm_res) {
+  LlmDataDist llm_datadist_p(1U, LlmRole::kPrompt);
+  std::map<AscendString, AscendString> options_p;
+  options_p[llm_datadist::OPTION_LISTEN_IP_INFO] = "127.0.0.1:26000";
+  options_p[llm_datadist::OPTION_DEVICE_ID] = "0";
+  options_p["llm.LocalCommRes"] = prompt_local_comm_res.c_str();
+  EXPECT_EQ(llm_datadist_p.Initialize(options_p), SUCCESS);
+
+  LlmDataDist llm_datadist_d(2U, LlmRole::kDecoder);
+  std::map<AscendString, AscendString> options_d;
+  options_d[llm_datadist::OPTION_DEVICE_ID] = "1";
+  options_d["llm.LocalCommRes"] = decoder_local_comm_res.c_str();
+  EXPECT_EQ(llm_datadist_d.Initialize(options_d), SUCCESS);
+
+  const ClusterInfo cluster_info = MakeLoopbackClusterInfo();
+  std::vector<ge::Status> rets;
+  EXPECT_NE(llm_datadist_d.LinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
+
+  llm_datadist_p.Finalize();
+  llm_datadist_d.Finalize();
+}
+
 TEST_F(LlmDataDistUTest, TestLocalCommResA2) {
   LlmDataDist llm_datadist_p(1U, LlmRole::kPrompt);
   LlmDataDist llm_datadist_d(2U, LlmRole::kDecoder);
@@ -339,12 +409,8 @@ TEST_F(LlmDataDistUTest, TestLocalCommResA3LinkFailed) {
 }
 
 TEST_F(LlmDataDistUTest, TestLocalCommResInvalidJson) {
-  LlmDataDist llm_datadist_p(1U, LlmRole::kPrompt);
-  std::map<AscendString, AscendString> options_p;
-  options_p[llm_datadist::OPTION_LISTEN_IP_INFO] = "127.0.0.1:26000";
-  options_p[llm_datadist::OPTION_DEVICE_ID] = "0";
   // invalid json
-  options_p["llm.LocalCommRes"] = R"(
+  const std::string prompt_res = R"(
     {
       "server_count": "1",
       "server_list": [{
@@ -358,13 +424,7 @@ TEST_F(LlmDataDistUTest, TestLocalCommResInvalidJson) {
       "version": "1.0"
     }
     )";
-
-  EXPECT_EQ(llm_datadist_p.Initialize(options_p), SUCCESS);
-
-  LlmDataDist llm_datadist_d(2U, LlmRole::kDecoder);
-  std::map<AscendString, AscendString> options_d;
-  options_d[llm_datadist::OPTION_DEVICE_ID] = "1";
-  options_d["llm.LocalCommRes"] = R"(
+  const std::string decoder_res = R"(
     {
       "server_count": "1",
       "server_list": [{
@@ -378,30 +438,12 @@ TEST_F(LlmDataDistUTest, TestLocalCommResInvalidJson) {
       "version": "1.0"
     }
     )";
-
-  EXPECT_EQ(llm_datadist_d.Initialize(options_d), SUCCESS);
-
-  // link
-  ClusterInfo cluster_info;
-  IpInfo ip_info;
-  ip_info.ip = "127.0.0.1";
-  ip_info.port = 26000;
-  cluster_info.local_ip_infos = {ip_info};
-  cluster_info.remote_ip_infos = {ip_info};
-  std::vector<ge::Status> rets;
-  EXPECT_NE(llm_datadist_d.LinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
-
-  llm_datadist_p.Finalize();
-  llm_datadist_d.Finalize();
+  InitAndExpectLinkFailureWithLocalCommRes(prompt_res, decoder_res);
 }
 
 TEST_F(LlmDataDistUTest, TestLocalCommResInvalidVersion) {
-  LlmDataDist llm_datadist_p(1U, LlmRole::kPrompt);
-  std::map<AscendString, AscendString> options_p;
-  options_p[llm_datadist::OPTION_LISTEN_IP_INFO] = "127.0.0.1:26000";
-  options_p[llm_datadist::OPTION_DEVICE_ID] = "0";
   // invalid version != 1.0 && != 1.2
-  options_p["llm.LocalCommRes"] = R"(
+  const std::string prompt_res = R"(
     {
       "server_count": "1",
       "server_list": [{
@@ -415,13 +457,7 @@ TEST_F(LlmDataDistUTest, TestLocalCommResInvalidVersion) {
       "version": "1.9"
     }
     )";
-
-  EXPECT_EQ(llm_datadist_p.Initialize(options_p), SUCCESS);
-
-  LlmDataDist llm_datadist_d(2U, LlmRole::kDecoder);
-  std::map<AscendString, AscendString> options_d;
-  options_d[llm_datadist::OPTION_DEVICE_ID] = "1";
-  options_d["llm.LocalCommRes"] = R"(
+  const std::string decoder_res = R"(
     {
       "server_count": "1",
       "server_list": [{
@@ -435,21 +471,7 @@ TEST_F(LlmDataDistUTest, TestLocalCommResInvalidVersion) {
       "version": "1.9"
     }
     )";
-
-  EXPECT_EQ(llm_datadist_d.Initialize(options_d), SUCCESS);
-
-  // link
-  ClusterInfo cluster_info;
-  IpInfo ip_info;
-  ip_info.ip = "127.0.0.1";
-  ip_info.port = 26000;
-  cluster_info.local_ip_infos = {ip_info};
-  cluster_info.remote_ip_infos = {ip_info};
-  std::vector<ge::Status> rets;
-  EXPECT_NE(llm_datadist_d.LinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
-
-  llm_datadist_p.Finalize();
-  llm_datadist_d.Finalize();
+  InitAndExpectLinkFailureWithLocalCommRes(prompt_res, decoder_res);
 }
 
 TEST_F(LlmDataDistUTest, RegisterKvCache) {
@@ -616,12 +638,7 @@ TEST_F(LlmDataDistUTest, TestPushWithRangeAndTensorNumV2) {
   auto p_setup = SetupKvCache(llm_datadist_p, kv_desc);
 
   // link clusters
-  IpInfo ip_info;
-  ip_info.ip = "127.0.0.1";
-  ip_info.port = 26000;
-  ClusterInfo cluster_info;
-  cluster_info.local_ip_infos = {ip_info};
-  cluster_info.remote_ip_infos = {ip_info};
+  const ClusterInfo cluster_info = MakeLoopbackClusterInfo();
   std::vector<ge::Status> rets;
   EXPECT_EQ(llm_datadist_d.LinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
 
@@ -639,19 +656,7 @@ TEST_F(LlmDataDistUTest, TestPushWithRangeAndTensorNumV2) {
       EXPECT_NE(llm_datadist_p.PushKvCache(src_cache, dst_cache_index, 0, -1, ep), ge::SUCCESS);
     }
   };
-
-  // test default range and tensor num
-  TestPush({}, true);
-  // test appointed range and tensor num
-  TestPush({{0, 1}, {0, 1}, 1, {}}, true);
-  TestPush({{0, 1}, {0, 1}, 2, {}}, true);
-  TestPush({{0, 1}, {0, 1}, 7, {}}, false);
-  TestPush({{0, 1}, {0, 1}, 17, {}}, false);
-  // test invalid range and tensor num
-  TestPush({{-2, 0}, {0, 1}, 2, {}}, false);
-  TestPush({{0, 1}, {0, 3}, 2, {}}, false);
-  TestPush({{4, 5}, {0, 1}, 2, {}}, false);
-  TestPush({{0, 1}, {4, 5}, 2, {}}, false);
+  RunPushRangeCases(TestPush);
 
   // cleanup
   EXPECT_EQ(llm_datadist_d.UnlinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
@@ -678,12 +683,7 @@ TEST_F(LlmDataDistUTest, TestPullWithRangeAndTensorNumV2) {
   auto p_setup = SetupKvCache(llm_datadist_p, kv_desc);
 
   // link clusters
-  IpInfo ip_info;
-  ip_info.ip = "127.0.0.1";
-  ip_info.port = 26000;
-  ClusterInfo cluster_info;
-  cluster_info.local_ip_infos = {ip_info};
-  cluster_info.remote_ip_infos = {ip_info};
+  const ClusterInfo cluster_info = MakeLoopbackClusterInfo();
   std::vector<ge::Status> rets;
   EXPECT_EQ(llm_datadist_d.LinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
 
@@ -701,15 +701,7 @@ TEST_F(LlmDataDistUTest, TestPullWithRangeAndTensorNumV2) {
       EXPECT_NE(llm_datadist_d.PullKvBlocks(cache_index, dst_cache, {0U, 1U}, {0U, 1U}, ep), ge::SUCCESS);
     }
   };
-
-  TestPull({}, true);
-  TestPull({{0, 1}, {0, 1}, 2, {}}, true);
-  TestPull({{0, 1}, {0, 1}, 1, {}}, true);
-  TestPull({{0, 1}, {0, 1}, 2, {}}, true);
-  TestPull({{0, 1}, {0, 1}, 7, {}}, false);
-  TestPull({{0, 1}, {0, 1}, 17, {}}, false);
-  TestPull({{0, 1}, {0, 2}, 2, {}}, false);
-  TestPull({{-2, 1}, {0, 1}, 2, {}}, false);
+  RunPullRangeCases(TestPull);
 
   // cleanup
   EXPECT_EQ(llm_datadist_d.UnlinkLlmClusters({cluster_info}, rets), ge::SUCCESS);

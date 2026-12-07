@@ -144,7 +144,7 @@ ge::Status HixlTransferEngine::LinkCluster(const ClusterInfo &cluster, int32_t t
   uint32_t remote_port = static_cast<uint32_t>(cluster.remote_ip_infos[0].port);
   LLMLOGI("Start to link cluster, remote cluster_id:%lu, remote info %s:%u, timeout:%d ms.", cluster.remote_cluster_id,
           remote_ip_str.c_str(), remote_port, timeout);
-  auto entity = llm::MakeShared<HixlEntity>(remote_ip_str, remote_port, engine_.get());
+  auto entity = llm::MakeShared<HixlEntity>(remote_ip_str, remote_port, cluster.remote_cluster_id, engine_.get());
   LLM_CHECK_NOTNULL(entity);
   auto mem_info_ptr =
       MakeUnique<EntityMemInfo>(true, comm_entity_manager_->GetHostRegPool(), comm_entity_manager_->GetDeviceRegPool());

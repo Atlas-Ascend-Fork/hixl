@@ -353,6 +353,9 @@ int8_t *CommEntity::GetCacheInfoFlag() const {
 }
 
 void CommEntity::ClearReqFlag() const {
+  if (info_.local_req_flag_ptr == nullptr) {
+    return;
+  }
   int8_t *ptr = PtrToPtr<void, int8_t>(info_.local_req_flag_ptr);
   *ptr = 0;
 }

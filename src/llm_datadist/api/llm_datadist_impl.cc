@@ -85,6 +85,17 @@ Status CheckKvCacheExtParam(const KvCacheExtParam &ext_param, bool check_range_s
                            ext_param.dst_layer_range.first <= ext_param.dst_layer_range.second),
                           ge::LLM_PARAM_INVALID, "Invalid dst layer:[%d,%d], layer need >= -1, and first <= second.",
                           ext_param.dst_layer_range.first, ext_param.dst_layer_range.second);
+  const bool src_is_default = ext_param.src_layer_range.first == -1 && ext_param.src_layer_range.second == -1;
+  const bool dst_is_default = ext_param.dst_layer_range.first == -1 && ext_param.dst_layer_range.second == -1;
+  const bool src_is_set = ext_param.src_layer_range.first >= 0 && ext_param.src_layer_range.second >= 0;
+  const bool dst_is_set = ext_param.dst_layer_range.first >= 0 && ext_param.dst_layer_range.second >= 0;
+  LLM_CHK_BOOL_RET_STATUS(
+      (src_is_default || src_is_set) && (dst_is_default || dst_is_set) && (src_is_default == dst_is_default),
+      ge::LLM_PARAM_INVALID,
+      "src_layer_range and dst_layer_range must be both default or both explicitly set, "
+      "src layer:[%d,%d], dst layer:[%d,%d].",
+      ext_param.src_layer_range.first, ext_param.src_layer_range.second, ext_param.dst_layer_range.first,
+      ext_param.dst_layer_range.second);
   LLM_CHK_BOOL_RET_STATUS((ext_param.tensor_num_per_layer > 0), ge::LLM_PARAM_INVALID,
                           "Invalid tensor_num_per_layer:[%u], tensor_num_per_layer need > 0.",
                           static_cast<uint32_t>(ext_param.tensor_num_per_layer));
@@ -94,6 +105,17 @@ Status CheckKvCacheExtParam(const KvCacheExtParam &ext_param, bool check_range_s
                             ge::LLM_PARAM_INVALID, "src_layer_range should keep the same size as dst_layer_range.");
   }
   return LLM_SUCCESS;
+}
+
+KvCacheExtParam NormalizePushExtParam(const KvCacheExtParam &in) {
+  KvCacheExtParam out = in;
+  const bool src_is_set = out.src_layer_range.first >= 0 && out.src_layer_range.second >= 0;
+  const bool dst_is_default = out.dst_layer_range.first == -1 && out.dst_layer_range.second == -1;
+  if (src_is_set && dst_is_default) {
+    out.dst_layer_range = out.src_layer_range;
+    LLMLOGW("dst_layer_range is default, use src_layer_range as the same layers.");
+  }
+  return out;
 }
 
 static int32_t GetCacheMaxLayer(const Cache &cache, const KvCacheExtParam &ext_param) {
@@ -252,7 +274,7 @@ Status LlmDataDist::LlmDataDistImpl::PullKvBlocks(const CacheIndex &src_cache_in
                           "invalid src_cache_index.batch_index (%u), only 0 is supported in pull block",
                           src_cache_index.batch_index);
 
-  LLM_CHK_STATUS_RET(CheckKvCacheExtParam(dst_param));
+  LLM_CHK_STATUS_RET(CheckKvCacheExtParam(dst_param, true));
 
   pull_cache_param.prompt_blocks = src_blocks;
   pull_cache_param.decoder_blocks = dst_blocks;
@@ -268,7 +290,7 @@ Status LlmDataDist::LlmDataDistImpl::PullKvCache(const CacheIndex &src_cache_ind
   LLM_CHK_BOOL_RET_STATUS((size == -1) || (size > 0), LLM_PARAM_INVALID, "Invalid size (%ld), size must = -1 or > 0",
                           size);
 
-  LLM_CHK_STATUS_RET(CheckKvCacheExtParam(ext_param));
+  LLM_CHK_STATUS_RET(CheckKvCacheExtParam(ext_param, true));
 
   llm::PullCacheParam pull_cache_param{};
   pull_cache_param.batch_index = batch_index;
@@ -344,11 +366,12 @@ Status LlmDataDist::LlmDataDistImpl::PushKvCache(const Cache &src_cache, const C
                           "Only support push to device cache");
   LLM_CHK_BOOL_RET_STATUS((size == -1), LLM_PARAM_INVALID, "Invalid size (%ld), size only support -1 currently.", size);
 
-  LLM_CHK_STATUS_RET(CheckKvCacheExtParam(ext_param, true));
-  LLM_CHK_BOOL_RET_STATUS(((ext_param.src_layer_range.first >= 0) ||
-                           (ext_param.src_layer_range.first == -1 && src_cache.cache_desc.num_tensors > 0)),
+  const auto normalized_param = NormalizePushExtParam(ext_param);
+  LLM_CHK_STATUS_RET(CheckKvCacheExtParam(normalized_param, true));
+  LLM_CHK_BOOL_RET_STATUS(((normalized_param.src_layer_range.first >= 0) ||
+                           (normalized_param.src_layer_range.first == -1 && src_cache.cache_desc.num_tensors > 0)),
                           LLM_PARAM_INVALID, "Invalid src layer:%d, layer need >= 0 or -1 with valid num_tensors.",
-                          ext_param.src_layer_range.first);
+                          normalized_param.src_layer_range.first);
 
   constexpr uint64_t kCacheKeyByIdType = 2UL;
   llm::TransferCacheConfig transfer_cache_config{};
@@ -359,9 +382,9 @@ Status LlmDataDist::LlmDataDistImpl::PushKvCache(const Cache &src_cache, const C
   transfer_cache_config.model_id_or_cache_id = dst_cache_index.cache_id;
   transfer_cache_config.dst_batch_index = static_cast<uint64_t>(dst_cache_index.batch_index);
   transfer_cache_config.type = kCacheKeyByIdType;
-  transfer_cache_config.tensor_num_per_layer = ext_param.tensor_num_per_layer;
+  transfer_cache_config.tensor_num_per_layer = normalized_param.tensor_num_per_layer;
   llm::TransferBlockConfig transfer_block_config{};
-  return PushData(src_cache, ext_param, transfer_cache_config, transfer_block_config);
+  return PushData(src_cache, normalized_param, transfer_cache_config, transfer_block_config);
 }
 
 Status LlmDataDist::LlmDataDistImpl::PushKvBlocks(const Cache &src_cache, const CacheIndex &dst_cache_index,
@@ -381,11 +404,12 @@ Status LlmDataDist::LlmDataDistImpl::PushKvBlocks(const Cache &src_cache, const 
                           "invalid dst_cache_index.batch_index (%u), only 0 is supported in push block",
                           dst_cache_index.batch_index);
 
-  LLM_CHK_STATUS_RET(CheckKvCacheExtParam(ext_param, true));
-  LLM_CHK_BOOL_RET_STATUS(((ext_param.src_layer_range.first >= 0) ||
-                           (ext_param.src_layer_range.first == -1 && src_cache.cache_desc.num_tensors > 0)),
+  const auto normalized_param = NormalizePushExtParam(ext_param);
+  LLM_CHK_STATUS_RET(CheckKvCacheExtParam(normalized_param, true));
+  LLM_CHK_BOOL_RET_STATUS(((normalized_param.src_layer_range.first >= 0) ||
+                           (normalized_param.src_layer_range.first == -1 && src_cache.cache_desc.num_tensors > 0)),
                           LLM_PARAM_INVALID, "Invalid src layer:%d, layer need >= 0, or -1 with valid num_tensors.",
-                          ext_param.src_layer_range.first);
+                          normalized_param.src_layer_range.first);
 
   constexpr uint64_t kCacheKeyByIdType = 2UL;
   llm::TransferCacheConfig transfer_cache_config{};
@@ -394,12 +418,12 @@ Status LlmDataDist::LlmDataDistImpl::PushKvBlocks(const Cache &src_cache, const 
   transfer_cache_config.dst_cache_id = dst_cache_index.cache_id;
   transfer_cache_config.model_id_or_cache_id = dst_cache_index.cache_id;
   transfer_cache_config.type = kCacheKeyByIdType;
-  transfer_cache_config.tensor_num_per_layer = ext_param.tensor_num_per_layer;
+  transfer_cache_config.tensor_num_per_layer = normalized_param.tensor_num_per_layer;
   llm::TransferBlockConfig transfer_block_config{};
   transfer_block_config.src_blocks = src_blocks;
   transfer_block_config.dst_blocks = dst_blocks;
 
-  return PushData(src_cache, ext_param, transfer_cache_config, transfer_block_config);
+  return PushData(src_cache, normalized_param, transfer_cache_config, transfer_block_config);
 }
 
 Status LlmDataDist::LlmDataDistImpl::RegisterKvCache(const CacheDesc &cache_desc, const std::vector<uint64_t> &addrs,

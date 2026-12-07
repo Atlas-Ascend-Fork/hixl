@@ -39,27 +39,40 @@ ge::Status CommEntityManager::AddEntity(uint64_t peer_cluster_id, EntityPtr enti
 ge::Status CommEntityManager::DestroyEntity(uint64_t peer_cluster_id) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto ret = ge::SUCCESS;
-  const auto &it = cluster_id_to_entity_id_.find(peer_cluster_id);
-  if (it != cluster_id_to_entity_id_.cend()) {
-    auto entity_id = it->second;
-    const auto entity_iter = entity_map_.find(entity_id);
-    if (entity_iter == entity_map_.cend()) {
-      cluster_id_to_entity_id_.erase(it);
-      LLMLOGW("Entity map not found, peer cluster id = %lu, entity id = %lu", peer_cluster_id, entity_id);
-      return ret;
+  bool found = false;
+  // cluster_id_to_entity_id_ 仅保留该 cluster 最近一次 AddEntity 的 entity;同一 cluster 在
+  // entity_map_ 中可能残留多个 entity（重复建链或多路径 AddEntity 覆盖）。这里回收该 cluster
+  // 的全部 entity,避免旧 entity 成为无法按 cluster 触达、资源不释放的孤儿。
+  for (auto it = entity_map_.begin(); it != entity_map_.end();) {
+    auto entity = it->second;
+    if (entity == nullptr || entity->GetClusterId() != peer_cluster_id) {
+      ++it;
+      continue;
     }
-    auto entity = entity_iter->second;
-    LLM_CHECK_NOTNULL(entity, "Entity is null, peer cluster id = %lu, entity id = %lu", peer_cluster_id, entity_id);
+    found = true;
+    if (entity->GetCurState() == FsmState::FSM_DESTROYED_STATE) {
+      if (start_service_) {
+        ++it;
+        continue;
+      }
+      it = entity_map_.erase(it);
+      continue;
+    }
     std::lock_guard<std::mutex> pull_lock(entity->GetPullMutex());
     auto entity_ret = entity->Finalize();
     ret = entity_ret != ge::SUCCESS ? entity_ret : ret;
     if (start_service_) {
       std::lock_guard<std::mutex> process_lock(entity->GetProcessMutex());
       entity->MarkEntityDestroyed();
+      ++it;
     } else {
-      cluster_id_to_entity_id_.erase(it);
-      entity_map_.erase(entity_id);
+      it = entity_map_.erase(it);
     }
+  }
+  if (!start_service_ || !found) {
+    cluster_id_to_entity_id_.erase(peer_cluster_id);
+  }
+  if (found) {
     LLMLOGI("Destroy entity end, peer cluster id = %lu", peer_cluster_id);
   } else {
     LLMLOGW("Entity not found, peer cluster id = %lu", peer_cluster_id);
@@ -107,7 +120,11 @@ void CommEntityManager::DeleteEntities() {
   for (auto it = entity_map_.begin(); it != entity_map_.end();) {
     auto entity = it->second;
     if (entity->GetCurState() == FsmState::FSM_DESTROYED_STATE) {
-      cluster_id_to_entity_id_.erase(entity->GetClusterId());
+      const auto entity_id = it->first;
+      const auto map_it = cluster_id_to_entity_id_.find(entity->GetClusterId());
+      if (map_it != cluster_id_to_entity_id_.end() && map_it->second == entity_id) {
+        cluster_id_to_entity_id_.erase(map_it);
+      }
       it = entity_map_.erase(it);
       continue;
     }
@@ -145,7 +162,11 @@ bool CommEntityManager::HandleAllEntities() {
     if (entity->GetProcessMutex().try_lock()) {
       std::lock_guard<std::mutex> process_lock(entity->GetProcessMutex(), std::adopt_lock);
       if (entity->GetCurState() == FsmState::FSM_DESTROYED_STATE) {
-        cluster_id_to_entity_id_.erase(entity->GetClusterId());
+        const auto entity_id = it->first;
+        const auto map_it = cluster_id_to_entity_id_.find(entity->GetClusterId());
+        if (map_it != cluster_id_to_entity_id_.end() && map_it->second == entity_id) {
+          cluster_id_to_entity_id_.erase(map_it);
+        }
         it = entity_map_.erase(it);
         continue;
       }

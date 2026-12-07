@@ -149,6 +149,8 @@ struct Cache {
 };
 
 struct KvCacheExtParam {
+  // For pull, src_layer_range and dst_layer_range must both be default {-1, -1} or both be explicit.
+  // For push, a default dst_layer_range is treated as the same range as src_layer_range.
   std::pair<int32_t, int32_t> src_layer_range = {-1, -1};
   std::pair<int32_t, int32_t> dst_layer_range{-1, -1};
   uint8_t tensor_num_per_layer = kDefaultTensorNumPerLayer;

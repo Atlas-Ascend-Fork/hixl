@@ -116,9 +116,21 @@ ge::Status DataCacheEngine::Register(const llm::CacheDesc &cache_desc, const std
   LLM_CHK_STATUS_RET(
       comm_mem_manager_->RegisterCacheMem(cache_id, cache_desc, cache.per_device_tensor_addrs[0U], tensor_size),
       "Register cache addr failed, cache_id = %ld.", cache_id);
+  const bool remote_accessible = cache_desc.remote_accessible;
+  LLM_DISMISSABLE_GUARD(rollback_mem, ([this, cache_id, remote_accessible]() {
+                          if (!remote_accessible) {
+                            return;
+                          }
+                          const auto ret = comm_mem_manager_->UnregisterCacheMem(cache_id);
+                          if (ret != ge::SUCCESS) {
+                            LLMLOGW("Failed to rollback cache mem, cache_id = %ld, ret = %d.", cache_id,
+                                    static_cast<int32_t>(ret));
+                          }
+                        }));
   LLM_CHK_STATUS_RET(cache_manager_->RegisterCacheEntry(cache_id, cache_keys, cache_desc,
                                                         cache.per_device_tensor_addrs[0U], tensor_size),
-                     "Register cache entry failed.");
+                     "Register cache entry failed, cache_id = %ld.", cache_id);
+  LLM_DISMISS_GUARD(rollback_mem);
   cache.cache_id = cache_id;
   LLMLOGI("[cache_id:%ld][Register] success, num_tensors = %u, shape = %s", cache_id, cache_desc.num_tensors,
           hixl::ToString(cache_desc.shape).c_str());

@@ -274,6 +274,12 @@ class FailingControlServer {
 };
 }  // namespace
 
+TEST(HixlEntityTest, KeepsPeerClusterId) {
+  MockHixlEngine engine;
+  HixlEntity entity("127.0.0.1", 0U, 0x1234U, &engine);
+  EXPECT_EQ(entity.GetClusterId(), 0x1234U);
+}
+
 TEST(HixlEntityTest, DisconnectsEngineWhenControlHandshakeFails) {
 #if HIXL_ENTITY_TEST_HAS_TLS_MANAGER
   ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize(hixl::TlsConfig{}), hixl::SUCCESS);
@@ -285,7 +291,7 @@ TEST(HixlEntityTest, DisconnectsEngineWhenControlHandshakeFails) {
   ASSERT_TRUE(server.IsReady());
   MockHixlEngine engine;
   {
-    HixlEntity entity("127.0.0.1", server.Port(), &engine);
+    HixlEntity entity("127.0.0.1", server.Port(), 1U, &engine);
     EXPECT_NE(entity.Initialize(1000), ge::SUCCESS);
   }
 
@@ -309,7 +315,7 @@ TEST(HixlEntityTest, KeepsEngineConnectedWhenControlHandshakeSucceeds) {
   ASSERT_TRUE(server.IsReady());
   MockHixlEngine engine;
   {
-    HixlEntity entity("127.0.0.1", server.Port(), &engine);
+    HixlEntity entity("127.0.0.1", server.Port(), 1U, &engine);
     ASSERT_EQ(entity.Initialize(1000), ge::SUCCESS);
   }
 
