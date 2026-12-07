@@ -567,7 +567,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"channel_pool.max_channel": "
 | endpoint_list[].comm_id | 字符串 | 必选 | 通信标识，详见 [endpoint_list](#lcr_endpoint_list)。 |
 | endpoint_list[].placement | 字符串 | 必选 | 通信设备位置，详见 [endpoint_list](#lcr_endpoint_list)。 |
 | endpoint_list[].plane | 字符串 | 可选 | 通信设备平面，详见 [endpoint_list](#lcr_endpoint_list)。 |
-| endpoint_list[].dst_eid | 字符串 | 可选 | 与当前通信设备连接的对端通信设备的${eid}，详见 [endpoint_list](#lcr_endpoint_list)。 |
+| endpoint_list[].dst_eid | 字符串 | 可选 | 对端标识。一般是对端通信设备的${eid}；16卡fullmesh自动生成的mesh边为`npu:<topo id>`。详见 [endpoint_list](#lcr_endpoint_list)。 |
 
 **详细说明与使用示例**
 
@@ -603,7 +603,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"channel_pool.max_channel": "
   - `comm_id`：通信标识。protocol为ub_ctp/ub_rtp时填${eid}；protocol为roce时填ipv4/ipv6网卡地址；protocol为uboe时填device uboe网卡ip地址。
   - `placement`：通信设备位置，支持 `"host"`、`"device"`。
   - `plane`：通信设备平面（可选），protocol为ub_ctp时，设备区分平面则填写，每个平面唯一（如 `"plane-a"`/`"plane-b"`）。
-  - `dst_eid`：与当前通信设备连接的对端通信设备的${eid}（可选），protocol为ub_ctp时，存在full-mesh直连对端则填写对端${eid}。
+  - `dst_eid`：对端标识（可选）。protocol为ub_ctp且存在fullmesh直连时，一般填写对端${eid}。16卡fullmesh自动生成mesh边时不写对端EID，而写成`npu:<topo id>`。topo id为该形态拓扑中的对端节点编号，范围为0到15，只接受规范十进制且不允许前导0（0本身除外），由引擎按本机topo id参与匹配；手动填写非法值返回`PARAM_INVALID`。
   - 与 `protocol_desc` 的配合：`GlobalResourceConfig` 的 `comm_resource_config.protocol_desc` 会按协议与placement范围过滤本列表（内联配置和自动生成的均会过滤）。
 
 <!-- npu="950" id54 -->

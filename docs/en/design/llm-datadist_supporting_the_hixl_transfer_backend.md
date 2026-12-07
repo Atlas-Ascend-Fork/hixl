@@ -74,7 +74,7 @@ config.transfer_backend = "hixl"
 | endpoint_list[].comm_id | String | Required | Communication identifier | When protocol is ub_ctp, fill in ${eid}; when protocol is roce, fill in the ipv4/ipv6 NIC address |
 | endpoint_list[].placement | String | Required | Communication device location | host/device |
 | endpoint_list[].plane | String | Optional | Communication device plane | When protocol is ub_ctp, fill this field if the device distinguishes planes. Each plane must be unique, such as plane-a/plane-b |
-| endpoint_list[].dst_eid | String | Optional | ${eid} of the peer communication device connected to the current communication device | When protocol is ub_ctp, fill in the peer ${eid} if a full-mesh direct peer exists |
+| endpoint_list[].dst_eid | String | Optional | Peer identifier. Usually the peer ${eid}. On a 16-card full-mesh machine, an automatically generated mesh edge uses `npu:<topo id>`. A topo id is the peer node number in this topology, in the range 0 to 15. Only a canonical decimal is accepted, with no leading zeros except 0 itself. The engine matches it against the local topo id. An illegal value filled in manually returns PARAM_INVALID | When protocol is ub_ctp and a full-mesh direct peer exists, this is usually the peer ${eid}. On a 16-card full-mesh machine, automatic mesh generation writes `npu:<topo id>`. An illegal value returns PARAM_INVALID |
 
 
 **C++ Call Pseudocode**:

@@ -74,7 +74,7 @@ config.transfer_backend = "hixl"
 | endpoint_list[].comm_id | 字符串 | 必选 | 通信标识 | protocol为ub_ctp时填${eid}；protocol为roce时填ipv4/ipv6网卡地址 |
 | endpoint_list[].placement | 字符串 | 必选 | 通信设备位置 | "host"/"device" |
 | endpoint_list[].plane | 字符串 | 可选 | 通信设备平面 | protocol为ub_ctp时，设备区分平面则填写，每个平面唯一（如"plane-a"/"plane-b"） |
-| endpoint_list[].dst_eid | 字符串 | 可选 | 与当前通信设备连接的对端通信设备的${eid} | protocol为ub_ctp时，存在full-mesh直连对端则填写对端${eid} |
+| endpoint_list[].dst_eid | 字符串 | 可选 | 对端标识。一般是对端通信设备的${eid}；16卡fullmesh自动生成的mesh边为`npu:<topo id>`。topo id为该形态拓扑中的对端节点编号，范围为0到15，只接受规范十进制且不允许前导0（0本身除外），由引擎按本机topo id参与匹配；手动填写非法值返回PARAM_INVALID | protocol为ub_ctp且存在fullmesh直连时，一般填写对端${eid}。16卡fullmesh自动生成的mesh边写成`npu:<topo id>`。非法值返回PARAM_INVALID |
 
 
 **C++调用伪码**:

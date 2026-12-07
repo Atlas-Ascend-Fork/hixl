@@ -159,12 +159,14 @@ hixl_tool local_comm_res [options]
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
-| `--topo_file_path <path>` | 硬件拓扑 JSON 文件路径（可选） | 缺省走默认 topo |
+| `--topo_file_path <path>` | 硬件拓扑 JSON 文件路径（可选） | 缺省按 mainboard id 选默认 topo |
 | `--comm_resource_config <json\|path>` | `comm_resource_config`内的字段，JSON对象字符串或JSON文件路径。例如`{"nic_topo_path":"/etc/hixl/nic_topo.json"}`。后续新增的通信资源字段也写在这个对象里 | 不配置 |
 | `--device_id <id1,id2,...>` | 目标用户设备 ID，逗号分隔 | 自动识别全部设备 |
 | `--protocol_desc <desc>` | 协议描述，`ub_ctp`或`protocol:placement`格式，逗号分隔 | ScaleOut 按 InterconType 自动选择 + `ub_ctp:device`。`HCCL_INTRA_ROCE_ENABLE=1`时只生成Host RoCE |
 | `--output <dir>` | 输出目录 | `/etc/` |
 | `--file_name_prefix <prefix>` | 输出文件名前缀 | `local_comm_res` |
+
+缺省的 `--topo_file_path` 在 `/usr/local/Ascend/driver/topo/950/` 下按 mainboard id 选文件。mainboard id 为 `0x23`、`0x25`、`0x27`、`0x29`、`0x2B` 且 DCMI `super_pod_type` 为 3 时用 `atlas_850_2.json`。文件不存在则失败，不回退到 `atlas_850_1.json`。这五个 id 上读取 `super_pod_type` 失败同样不回退。
 
 ### 4.3 产物格式
 
@@ -212,6 +214,7 @@ hixl_tool local_comm_res [options]
   - `placement`：位置（`device` / `host`）
   - `plane`：平面（`plane_pg_0` / `plane_pg_1`）
   - `net_instance_id`：所属网络实例
+  - `dst_eid`：可选。普通fullmesh为对端端口EID。16卡fullmesh的mesh边写成 `npu:<topo id>`，不是对端物理EID。topo id为该形态拓扑中的对端节点编号，范围为0到15，只接受规范十进制且不允许前导0（0本身除外），由引擎按本机topo id参与匹配；手动填写非法值返回PARAM_INVALID。
 
 ### 4.4 `--protocol_desc` 可取值
 
