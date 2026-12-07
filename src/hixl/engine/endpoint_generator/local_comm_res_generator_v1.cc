@@ -9,7 +9,7 @@
  */
 
 /**
- * @file local_comm_res_tool.cc
+ * @file local_comm_res_generator_v1.cc
  * @brief LocalCommRes generator implementation
  *
  * This file covers:

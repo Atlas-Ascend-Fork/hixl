@@ -139,7 +139,8 @@ class HixlEngine : public hixl::Engine {
 
   /**
    * @brief 获取全部请求状态
-   * @param [out] statuses 传输状态
+   * @param [in] args 查询传输状态的参数
+   * @param [out] results 传输状态
    * @return 成功:SUCCESS, 失败:其它.
    */
   Status GetTransferStatus(const GetTransferStatusArgs &args, std::vector<TransferResult> &results) override;

@@ -9,7 +9,7 @@
  */
 
 /**
- * @file local_comm_res_tool.h
+ * @file local_comm_res_generator_v1.h
  * @brief LocalCommRes generator header
  *
  * Generates local communication resource info during HIXL initialization.

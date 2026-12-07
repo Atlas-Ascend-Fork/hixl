@@ -9,7 +9,7 @@
  */
 
 /**
- * @file root_info_builder.cc
+ * @file rootinfo_builder_generator_v1.cc
  * @brief RootInfo builder implementation
  *
  * Builds RootInfo from an NPU ID.

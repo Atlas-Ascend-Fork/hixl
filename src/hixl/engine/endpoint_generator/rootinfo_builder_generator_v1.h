@@ -9,7 +9,7 @@
  */
 
 /**
- * @file root_info_builder.h
+ * @file rootinfo_builder_generator_v1.h
  * @brief RootInfo builder module
  *
  * Builds RootInfo from an NPU ID, including:
