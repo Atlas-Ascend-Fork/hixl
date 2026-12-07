@@ -11,6 +11,7 @@
 #include "cs/ubmem/ubmem_virtual_memory_manager.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <exception>
 #include <utility>
 
@@ -59,15 +60,23 @@ Status CheckVaUpperBoundAndRelease(void *&virtual_address, size_t size, uintptr_
   return FAILED;
 }
 
+void ReportVaUpperBoundExceeded(uintptr_t reserved_va, size_t size, uintptr_t va_upper_bound) {
+  HIXL_REPORT_ERR_MSG("E19999",
+                      "Reserved VA exceeded upper bound, start:0x%" PRIxPTR ", size:%zu bytes, bound:0x%" PRIxPTR ".",
+                      reserved_va, size, va_upper_bound);
+  HIXL_LOGE(FAILED, "Reserved VA exceeded upper bound, start:0x%" PRIxPTR ", size:%zu bytes, bound:0x%" PRIxPTR ".",
+            reserved_va, size, va_upper_bound);
+}
+
 Status ReserveSingleVaBlock(void *&virtual_address, size_t size, void *expect_ptr, SocType soc_type,
                             uintptr_t va_upper_bound, bool log_error) {
   if (soc_type == SocType::kGen2 && &aclrtReserveMemAddressNoUCMemory != nullptr) {
     const auto ret = aclrtReserveMemAddressNoUCMemory(&virtual_address, size, 0, expect_ptr, kReserveFlagHugePage);
     if (ret == ACL_SUCCESS) {
+      const uintptr_t reserved_va = reinterpret_cast<uintptr_t>(virtual_address);
       if (CheckVaUpperBoundAndRelease(virtual_address, size, va_upper_bound) != SUCCESS) {
         if (log_error) {
-          HIXL_REPORT_ERR_MSG("E19999", "Reserved VA exceeded upper bound, size:%zu bytes.", size);
-          HIXL_LOGE(FAILED, "Reserved VA exceeded upper bound, size:%zu bytes.", size);
+          ReportVaUpperBoundExceeded(reserved_va, size, va_upper_bound);
         }
         return FAILED;
       }
@@ -100,10 +109,10 @@ Status ReserveSingleVaBlock(void *&virtual_address, size_t size, void *expect_pt
     HIXL_LOGW("Call api:aclrtReserveMemAddress failed, ret:%d, size:%zu bytes.", ret, size);
     return FAILED;
   }
+  const uintptr_t reserved_va = reinterpret_cast<uintptr_t>(virtual_address);
   if (CheckVaUpperBoundAndRelease(virtual_address, size, va_upper_bound) != SUCCESS) {
     if (log_error) {
-      HIXL_REPORT_ERR_MSG("E19999", "Reserved VA exceeded upper bound, size:%zu bytes.", size);
-      HIXL_LOGE(FAILED, "Reserved VA exceeded upper bound, size:%zu bytes.", size);
+      ReportVaUpperBoundExceeded(reserved_va, size, va_upper_bound);
     }
     return FAILED;
   }
