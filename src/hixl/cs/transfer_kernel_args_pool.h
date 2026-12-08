@@ -11,12 +11,16 @@
 #ifndef CANN_HIXL_SRC_HIXL_CS_TRANSFER_KERNEL_ARGS_POOL_H_
 #define CANN_HIXL_SRC_HIXL_CS_TRANSFER_KERNEL_ARGS_POOL_H_
 
+#include <atomic>
 #include <cstdint>
-#include <mutex>
+#include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
+#include "common/atomic_slot_bitmap.h"
 #include "common/hixl_inner_types.h"
+#include "common/transfer_config.h"
 #include "cs/hixl_cs.h"
 #include "hixl/hixl_types.h"
 
@@ -26,6 +30,10 @@ namespace hixl {
 // TransferKernelArgsPool::Acquire and handed back on completion; callers never inspect it. The buffer is
 // move-only and is emptied by Release and by being moved from, so an empty buffer can be handed back
 // again without effect.
+// One slot of the arena carries exactly one kernel launch, so the slot granularity of the descriptor limit is the
+// descriptor capacity of a launch.
+static_assert(kInflightDescPerSlot == kMaxDeviceKernelDescNum);
+
 class TransferKernelArgsBuffer {
  public:
   TransferKernelArgsBuffer() = default;
@@ -43,6 +51,11 @@ class TransferKernelArgsBuffer {
     }
     return *this;
   }
+  // True while the buffer holds a temporary runtime allocation instead of a pooled slot; returning it is a
+  // runtime call, while a pooled slot goes back through the bitmap only.
+  bool IsTemporary() const {
+    return temporary_dev_ != nullptr;
+  }
 
  private:
   friend class TransferKernelArgsPool;
@@ -50,10 +63,23 @@ class TransferKernelArgsBuffer {
   void *temporary_dev_{nullptr};
 };
 
-// Pre-registered, per-device memory that supplies the kernel argument package and descriptor batch for
-// one device kernel launch. Buffers are borrowed per launch and returned once the transfer completes,
-// so the transfer hot path performs no aclrt allocation, copy, or mapping. If the arena is exhausted a
-// temporary runtime buffer is used instead; callers do not distinguish the two paths.
+// Pre-registered memory that supplies the kernel argument package and descriptor batch for one device kernel
+// launch. The pool belongs to the TransferPool of a device, so every server and client on that device shares it.
+// Buffers are borrowed per launch and returned once the transfer completes, so the pooled hot path performs no
+// aclrt allocation, copy, or mapping.
+//
+// The arena follows the shared-memory ownership of the device, the same rule as the error flags of the
+// TransferPool. Where the device owns the block (A2/A3 and PCIe-attached 950) it is device memory mapped to
+// the host, because the AICPU kernels of these SoCs cannot read their arguments from host memory; otherwise it
+// is host memory mapped to the device.
+//
+// The pool supports two flows. With a registered arena a launch takes a pooled slot and a full pool reports
+// RESOURCE_EXHAUSTED; without an arena (transfer_config.max_inflight_desc unset or -1) every launch takes the
+// runtime path.
+//
+// Slot ownership is tracked with an atomic bitmap and claimed/released with compare-exchange, so the hot path
+// takes no mutex. The arena is registered before any channel starts launching kernels and released after the
+// last one stopped, which keeps its lifetime free of concurrent Acquire/Release.
 class TransferKernelArgsPool {
  public:
   explicit TransferKernelArgsPool(int32_t device_id);
@@ -61,29 +87,55 @@ class TransferKernelArgsPool {
   TransferKernelArgsPool(const TransferKernelArgsPool &) = delete;
   TransferKernelArgsPool &operator=(const TransferKernelArgsPool &) = delete;
 
-  // Registers the arena once for the device. Failure is reported to the caller, which must fail its
-  // own initialization; there is no silent fallback at this stage.
-  Status Initialize();
+  // Sizes the arena from transfer_config.max_inflight_desc, one slot per kInflightDescPerSlot descriptors. The
+  // arena is only registered for an explicitly configured limit; an unset limit and kMaxInflightDescDisabled leave
+  // it unregistered. An allocation failure is reported to the caller, which must fail its own initialization.
+  Status Initialize(std::optional<int32_t> max_inflight_desc);
   void Finalize();
+
+  // True once the arena is registered; false means every Acquire takes the runtime path.
+  bool Enabled() const {
+    return enabled_.load(std::memory_order_acquire);
+  }
 
   // Copies the caller's (already host-address-converted) descriptors and param into a pooled or
   // runtime buffer, fills param.op_desc_list_addr, publishes it to the device when a runtime buffer is
   // used, and returns only the device launch address.
   Status Acquire(const HixlOneSideOpDesc *descs, uint32_t desc_num, const HixlOneSideOpParam &param,
                  TransferKernelArgsBuffer &args_buffer, void *&param_dev);
+  // Claims count slots for the kernels of one transfer before any of them is launched. When fewer than count
+  // slots are free, every claimed slot is given back and RESOURCE_EXHAUSTED is returned, so nothing of the
+  // transfer is on a stream at that point. Without a registered arena nothing is claimed and the buffers stay
+  // empty for the runtime path.
+  Status AcquireSlots(uint32_t count, std::vector<TransferKernelArgsBuffer> &args_buffers);
+  // Writes the argument package of one kernel into a slot claimed by AcquireSlots. On failure the slot is
+  // returned and the buffer is emptied.
+  Status FillReservedSlot(TransferKernelArgsBuffer &args_buffer, const HixlOneSideOpDesc *descs, uint32_t desc_num,
+                          const HixlOneSideOpParam &param, void *&param_dev);
   // Returns a borrowed buffer to the pool and empties it.
   void Release(TransferKernelArgsBuffer &args_buffer);
 
-#ifdef HIXL_ENABLE_TEST_HOOKS
-  // Number of arena slots that are borrowed and not on the free list.
-  uint32_t BorrowedSlotCountForTest();
-#endif
+  // Completion flags are managed in the same arena as the kernel-args slots. One flag is borrowed per
+  // async transfer and returned on completion; borrowing zeroes the flag. Without an arena, or when every
+  // flag is busy, AcquireFlag reports the reason to the caller.
+  bool FlagsEnabled() const {
+    return enabled_.load(std::memory_order_acquire) && (flag_count_ > 0U);
+  }
+  Status AcquireFlag(uint32_t &flag_index);
+  void ReleaseFlag(uint32_t flag_index);
+  uint64_t *FlagHostPtr(uint32_t flag_index) const;
+  uint64_t FlagDevAddr(uint32_t flag_index) const;
+  void *FlagBlockDev() const {
+    return flag_dev_base_;
+  }
+  uint32_t FlagCount() const {
+    return flag_count_;
+  }
+  uint64_t FlagBlockBytes() const {
+    return static_cast<uint64_t>(flag_count_) * static_cast<uint64_t>(sizeof(uint64_t));
+  }
 
  private:
-  // Sized for 16 concurrent transfers, each up to 50k descriptors: about 6256 (param + 128 desc)
-  // sets of 3200B (~19.1MiB), rounded up to 20MiB. Slot count is derived from this total.
-  static constexpr uint32_t kArenaBytes = 20U * 1024U * 1024U;
-
   static constexpr uint32_t ParamBytes() {
     return static_cast<uint32_t>(sizeof(HixlOneSideOpParam));
   }
@@ -93,17 +145,22 @@ class TransferKernelArgsPool {
   static constexpr uint32_t SlotBytes() {
     return ParamBytes() + DescBytes();
   }
-  static constexpr uint32_t SlotCount() {
-    return kArenaBytes / SlotBytes();
-  }
 
-  // These helpers assume mutex_ is held by the caller.
+  // Allocates the arena: device memory mapped to the host where the shared memory is device-owned, otherwise
+  // host memory mapped to the device.
   Status AllocateArena();
   Status AllocDeviceMappedArena(uint64_t total_bytes, uint32_t logic_dev_id, void *&host_va, void *&device_va);
   Status AllocHostMappedArena(uint64_t total_bytes, uint32_t logic_dev_id, void *&host_va, void *&device_va);
   void FreeArena();
-  Status AcquirePooled(const HixlOneSideOpDesc *descs, uint32_t desc_num, const HixlOneSideOpParam &param,
-                       TransferKernelArgsBuffer &args_buffer, void *&param_dev);
+  void InitSlotBitmap();
+  void InitFlagBitmap();
+  int32_t TryAcquireFlag();
+  void ReleaseFlagIndex(uint32_t index);
+  // Claims one free slot and returns its index, or -1 when every slot is busy.
+  int32_t TryAcquireSlot();
+  void ReleaseSlot(uint32_t index);
+  Status AcquirePooled(uint32_t index, const HixlOneSideOpDesc *descs, uint32_t desc_num,
+                       const HixlOneSideOpParam &param, TransferKernelArgsBuffer &args_buffer, void *&param_dev);
   Status AcquireRuntime(const HixlOneSideOpDesc *descs, uint32_t desc_num, const HixlOneSideOpParam &param,
                         TransferKernelArgsBuffer &args_buffer, void *&param_dev);
   // Writes the argument package into the host view of one launch buffer: descriptors after the param, then the
@@ -113,13 +170,21 @@ class TransferKernelArgsPool {
                    const HixlOneSideOpParam &param, bool args_on_host) const;
 
   int32_t device_id_{-1};
-  std::mutex mutex_{};
   void *arena_host_{nullptr};
   void *arena_dev_{nullptr};
   bool arena_from_device_{false};
-  bool arena_ready_{false};
-  std::vector<uint8_t> slot_in_use_{};
-  std::vector<uint32_t> free_slots_{};
+  std::atomic<bool> enabled_{false};
+  uint32_t slot_count_{0U};
+  // One bit per slot: set means borrowed. The two levels keep a claim from walking over borrowed slots.
+  AtomicSlotBitmap slot_bits_{};
+
+  // Completion-flag sub-block: appended to the arena so it shares the same host/device mapping, but with
+  // its own occupancy tracking because one flag is borrowed per async transfer while arg slots are
+  // borrowed per kernel chunk.
+  uint64_t *flag_host_base_{nullptr};
+  void *flag_dev_base_{nullptr};
+  uint32_t flag_count_{0U};
+  AtomicSlotBitmap flag_bits_{};
 };
 
 }  // namespace hixl

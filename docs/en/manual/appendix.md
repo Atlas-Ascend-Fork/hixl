@@ -93,6 +93,7 @@ When using the HIXL run package released by vLLM-Ascend, the vLLM-Ascend matrix 
 | HIXL CS / LocalCommRes 1.3 | HDK >=25.5.0 and toolkit >=9.1.0 | No link count limit |
 | Auto-generated LocalCommRes | LCNE >= UBM_2.0.0.B011; HDK >=25.1.RC1.B108 | Ascend 950PR&950DT UB scenarios; manual configuration bypasses auto-generation |
 | max_transfer_count_per_batch | CANN >=9.2.0 | Interface configuration |
+| max_inflight_desc | CANN >=9.2.0 | Interface configuration |
 
 ### Ecosystem Components
 
@@ -170,6 +171,7 @@ For details and performance comparisons, see [Calling HIXL: How to Allocate Memo
 | `multi_channel.num_workers` | 1 | 1 disables multiple channels |
 | `multi_channel.split_batch_size` | 128 | A transfer is split when its buffer count exceeds this value |
 | `max_transfer_count_per_batch` | 1920 | Maximum buffer count per internal transfer batch |
+| `max_inflight_desc` | disabled | Maximum number of descriptors in flight at the same time when submitting transfer tasks; `-1` disables the limit |
 | HCCL total connection timeout | 120 s | Default of `HCCL_CONNECT_TIMEOUT` |
 | Registered regions per HIXL instance | No more than 4K recommended | Excessive registrations raise connection time and OOM risk |
 | A2/A3 device-side listen port | 16666 | When `comm_resource_config.listen_port` is not configured |

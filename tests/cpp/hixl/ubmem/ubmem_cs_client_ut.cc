@@ -52,7 +52,7 @@ extern "C" void ResetThreadLifecycleStats();
 
 namespace hixl {
 namespace {
-constexpr int32_t kUbMemCsClientDevId = 910261;
+constexpr int32_t kUbMemCsClientDevId = 8;
 constexpr uint32_t kUbMemCsClientPort = 26661U;
 constexpr const char *kSingleSlotPoolConfig = R"({"comm_resource_config.max_active_channels":1})";
 constexpr const char *kUbMemMemcpyModeConfig =

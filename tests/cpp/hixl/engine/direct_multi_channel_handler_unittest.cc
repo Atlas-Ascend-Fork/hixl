@@ -57,9 +57,12 @@ std::string BuildUbgLocalCommRes() {
   return res;
 }
 
+// These cases drive the per-transfer host flag of the runtime arena flow (max_inflight_desc -1), whose allocation
+// failures stand in for a failed worker submission.
 std::string BuildMultiChannelConfig(uint32_t worker_num, uint32_t split_batch_size = 128U) {
   return R"({"comm_resource_config.multi_channel.num_workers": )" + std::to_string(worker_num) +
-         R"(, "comm_resource_config.multi_channel.split_batch_size": )" + std::to_string(split_batch_size) + "}";
+         R"(, "comm_resource_config.multi_channel.split_batch_size": )" + std::to_string(split_batch_size) +
+         R"(, "transfer_config.max_inflight_desc": -1})";
 }
 }  // namespace
 

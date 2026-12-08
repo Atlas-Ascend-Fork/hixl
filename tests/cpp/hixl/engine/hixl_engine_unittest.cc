@@ -1528,6 +1528,17 @@ TEST_F(HixlEngineTest, TestInitializeAutoGenerateForV3FillsDeviceInfo) {
   engine.Finalize();
 }
 
+// Counts the ERROR level records of the run log, to check that an expected result is not reported as an error.
+class ErrorCountingSlogStub : public llm::SlogStub {
+ public:
+  void Log(int module_id, int level, const char *fmt, va_list args) override {
+    if (level == DLOG_ERROR) {
+      ++error_count_;
+    }
+  }
+  uint32_t error_count_{0U};
+};
+
 class MockClientHandler : public IClientHandler {
  public:
   Status Connect(uint32_t) override {
@@ -1547,8 +1558,9 @@ class MockClientHandler : public IClientHandler {
     return deregister_ret;
   }
   Status TransferAsync(const std::vector<TransferOpDesc> &, TransferOp, TransferReq &) override {
-    return SUCCESS;
+    return transfer_async_ret;
   }
+  Status transfer_async_ret = SUCCESS;
   Status TransferSync(const std::vector<TransferOpDesc> &, TransferOp, uint32_t) override {
     return SUCCESS;
   }
@@ -2256,6 +2268,126 @@ TEST(HixlEngineBatchStatusTest, SkipWaitingAndMaxQueryCountFilterResults) {
   EXPECT_EQ(engine.client_manager_.GetClientByReq(waiting_req), client);
   EXPECT_EQ(engine.client_manager_.GetClientByReq(completed_req1), nullptr);
   EXPECT_EQ(engine.client_manager_.GetClientByReq(completed_req2), client);
+  EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
+}
+
+// Requests beyond max_query_count are not queried in a round. They stay registered with the client and with the
+// engine, so the next round still reports them as completed instead of failing to find them.
+TEST(HixlEngineBatchStatusTest, RequestsBeyondMaxQueryCountAreReportedByTheNextRound) {
+  HixlEngine engine("127.0.0.1:26200");
+  ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
+  auto handler = std::make_unique<MockClientHandler>();
+  const TransferReq first = reinterpret_cast<TransferReq>(0x2000);
+  const TransferReq second = reinterpret_cast<TransferReq>(0x3000);
+  const TransferReq third = reinterpret_cast<TransferReq>(0x7000);
+  handler->status_by_req[first] = TransferStatus::COMPLETED;
+  handler->status_by_req[second] = TransferStatus::COMPLETED;
+  handler->status_by_req[third] = TransferStatus::COMPLETED;
+  auto client = CreateMockClient(std::move(handler));
+  RegisterMockTransferReq(engine, client, first, nullptr);
+  RegisterMockTransferReq(engine, client, second, nullptr);
+  RegisterMockTransferReq(engine, client, third, nullptr);
+
+  GetTransferStatusArgs args{};
+  args.max_query_count = 2U;
+  std::vector<TransferResult> results;
+  ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_EQ(results[0].req, first);
+  EXPECT_EQ(results[0].status, TransferStatus::COMPLETED);
+  EXPECT_EQ(results[1].req, second);
+  EXPECT_EQ(results[1].status, TransferStatus::COMPLETED);
+  // The third request was not queried, so it is still known to the engine and to the client.
+  EXPECT_EQ(engine.client_manager_.GetClientByReq(third), client);
+  EXPECT_NE(client->request_manager_.Get(third), nullptr);
+
+  results.clear();
+  ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results[0].req, third);
+  EXPECT_EQ(results[0].status, TransferStatus::COMPLETED);
+  EXPECT_EQ(engine.client_manager_.GetClientByReq(third), nullptr);
+  EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
+}
+
+// max_query_count limits the results of one call over all clients: every client only gets what the clients
+// before it left over.
+TEST(HixlEngineBatchStatusTest, MaxQueryCountIsSharedByAllClients) {
+  HixlEngine engine("127.0.0.1:26200");
+  ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
+  auto first_handler = std::make_unique<MockClientHandler>();
+  const TransferReq first_a = reinterpret_cast<TransferReq>(0x2000);
+  const TransferReq first_b = reinterpret_cast<TransferReq>(0x3000);
+  first_handler->status_by_req[first_a] = TransferStatus::COMPLETED;
+  first_handler->status_by_req[first_b] = TransferStatus::COMPLETED;
+  auto first_client = CreateMockClient(std::move(first_handler));
+  auto second_handler = std::make_unique<MockClientHandler>();
+  const TransferReq second_a = reinterpret_cast<TransferReq>(0x7000);
+  const TransferReq second_b = reinterpret_cast<TransferReq>(0x8000);
+  second_handler->status_by_req[second_a] = TransferStatus::COMPLETED;
+  second_handler->status_by_req[second_b] = TransferStatus::COMPLETED;
+  auto second_client = CreateMockClient(std::move(second_handler));
+  RegisterMockTransferReq(engine, first_client, first_a, nullptr);
+  RegisterMockTransferReq(engine, first_client, first_b, nullptr);
+  RegisterMockTransferReq(engine, second_client, second_a, nullptr);
+  RegisterMockTransferReq(engine, second_client, second_b, nullptr);
+
+  GetTransferStatusArgs args{};
+  args.max_query_count = 3U;
+  std::vector<TransferResult> results;
+  ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
+  ASSERT_EQ(results.size(), 3U);
+  for (const auto &result : results) {
+    EXPECT_EQ(result.status, TransferStatus::COMPLETED) << result.req;
+  }
+  EXPECT_EQ(engine.client_manager_.GetClientByReq(second_b), second_client);
+  EXPECT_NE(second_client->request_manager_.Get(second_b), nullptr);
+
+  results.clear();
+  ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results[0].req, second_b);
+  EXPECT_EQ(results[0].status, TransferStatus::COMPLETED);
+  EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
+}
+
+// With interleaved clients the queried set and the reported set must still be the same: a request that is queried
+// and already completed must be reported in the same round. Otherwise the client consumes it while the engine
+// stops before its global position, and the next round reports the completed transfer as FAILED.
+TEST(HixlEngineBatchStatusTest, InterleavedClientsQueryOnlyReportedRequests) {
+  HixlEngine engine("127.0.0.1:26200");
+  ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
+  auto first_handler = std::make_unique<MockClientHandler>();
+  const TransferReq a1 = reinterpret_cast<TransferReq>(0x2000);
+  const TransferReq a2 = reinterpret_cast<TransferReq>(0x3000);
+  first_handler->status_by_req[a1] = TransferStatus::COMPLETED;
+  first_handler->status_by_req[a2] = TransferStatus::COMPLETED;
+  auto first_client = CreateMockClient(std::move(first_handler));
+  auto second_handler = std::make_unique<MockClientHandler>();
+  const TransferReq b1 = reinterpret_cast<TransferReq>(0x7000);
+  second_handler->status_by_req[b1] = TransferStatus::COMPLETED;
+  auto second_client = CreateMockClient(std::move(second_handler));
+  // Global order is a1(client1), b1(client2), a2(client1).
+  RegisterMockTransferReq(engine, first_client, a1, nullptr);
+  RegisterMockTransferReq(engine, second_client, b1, nullptr);
+  RegisterMockTransferReq(engine, first_client, a2, nullptr);
+
+  GetTransferStatusArgs args{};
+  args.max_query_count = 2U;
+  std::vector<TransferResult> results;
+  ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_EQ(results[0].req, a1);
+  EXPECT_EQ(results[1].req, b1);
+  // a2 is beyond the round budget, so it must be neither queried nor consumed by the client.
+  EXPECT_NE(first_client->request_manager_.Get(a2), nullptr);
+  EXPECT_EQ(engine.client_manager_.GetClientByReq(a2), first_client);
+
+  results.clear();
+  ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results[0].req, a2);
+  EXPECT_EQ(results[0].status, TransferStatus::COMPLETED);
   EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
 }
 
@@ -3036,6 +3168,45 @@ static ClientPtr InjectLiveLink(HixlEngine &engine, const std::string &remote_en
   raw_handler = handler.get();
   client->client_handler_ = std::move(handler);
   return client;
+}
+
+// A full pool comes back to the caller as RESOURCE_EXHAUSTED and nothing else happens: the link stays up and
+// nothing is logged as an error, so the caller retries once in-flight transfers complete.
+TEST_F(HixlEngineTest, TransferAsyncKeepsTheLinkWhenThePoolIsExhausted) {
+  CtrlMsgPlugin listener;  // declared first so it outlives the engine
+  HixlEngine engine("127.0.0.1");
+  CreateAndInitEngine(engine, options1);
+  ASSERT_TRUE(StartLoopbackListener(listener));
+  const uint16_t free_port = RequireFreeLoopbackPort();
+  const std::string addr = "127.0.0.1:" + std::to_string(free_port);
+  const EngineMd baseline{kEngineMdVersion, "node-A", addr, {}};
+  MockClientHandler *raw_handler = nullptr;
+  const ClientPtr link = InjectLiveLink(engine, "node-A", listener, free_port, baseline,
+                                        std::make_unique<MockClientHandler>(), raw_handler);
+  ASSERT_NE(link, nullptr);
+  // With automatic connections a failed transfer tears its link down; an exhausted pool must not.
+  engine.auto_connect_ = true;
+  raw_handler->transfer_async_ret = RESOURCE_EXHAUSTED;
+  auto slog = std::make_shared<ErrorCountingSlogStub>();
+  llm::SlogStub::SetInstance(slog);
+
+  int32_t payload = 0;
+  const TransferOpDesc desc{reinterpret_cast<uintptr_t>(&payload), reinterpret_cast<uintptr_t>(&payload),
+                            sizeof(payload)};
+  const std::vector<TransferOpDesc> descs = {desc};
+  TransferReq req = nullptr;
+  EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(slog->error_count_, 0U);
+  EXPECT_EQ(raw_handler->disconnect_calls, 0U);
+  EXPECT_EQ(engine.client_manager_.GetClient("node-A"), link);
+
+  // Any other failure still tears the link down and is reported as an error.
+  raw_handler->transfer_async_ret = FAILED;
+  EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), FAILED);
+  EXPECT_GE(slog->error_count_, 1U);
+  EXPECT_EQ(engine.client_manager_.GetClient("node-A"), nullptr);
+  llm::SlogStub::SetInstance(nullptr);
+  engine.Finalize();
 }
 
 // A changed remote memory set reconnects the same link in place; in-flight requests die with the old

@@ -75,6 +75,9 @@ class HixlCSClient {
  private:
   void CloseSocket();
   void FinalizeEndpointAfterCreateFailure();
+  void RollbackDeviceResourcesOnCreateFailure();
+  void LogCreateBegin(const HixlClientDesc *client_desc) const;
+  void BuildChannelContext(ChannelContext &channel_ctx);
   Status ParseGlobalConfig(const HixlClientDesc *client_desc, const HixlClientConfig *config);
   Status CreateLocalEndpoint(const HixlClientDesc *client_desc);
   Status InitBaseClient(const HixlClientDesc *client_desc);

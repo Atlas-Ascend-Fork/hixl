@@ -27,6 +27,7 @@ namespace hixl {
 class Endpoint;
 class HixlMemStore;
 class GlobalConfig;
+class TransferKernelArgsPool;
 
 enum class ChannelType : int32_t {
   kClient = HCOMM_SOCKET_ROLE_CLIENT,
@@ -56,6 +57,8 @@ struct ChannelContext {
   const GlobalConfig *global_config{nullptr};
   HixlMemStore *mem_store{nullptr};
   bool configurable_transfer_supported{false};
+  // Per-client kernel argument pool. Only device data-plane channels borrow from it.
+  TransferKernelArgsPool *args_pool{nullptr};
 };
 
 // One transport channel owned by a client. ChannelFactory::Create picks the concrete type from the

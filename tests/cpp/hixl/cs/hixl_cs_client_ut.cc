@@ -1981,4 +1981,5 @@ TEST_F(HixlCSClientUT, CreateFailServerPortOutOfRange) {
   EXPECT_EQ(HixlCSClientCreate(&desc, &config, &handle), HIXL_PARAM_INVALID);
   EXPECT_EQ(handle, nullptr);
 }
+
 }  // namespace hixl

@@ -34,6 +34,9 @@ struct CommResourceConfig {
 struct TransferConfigDesc {
   uint32_t max_transfer_count_per_batch{kDefaultMaxTransferCountPerBatch};
   bool max_transfer_count_per_batch_configured{false};
+  // transfer_config.max_inflight_desc. The kernel argument pool is off unless a limit is configured;
+  // kMaxInflightDescDisabled turns it off explicitly. A full pool reports RESOURCE_EXHAUSTED.
+  std::optional<int32_t> max_inflight_desc;
 };
 
 class GlobalConfig {
@@ -55,6 +58,7 @@ class GlobalConfig {
   bool RoceHixlBackend() const;
   uint32_t MaxTransferCountPerBatch() const;
   bool HasMaxTransferCountPerBatch() const;
+  std::optional<int32_t> MaxInflightDesc() const;
   void SetDefaultMaxTransferCountPerBatch(uint32_t count);
   const UbMemoryConfig &UbMemory() const;
   std::optional<size_t> UbMemMaxCapacity() const;

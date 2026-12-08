@@ -137,9 +137,17 @@ Status DirectClientHandler::TransferAsync(const std::vector<TransferOpDesc> &op_
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (operation == WRITE) {
-      HIXL_CHK_STATUS_RET(HixlCSClientBatchPutAsync(handle_, list_num, hixl_descs.data(), &complete_handle));
+      const Status put_ret = HixlCSClientBatchPutAsync(handle_, list_num, hixl_descs.data(), &complete_handle);
+      if (put_ret == RESOURCE_EXHAUSTED) {
+        return put_ret;  // The pool is full; the caller retries.
+      }
+      HIXL_CHK_STATUS_RET(put_ret);
     } else {
-      HIXL_CHK_STATUS_RET(HixlCSClientBatchGetAsync(handle_, list_num, hixl_descs.data(), &complete_handle));
+      const Status get_ret = HixlCSClientBatchGetAsync(handle_, list_num, hixl_descs.data(), &complete_handle);
+      if (get_ret == RESOURCE_EXHAUSTED) {
+        return get_ret;  // The pool is full; the caller retries.
+      }
+      HIXL_CHK_STATUS_RET(get_ret);
     }
   }
   req = static_cast<TransferReq>(complete_handle);
@@ -165,7 +173,8 @@ Status DirectClientHandler::TransferSync(const std::vector<TransferOpDesc> &op_d
 }
 
 Status DirectClientHandler::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
-  std::scoped_lock lock(mutex_, complete_handles_mutex_);
+  // Only the handle table is touched here, so the handler-wide mutex_ stays free for the other operations.
+  std::lock_guard<std::mutex> lock(complete_handles_mutex_);
   if (complete_handles_.empty()) {
     HIXL_LOGE(FAILED, "DirectClientHandler GetTransferStatus failed, no transfer tasks in progress, req:%p", req);
     status = TransferStatus::FAILED;

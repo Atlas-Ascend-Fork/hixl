@@ -196,8 +196,11 @@ Status Hixl::HixlImpl::TransferSync(const AscendString &remote_engine, TransferO
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
   HIXL_CHK_STATUS_RET(CheckTransferOpDescs(op_descs), "Failed to check transfer op descs");
-  HIXL_CHK_STATUS_RET(engine_->TransferSync(remote_engine, operation, op_descs, timeout_in_millis),
-                      "Failed to transfer sync.");
+  const Status sync_ret = engine_->TransferSync(remote_engine, operation, op_descs, timeout_in_millis);
+  if (sync_ret == RESOURCE_EXHAUSTED) {
+    return sync_ret;  // A full pool is an expected result the caller retries.
+  }
+  HIXL_CHK_STATUS_RET(sync_ret, "Failed to transfer sync.");
   return SUCCESS;
 }
 
@@ -207,8 +210,11 @@ Status Hixl::HixlImpl::TransferAsync(const AscendString &remote_engine, Transfer
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized.");
   HIXL_CHK_STATUS_RET(CheckTransferOpDescs(op_descs), "Failed to check transfer op descs.");
-  HIXL_CHK_STATUS_RET(engine_->TransferAsync(remote_engine, operation, op_descs, optional_args, req),
-                      "Failed to transfer request async.");
+  const Status async_ret = engine_->TransferAsync(remote_engine, operation, op_descs, optional_args, req);
+  if (async_ret == RESOURCE_EXHAUSTED) {
+    return async_ret;  // A full pool is an expected result the caller retries.
+  }
+  HIXL_CHK_STATUS_RET(async_ret, "Failed to transfer request async.");
   return SUCCESS;
 }
 
@@ -399,10 +405,13 @@ Status Hixl::TransferSync(const AscendString &remote_engine, TransferOp operatio
             remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(), timeout_in_millis);
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
   HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must > 0", timeout_in_millis);
-  HIXL_CHK_STATUS_RET(impl_->TransferSync(remote_engine, operation, op_descs, timeout_in_millis),
-                      "Failed to TransferSync, remote_engine:%s, operation:%s, op_descs size:%zu, timeout:%d ms",
-                      remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(),
-                      timeout_in_millis);
+  const Status sync_ret = impl_->TransferSync(remote_engine, operation, op_descs, timeout_in_millis);
+  if (sync_ret == RESOURCE_EXHAUSTED) {
+    return sync_ret;  // A full pool is an expected result the caller retries.
+  }
+  HIXL_CHK_STATUS_RET(
+      sync_ret, "Failed to TransferSync, remote_engine:%s, operation:%s, op_descs size:%zu, timeout:%d ms",
+      remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(), timeout_in_millis);
   HIXL_LOGI("TransferSync success, remote_engine:%s, operation:%s, op_descs size:%zu, timeout:%d ms",
             remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(), timeout_in_millis);
   return SUCCESS;
@@ -412,8 +421,11 @@ Status Hixl::TransferAsync(const AscendString &remote_engine, TransferOp operati
                            const std::vector<TransferOpDesc> &op_descs, const TransferArgs &optional_args,
                            TransferReq &req) {
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "HixlImpl is nullptr, check Hixl init.");
-  HIXL_CHK_STATUS_RET(impl_->TransferAsync(remote_engine, operation, op_descs, optional_args, req),
-                      "Failed to transfer async, remote_engine:%s, operation:%s, op_descs size:%zu.",
+  const Status async_ret = impl_->TransferAsync(remote_engine, operation, op_descs, optional_args, req);
+  if (async_ret == RESOURCE_EXHAUSTED) {
+    return async_ret;  // A full pool is an expected result the caller retries.
+  }
+  HIXL_CHK_STATUS_RET(async_ret, "Failed to transfer async, remote_engine:%s, operation:%s, op_descs size:%zu.",
                       remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size());
   HIXL_LOGI("Transfer async success, remote_engine:%s, operation:%s, op_descs size:%zu.", remote_engine.GetString(),
             TransferOpToString(operation).c_str(), op_descs.size());

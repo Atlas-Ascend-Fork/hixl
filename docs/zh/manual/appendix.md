@@ -93,6 +93,7 @@
 | HIXL CS / LocalCommRes 1.3 | HDK >=25.5.0 且 toolkit >=9.1.0 | 无链路上限 |
 | 自动生成 LocalCommRes | LCNE >= UBM_2.0.0.B011；HDK >=25.1.RC1.B108 | Ascend 950PR&950DT UB 场景；手工配置可绕过自动生成 |
 | max_transfer_count_per_batch | CANN >=9.2.0 | 接口配置 |
+| max_inflight_desc | CANN >=9.2.0 | 接口配置 |
 
 ### 生态组件补充
 
@@ -170,6 +171,7 @@ dis startup
 | `multi_channel.num_workers` | 1 | 1 表示关闭多通道 |
 | `multi_channel.split_batch_size` | 128 | 单次传输 buffer 数超过该值时拆分 |
 | `max_transfer_count_per_batch` | 1920 | 单个内部传输批次的最大 buffer 数 |
+| `max_inflight_desc` | 关闭 | 传输任务下发时允许同时在途的描述符总数上限；`-1` 表示关闭 |
 | HCCL 建链总超时 | 120 s | `HCCL_CONNECT_TIMEOUT` 默认值 |
 | HIXL 单实例注册项 | 建议不超过 4K | 过多会增加建链耗时和 OOM 风险 |
 | A2/A3 设备侧监听端口 | 16666 | `comm_resource_config.listen_port` 未配置时 |

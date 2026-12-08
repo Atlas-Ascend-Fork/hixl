@@ -318,6 +318,10 @@ Status HixlEngine::TransferSync(const AscendString &remote_engine, TransferOp op
   HixlProfType type = (operation == READ ? HixlProfType::HixlOpBatchRead : HixlProfType::HixlOpBatchWrite);
   HIXL_API_PROFILING(type);
   Status ret = client_ptr->TransferSync(op_descs, operation, timeout_in_millis);
+  if (ret == RESOURCE_EXHAUSTED) {
+    // The pool of the link is full and the caller may retry; the link stays up.
+    return ret;
+  }
   if (ret != SUCCESS) {
     HIXL_LOGE(ret, "[HixlEngine] Failed to TransferSync, local_engine:%s, remote_engine:%s, timeout:%d ms",
               local_engine_.c_str(), remote_engine.GetString(), timeout_in_millis);
@@ -343,6 +347,10 @@ Status HixlEngine::TransferAsync(const AscendString &remote_engine, TransferOp o
                       "[HixlEngine] Failed to auto connect before TransferAsync, local_engine:%s, remote_engine:%s",
                       local_engine_.c_str(), remote_engine.GetString());
   Status trans_status = client_ptr->TransferAsync(op_descs, operation, optional_args, req);
+  if (trans_status == RESOURCE_EXHAUSTED) {
+    // The pool of the link is full and the caller retries once in-flight transfers complete; the link stays up.
+    return trans_status;
+  }
   if (trans_status != SUCCESS) {
     HIXL_LOGE(trans_status, "[HixlEngine] Failed to TransferAsync, local_engine:%s, remote_engine:%s",
               local_engine_.c_str(), remote_engine.GetString());

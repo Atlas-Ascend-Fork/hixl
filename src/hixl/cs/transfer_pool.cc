@@ -11,11 +11,12 @@
 #include "transfer_pool.h"
 #include "notify_addr_resolver.h"
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <thread>
-#include <unordered_map>
 
 #include "acl/acl.h"
 #include "acl/acl_rt.h"
@@ -26,6 +27,7 @@
 #include "common/llm_utils.h"
 #include "common/scope_guard.h"
 #include "common/soc_type.h"
+#include "cs/global_config.h"
 #include "proxy/hcomm_proxy.h"
 #include "load_kernel.h"
 #include "proxy/ascend_hal_proxy.h"
@@ -59,34 +61,67 @@ uint32_t g_host_cb_ref_cnt = 0U;
 namespace hixl {
 
 TransferPool *TransferPool::GetInstance(int32_t device_id) {
-  HIXL_LOGD("[TransferPool] GetInstance start. device_id=%d", device_id);
-  static std::mutex registry_mu;
-  static std::unordered_map<int32_t, std::unique_ptr<TransferPool>> pools;
-  std::lock_guard<std::mutex> reg_lock(registry_mu);
-  auto it = pools.find(device_id);
-  if (it != pools.end()) {
-    HIXL_LOGD("[TransferPool] GetInstance success. device_id=%d pool=%p existing=1", device_id, it->second.get());
-    return it->second.get();
-  }
-  auto pool_ptr = MakeUnique<TransferPool>(device_id);
-  if (pool_ptr == nullptr) {
-    HIXL_LOGE(FAILED, "[TransferPool] MakeUnique failed, device_id=%d", device_id);
+  // 一台服务器最多 32 个 device。合法 device_id（0..31）走无锁快路径：原子读命中后不再触碰任何全局互斥锁，
+  // 这样可以避免同一进程内多个 HIXL 实例/设备在数据面互相串行。
+  constexpr int32_t kMaxPoolDeviceId = 32;
+  static std::atomic<TransferPool *> g_pools[kMaxPoolDeviceId];
+  if ((device_id < 0) || (device_id >= kMaxPoolDeviceId)) {
+    HIXL_LOGE(PARAM_INVALID, "[TransferPool] device_id=%d is out of range [0, %d)", device_id, kMaxPoolDeviceId);
     return nullptr;
   }
-  const auto &inserted = pools.emplace(device_id, std::move(pool_ptr));
-  HIXL_LOGD("[TransferPool] GetInstance success. device_id=%d pool=%p existing=0", device_id,
-            inserted.first->second.get());
-  return inserted.first->second.get();
+  TransferPool *pool = g_pools[device_id].load(std::memory_order_acquire);
+  if (pool != nullptr) {
+    return pool;
+  }
+  // 首次访问同样不加锁：调用方各自创建实例并用 CAS 抢占槽位，未抢到的实例直接释放，改用抢占成功的实例。
+  auto *created = new (std::nothrow) TransferPool(device_id);
+  TransferPool *expected = nullptr;
+  if ((created != nullptr) && g_pools[device_id].compare_exchange_strong(expected, created, std::memory_order_acq_rel,
+                                                                         std::memory_order_acquire)) {
+    return created;
+  }
+  delete created;
+  pool = g_pools[device_id].load(std::memory_order_acquire);
+  if (pool == nullptr) {
+    HIXL_LOGE(FAILED, "[TransferPool] create failed, device_id=%d", device_id);
+  }
+  return pool;
 }
 
 TransferPool::TransferPool(int32_t device_id)
-    : device_id_(device_id),
-      ref_cnt_(0U),
-      inited_(false),
-      pool_size_(0U),
-      free_list_(),
-      slots_(),
-      transfer_kernel_args_pool_(device_id) {}
+    : device_id_(device_id), ref_cnt_(0U), inited_(false), pool_size_(0U), slots_() {}
+
+bool TransferPool::TryEnterDataOp() {
+  // This is a Dekker-style store-buffer handshake with EnterExclusiveLocked: both sides store then load the other
+  // flag, so every access must be seq_cst. acquire/release does not forbid both sides from reading the other flag
+  // as still clear on RCpc targets, which would let a data operation overlap an exclusive section.
+  if (cold_mode_.load(std::memory_order_seq_cst)) {
+    return false;
+  }
+  data_ops_.fetch_add(1U, std::memory_order_seq_cst);
+  // An exclusive section may have started between the two reads; it must not overlap this data operation.
+  if (cold_mode_.load(std::memory_order_seq_cst)) {
+    LeaveDataOp();
+    return false;
+  }
+  return true;
+}
+
+void TransferPool::LeaveDataOp() {
+  data_ops_.fetch_sub(1U, std::memory_order_seq_cst);
+}
+
+void TransferPool::EnterExclusiveLocked() {
+  cold_mode_.store(true, std::memory_order_seq_cst);
+  // A data operation that already started has to finish first; it is short, so waiting is a bounded spin.
+  while (data_ops_.load(std::memory_order_seq_cst) != 0U) {
+    std::this_thread::yield();
+  }
+}
+
+void TransferPool::LeaveExclusive() {
+  cold_mode_.store(false, std::memory_order_seq_cst);
+}
 
 TransferPool::~TransferPool() {
   // 进程级回调只在这里注销（Finalize 不注销：pool 对象仍存活，回调靠 inited_ 自守）；必须在 mu_ 之外。
@@ -176,13 +211,16 @@ void TransferPool::OnHostException(const HcommExceptionInfo *raw_info, void *use
     return;
   }
   std::lock_guard<std::mutex> lock(pool->mu_);
+  // The callback runs on the Hcomm thread and rewrites slot state, so data operations of other threads stay out.
+  pool->EnterExclusiveLocked();
+  HIXL_DISMISSABLE_GUARD(exclusive_guard, ([pool]() { pool->LeaveExclusive(); }));
   if (!pool->inited_ || !pool->host_exception_enabled_) {
     HIXL_LOGD("[TransferPool] host exception ignored, pool host callback inactive. device_id=%d", pool->device_id_);
     return;
   }
   for (uint32_t i = 0U; i < pool->pool_size_; ++i) {
     Slot &slot = pool->slots_[i];
-    if (slot.in_use && slot.thread == info.thread) {
+    if (pool->slot_bits_.IsTaken(i) && (slot.thread == info.thread) && !slot.broken) {
       pool->AbortSlotStreamOnHostExceptionLocked(i, info);
       return;
     }
@@ -216,16 +254,13 @@ void TransferPool::AbortSlotStreamOnHostExceptionLocked(uint32_t idx, const Hcom
   slot.cb_aborted = true;
 }
 
-void TransferPool::InitFreeListLocked() {
-  free_list_.clear();
-  for (uint32_t i = 0U; i < pool_size_; ++i) {
-    free_list_.push_back(i);
-  }
+void TransferPool::InitSlotBitmapLocked() {
+  slot_bits_.Init(pool_size_);
 }
 
 static void RegisterDeviceAbortCallback();
 
-Status TransferPool::Initialize(uint32_t pool_size) {
+Status TransferPool::Initialize(uint32_t pool_size, const GlobalConfig *config) {
   HIXL_LOGI("[TransferPool] Initialize start. device_id=%d pool_size=%u", device_id_, pool_size);
   if ((pool_size == 0U) || (pool_size > kMaxPoolSize)) {
     HIXL_LOGE(PARAM_INVALID, "[TransferPool] Initialize invalid pool_size=%u (device_id=%d, max=%u)", pool_size,
@@ -244,6 +279,9 @@ Status TransferPool::Initialize(uint32_t pool_size) {
                 pool_size_, pool_size, device_id_);
       return PARAM_INVALID;
     }
+    // The reference is taken only after the arena is in place, so a failed caller does not have to release one.
+    HIXL_CHK_STATUS_RET(ConfigureKernelArgsPoolLocked(config),
+                        "[TransferPool] ConfigureKernelArgsPool failed. device_id=%d", device_id_);
     ref_cnt_ += 1U;
     HIXL_LOGI("[TransferPool] Initialize success. device_id=%d pool_size=%u ref_cnt=%u already_inited=1", device_id_,
               pool_size_, ref_cnt_);
@@ -253,15 +291,64 @@ Status TransferPool::Initialize(uint32_t pool_size) {
   host_exception_enabled_ = host_exception_registered;
   pool_size_ = pool_size;
   ResetSlotsLocked(pool_size_);
-  HIXL_DISMISSABLE_GUARD(init_rollback, ([this]() { DeinitAllSlotsLocked(); }));
+  HIXL_DISMISSABLE_GUARD(init_rollback, [this]() { RollbackInitializeLocked(); });
   HIXL_CHK_ACL_RET(aclrtCreateContext(&rts_context_, device_id_), "aclrtCreateContext rts_context_ failed");
   HIXL_CHK_STATUS_RET(InitializeResourcesLocked(), "[TransferPool] InitializeResourcesLocked failed");
+  HIXL_CHK_STATUS_RET(InitKernelArgsPoolLocked(config), "[TransferPool] init kernel args pool failed. device_id=%d",
+                      device_id_);
   ref_cnt_ = 1U;
   inited_ = true;
   HIXL_DISMISS_GUARD(init_rollback);
   RegisterDeviceAbortCallback();
   HIXL_LOGI("[TransferPool] Initialize success. device_id=%d pool_size=%u ref_cnt=%u", device_id_, pool_size_,
             ref_cnt_);
+  return SUCCESS;
+}
+
+// Undoes a failed Initialize: the arena is released while rts_context_ is still alive and current, then the
+// slots are torn down, which destroys rts_context_.
+void TransferPool::RollbackInitializeLocked() {
+  if (kernel_args_pool_ != nullptr) {
+    const hixl::TemporaryRtContext rts_guard(rts_context_);
+    kernel_args_pool_.reset();
+  }
+  kernel_args_max_inflight_desc_.reset();
+  DeinitAllSlotsLocked();
+}
+
+Status TransferPool::InitKernelArgsPoolLocked(const GlobalConfig *config) {
+  kernel_args_pool_ = MakeUnique<TransferKernelArgsPool>(device_id_);
+  HIXL_CHECK_NOTNULL(kernel_args_pool_, "[TransferPool] create kernel args pool failed. device_id=%d", device_id_);
+  return ConfigureKernelArgsPoolLocked(config);
+}
+
+Status TransferPool::ConfigureKernelArgsPoolLocked(const GlobalConfig *config) {
+  if (config == nullptr) {
+    return SUCCESS;
+  }
+  const std::optional<int32_t> max_inflight_desc = config->MaxInflightDesc();
+  // The pool is off unless a limit is configured. The first configured limit wins for the device: a later caller
+  // with another limit keeps the registered pool, which is reported so that the difference is visible.
+  if (!max_inflight_desc.has_value() || (max_inflight_desc == std::optional<int32_t>(kMaxInflightDescDisabled))) {
+    return SUCCESS;
+  }
+  if (kernel_args_max_inflight_desc_.has_value()) {
+    if (*kernel_args_max_inflight_desc_ != *max_inflight_desc) {
+      HIXL_LOGW(
+          "[TransferPool] kernel args arena already registered with max_inflight_desc=%d, ignore requested "
+          "max_inflight_desc=%d. device_id=%d",
+          *kernel_args_max_inflight_desc_, *max_inflight_desc, device_id_);
+    }
+    return SUCCESS;
+  }
+  {
+    // Allocate and register the arena in the context its slots will use, so allocation and release agree.
+    const hixl::TemporaryRtContext rts_guard(rts_context_);
+    HIXL_CHK_STATUS_RET(kernel_args_pool_->Initialize(max_inflight_desc),
+                        "[TransferPool] init kernel args pool failed. device_id=%d max_inflight_desc=%d", device_id_,
+                        *max_inflight_desc);
+  }
+  kernel_args_max_inflight_desc_ = *max_inflight_desc;
   return SUCCESS;
 }
 
@@ -335,41 +422,74 @@ void TransferPool::EnsureThreadsRebuiltIfNeededLocked() {
   if (!device_abort_post_.load()) {
     return;
   }
-  if (free_list_.empty()) {
+  // The rebuild rewrites thread, context and notify of free slots, so they are parked in the bitmap first and
+  // cannot be handed out until the rebuild is over.
+  EnterExclusiveLocked();
+  HIXL_DISMISSABLE_GUARD(exclusive_guard, ([this]() { LeaveExclusive(); }));
+  std::vector<uint32_t> parked;
+  slot_bits_.ClaimAllFree(parked);
+  if (parked.empty()) {
     return;  // 无空闲 slot 可重建，保留标志待下次 Acquire 再消费
   }
   device_abort_post_.store(false);
-  HIXL_LOGI("[TransferPool] Rebuilding threads after device abort. device_id=%d", device_id_);
+  HIXL_LOGI("[TransferPool] Rebuilding threads after device abort. device_id=%d slots=%zu", device_id_, parked.size());
+  HIXL_DISMISSABLE_GUARD(unpark_guard, ([this, &parked]() {
+                           for (const uint32_t idx : parked) {
+                             // A slot that failed to rebuild is marked broken and keeps its bit, so it is
+                             // neither handed out again nor returned like a usable free slot.
+                             if (!slots_[idx].broken) {
+                               slot_bits_.Release(idx);
+                             }
+                           }
+                         }));
 
-  ResetAbortSlotNotifyLocked(slots_[free_list_.front()]);  // 探测设备已从 abort 恢复（一次）
+  ResetAbortSlotNotifyLocked(slots_[parked.front()]);  // 探测设备已从 abort 恢复（一次）
 
-  DeleteStaleSlotContextsLocked();
-  const std::vector<uint32_t> rebuilt_idx = RebuildSlotThreadsLocked();
-  AddRebuiltSlotContextsLocked(rebuilt_idx);
+  if (DeleteStaleSlotContextsLocked(parked) != SUCCESS) {
+    // The stale contexts are still in place, so no thread can be rebuilt: keep the flag and retry on the next
+    // Acquire instead of freeing and reallocating threads on top of them.
+    device_abort_post_.store(true);
+    return;
+  }
+  const std::vector<uint32_t> rebuilt_idx = RebuildSlotThreadsLocked(parked);
+  if (AddRebuiltSlotContextsLocked(rebuilt_idx) != SUCCESS) {
+    HIXL_LOGE(FAILED, "[TransferPool] thread rebuild batch add ctx failed, mark %zu slots broken. device_id=%d",
+              rebuilt_idx.size(), device_id_);
+    for (const uint32_t idx : rebuilt_idx) {
+      // The new thread has no transfer context on the device, so the slot must not be handed out again.
+      slots_[idx].broken = true;
+    }
+  }
 }
 
-void TransferPool::DeleteStaleSlotContextsLocked() {
+Status TransferPool::DeleteStaleSlotContextsLocked(const std::vector<uint32_t> &slot_indices) {
   std::vector<HixlTransferContextSyncEntry> del_entries;
-  for (const uint32_t idx : free_list_) {
+  for (const uint32_t idx : slot_indices) {
     if (slots_[idx].thread != 0U) {
       del_entries.push_back(BuildSyncEntry(slots_[idx], TRANSFER_CONTEXT_OP_DELETE));
     }
   }
-  HIXL_CHK_STATUS(DeleteTransferContextsLocked(del_entries),
-                  "[TransferPool] thread rebuild batch delete ctx failed. device_id=%d", device_id_);
+  const Status del_ret = DeleteTransferContextsLocked(del_entries);
+  if (del_ret != SUCCESS) {
+    HIXL_LOGE(del_ret, "[TransferPool] thread rebuild batch delete ctx failed. device_id=%d", device_id_);
+  }
+  return del_ret;
 }
 
-std::vector<uint32_t> TransferPool::RebuildSlotThreadsLocked() {
+std::vector<uint32_t> TransferPool::RebuildSlotThreadsLocked(const std::vector<uint32_t> &slot_indices) {
   std::vector<uint32_t> rebuilt_idx;
-  rebuilt_idx.reserve(free_list_.size());
+  rebuilt_idx.reserve(slot_indices.size());
   const hixl::TemporaryRtContext rts_guard(rts_context_);
-  for (const uint32_t idx : free_list_) {
+  for (const uint32_t idx : slot_indices) {
     Slot &slot = slots_[idx];
     if (slot.thread != 0U) {
       const HcclResult free_ret = HcommProxy::ThreadFree(&slot.thread, 1U);
       if (free_ret != HCCL_SUCCESS) {
+        // The stale context was already deleted, so this slot can no longer be used; keep it parked (broken)
+        // instead of returning it to the free list, matching the user-abort reinit failure path.
+        slot.broken = true;
         HIXL_LOGE(FAILED,
-                  "[TransferPool] thread rebuild free failed, keep handle. device_id=%d slot=%u thread=%lu ret=%d",
+                  "[TransferPool] thread rebuild free failed, mark slot broken. device_id=%d slot=%u thread=%lu ret=%d",
                   device_id_, idx, static_cast<uint64_t>(slot.thread), static_cast<int32_t>(free_ret));
         continue;
       }
@@ -378,8 +498,9 @@ std::vector<uint32_t> TransferPool::RebuildSlotThreadsLocked() {
     uint32_t notify_num = kDefaultNotifyNumPerThread;
     const HcclResult alloc_ret = HcommProxy::ThreadAlloc(kDefaultEngine, kDefaultThreadNum, &notify_num, &slot.thread);
     if (alloc_ret != HCCL_SUCCESS) {
-      HIXL_LOGE(FAILED, "[TransferPool] thread rebuild alloc failed. device_id=%d slot=%u ret=%d", device_id_, idx,
-                static_cast<int32_t>(alloc_ret));
+      slot.broken = true;
+      HIXL_LOGE(FAILED, "[TransferPool] thread rebuild alloc failed, mark slot broken. device_id=%d slot=%u ret=%d",
+                device_id_, idx, static_cast<int32_t>(alloc_ret));
       continue;
     }
     rebuilt_idx.push_back(idx);
@@ -387,14 +508,13 @@ std::vector<uint32_t> TransferPool::RebuildSlotThreadsLocked() {
   return rebuilt_idx;
 }
 
-void TransferPool::AddRebuiltSlotContextsLocked(const std::vector<uint32_t> &rebuilt_idx) {
+Status TransferPool::AddRebuiltSlotContextsLocked(const std::vector<uint32_t> &rebuilt_idx) {
   std::vector<HixlTransferContextSyncEntry> add_entries;
   add_entries.reserve(rebuilt_idx.size());
   for (const uint32_t idx : rebuilt_idx) {
     add_entries.push_back(BuildSyncEntry(slots_[idx], TRANSFER_CONTEXT_OP_ADD));
   }
-  HIXL_CHK_STATUS(SyncContextsLocked(add_entries, TRANSFER_CONTEXT_OP_ADD, TRANSFER_THREAD_STATE_INITIALIZED),
-                  "[TransferPool] thread rebuild batch add ctx failed. device_id=%d", device_id_);
+  return SyncContextsLocked(add_entries, TRANSFER_CONTEXT_OP_ADD, TRANSFER_THREAD_STATE_INITIALIZED);
 }
 
 void TransferPool::Finalize() {
@@ -410,33 +530,55 @@ void TransferPool::Finalize() {
     return;
   }
   if (inited_) {
+    EnterExclusiveLocked();
+    HIXL_DISMISSABLE_GUARD(exclusive_guard, ([this]() { LeaveExclusive(); }));
     AbortInUseStreamsLocked();
+    // The slot streams are stopped, so no kernel reads the arena any more. Release it before DeinitAllSlotsLocked
+    // destroys rts_context_, and under that same context, so aclrtFree / HostUnregister still have a current
+    // context.
+    if (kernel_args_pool_ != nullptr) {
+      const hixl::TemporaryRtContext rts_guard(rts_context_);
+      kernel_args_pool_.reset();
+    }
+    kernel_args_max_inflight_desc_.reset();
+    DeinitAllSlotsLocked();
   }
-  DeinitAllSlotsLocked();
   HIXL_LOGI("[TransferPool] Finalize success. device_id=%d ref_cnt=%u", device_id_, ref_cnt_);
 }
 
 Status TransferPool::Acquire(SlotHandle *handle) {
   HIXL_LOGD("[TransferPool] Acquire start. device_id=%d", device_id_);
   HIXL_CHECK_NOTNULL(handle);
-  std::lock_guard<std::mutex> lock(mu_);
-  HIXL_CHK_BOOL_RET_STATUS(inited_, FAILED, "[TransferPool] Acquire failed: not initialized, device_id:%d", device_id_);
-  EnsureThreadsRebuiltIfNeededLocked();
-  if (free_list_.empty()) {
-    HIXL_LOGE(RESOURCE_EXHAUSTED, "[TransferPool] Acquire failed: no free slots (device_id=%d, pool_size=%u)",
-              device_id_, pool_size_);
+  HIXL_CHK_BOOL_RET_STATUS(inited_.load(std::memory_order_acquire), FAILED,
+                           "[TransferPool] Acquire failed: not initialized, device_id:%d", device_id_);
+  if (device_abort_post_.load(std::memory_order_acquire)) {
+    // Only the recovery after a device abort needs the pool lock.
+    std::lock_guard<std::mutex> lock(mu_);
+    EnsureThreadsRebuiltIfNeededLocked();
+  }
+  const int32_t idx = ClaimSlot();
+  if (idx < 0) {
+    HIXL_EVENT("[TransferPool] Acquire failed: no free slots (device_id=%d, pool_size=%u)", device_id_, pool_size_);
     return RESOURCE_EXHAUSTED;
   }
-  const uint32_t idx = free_list_.front();
-  free_list_.pop_front();
-  Slot &slot = slots_[idx];
-  slot.in_use = true;
+  // The claimed slot belongs to this caller alone, and a section that rewrites slots cannot be running.
+  Slot &slot = slots_[static_cast<uint32_t>(idx)];
   // Clear the callback abort marker for the next use of this slot.
   slot.cb_aborted = false;
-  FillHandleFromSlot(device_id_, idx, slot, handle);
+  FillHandleFromSlot(device_id_, static_cast<uint32_t>(idx), slot, handle);
   handle->dev_const_one = dev_const_one_;
   HIXL_LOGD("[TransferPool] Acquire slot success. device_id=%d index=%u", device_id_, idx);
   return SUCCESS;
+}
+
+int32_t TransferPool::ClaimSlot() {
+  if (!TryEnterDataOp()) {
+    // A section that rewrites slots is running; stay serialized with it through the pool lock.
+    std::lock_guard<std::mutex> lock(mu_);
+    return slot_bits_.TryClaim();
+  }
+  HIXL_DISMISSABLE_GUARD(data_op_guard, ([this]() { LeaveDataOp(); }));
+  return slot_bits_.TryClaim();
 }
 
 void TransferPool::Release(const SlotHandle &handle) {
@@ -446,13 +588,27 @@ void TransferPool::Release(const SlotHandle &handle) {
               handle.slot_index);
     return;
   }
-  std::lock_guard<std::mutex> lock(mu_);
+  if (!TryEnterDataOp()) {
+    std::lock_guard<std::mutex> lock(mu_);
+    ReleaseSlot(handle);
+    return;
+  }
+  HIXL_DISMISSABLE_GUARD(data_op_guard, ([this]() { LeaveDataOp(); }));
+  ReleaseSlot(handle);
+}
+
+void TransferPool::ReleaseSlot(const SlotHandle &handle) {
   if (handle.slot_index >= pool_size_) {
     HIXL_LOGW("[TransferPool] Release invalid slot index %u (device_id=%d)", handle.slot_index, device_id_);
     return;
   }
   Slot &slot = slots_[handle.slot_index];
-  if (!slot.in_use) {
+  if (slot.broken) {
+    // The slot failed to initialize again after an abort and stays out of circulation until the next Initialize.
+    HIXL_LOGW("[TransferPool] Release skipped for broken slot %u (device_id=%d)", handle.slot_index, device_id_);
+    return;
+  }
+  if (!slot_bits_.IsTaken(handle.slot_index)) {
     HIXL_LOGW("[TransferPool] Release slot %u not in use (device_id=%d)", handle.slot_index, device_id_);
     return;
   }
@@ -461,8 +617,10 @@ void TransferPool::Release(const SlotHandle &handle) {
   ResetSlotFlagLocked(slot);
   // 清 host 异常回调单次消费标志，防止污染下一个使用者。
   slot.cb_aborted = false;
-  slot.in_use = false;
-  free_list_.push_back(handle.slot_index);
+  // The flags are reset before the slot becomes visible to other acquirers.
+  if (!slot_bits_.Release(handle.slot_index)) {
+    HIXL_LOGW("[TransferPool] Release slot %u was freed concurrently (device_id=%d)", handle.slot_index, device_id_);
+  }
   HIXL_LOGD("[TransferPool] Release success. device_id=%d slot=%u", device_id_, handle.slot_index);
 }
 
@@ -481,7 +639,10 @@ void TransferPool::Abort(const SlotHandle &handle) {
     HIXL_LOGW("[TransferPool] Abort invalid slot index %u", handle.slot_index);
     return;
   }
+  // The abort rewrites the slot and returns it to circulation, which must not overlap a release of it.
+  EnterExclusiveLocked();
   AbortSlotByIndexLocked(handle.slot_index, handle.launched_tasks);
+  LeaveExclusive();
   HIXL_LOGD("[TransferPool] Abort success. device_id=%d slot=%u", device_id_, handle.slot_index);
 }
 
@@ -496,9 +657,11 @@ Status TransferPool::AbortSlotStream(const SlotHandle &handle) {
   }
   Slot &slot = slots_[handle.slot_index];
   // A slot without a live stream, or one whose stream was already aborted, cannot run a kernel.
-  if (!slot.in_use || slot.cb_aborted || (slot.stream == nullptr) || (slot.ctx == nullptr)) {
+  if (!slot_bits_.IsTaken(handle.slot_index) || slot.cb_aborted || (slot.stream == nullptr) || (slot.ctx == nullptr)) {
     return SUCCESS;
   }
+  EnterExclusiveLocked();
+  HIXL_DISMISSABLE_GUARD(exclusive_guard, ([this]() { LeaveExclusive(); }));
   const hixl::TemporaryRtContext ctx_guard(slot.ctx);
   const aclError abort_ret = aclrtStreamAbort(slot.stream);
   if (abort_ret != ACL_SUCCESS) {
@@ -513,12 +676,6 @@ Status TransferPool::AbortSlotStream(const SlotHandle &handle) {
             handle.slot_index);
   return SUCCESS;
 }
-
-#ifdef HIXL_ENABLE_TEST_HOOKS
-uint32_t TransferPool::BorrowedKernelArgsCountForTest() {
-  return transfer_kernel_args_pool_.BorrowedSlotCountForTest();
-}
-#endif
 
 Status TransferPool::GetAllSlots(std::vector<SlotHandle> &out) const {
   HIXL_LOGD("[TransferPool] GetAllSlots start. device_id=%d", device_id_);
@@ -543,6 +700,9 @@ Status TransferPool::ResolveNotifyAddr() {
   std::lock_guard<std::mutex> lock(mu_);
   HIXL_CHK_BOOL_RET_STATUS(inited_, FAILED, "[TransferPool] ResolveNotifyAddr failed: not initialized, device_id:%d",
                            device_id_);
+  // Notify addresses of every slot are rewritten here, which must not overlap a slot being handed out.
+  EnterExclusiveLocked();
+  HIXL_DISMISSABLE_GUARD(exclusive_guard, ([this]() { LeaveExclusive(); }));
   for (Slot &slot : slots_) {
     if (slot.notify_addr != 0U && slot.notify_len != 0U) {
       continue;
@@ -572,7 +732,7 @@ void TransferPool::FillHandleFromSlot(int32_t device_id, uint32_t index, const S
 }
 
 Status TransferPool::InitAllSlotsLocked() {
-  InitFreeListLocked();
+  InitSlotBitmapLocked();
   for (uint32_t i = 0U; i < pool_size_; ++i) {
     Status ret = InitOneSlotLocked(slots_[i], i);
     if (ret != SUCCESS) {
@@ -608,7 +768,7 @@ void TransferPool::AbortSlotByIndexLocked(uint32_t slot_index, uint64_t launched
     return;
   }
   Slot &slot = slots_[slot_index];
-  if (!slot.in_use) {
+  if (!slot_bits_.IsTaken(slot_index)) {
     return;
   }
 
@@ -628,7 +788,7 @@ void TransferPool::AbortSlotByIndexLocked(uint32_t slot_index, uint64_t launched
 
 void TransferPool::AbortInUseStreamsLocked() const {
   for (uint32_t i = 0U; i < pool_size_; ++i) {
-    if (slots_[i].in_use) {
+    if (slot_bits_.IsTaken(i)) {
       AbortInUseStreamLocked(slots_[i]);
     }
   }
@@ -720,7 +880,8 @@ void TransferPool::CleanupSlotAfterAbortReinitFailureLocked(Slot &slot, uint32_t
   ResetAbortSlotNotifyLocked(slot);
   (void)DeleteSlotThreadContextForAbortLocked(slot, slot_index);
   DestroySlotContextForAbortLocked(slot);
-  slot.in_use = false;
+  // The slot keeps its bit, so it is neither handed out nor returned by a later release of its owner.
+  slot.broken = true;
 }
 
 Status TransferPool::ReinitSlotAfterAbortLocked(Slot &slot, uint32_t slot_index) const {
@@ -744,8 +905,8 @@ void TransferPool::ReturnSlotToFreeListLocked(uint32_t slot_index) {
   ResetSlotErrFlagLocked(slot_index);
   Slot &slot = slots_[slot_index];
   ResetSlotFlagLocked(slot);
-  slot.in_use = false;
-  free_list_.push_back(slot_index);
+  slot.broken = false;
+  slot_bits_.Release(slot_index);
 }
 
 Status TransferPool::EnsureNotifyLocked(Slot &slot) const {
@@ -792,7 +953,6 @@ void TransferPool::DeinitAllSlotsLocked() {
                       "[TransferPool] DeinitAllSlotsLocked destroy slot failed, idx=%u", i);
     }
     slots_[i] = Slot{};
-    slots_[i].in_use = false;
   }
   if (flag_device_base_ != nullptr) {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
@@ -801,10 +961,6 @@ void TransferPool::DeinitAllSlotsLocked() {
   if ((err_flag_host_base_ != nullptr) || (err_flag_device_base_ != nullptr)) {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
     FreeErrFlagMemLocked();
-  }
-  {
-    const hixl::TemporaryRtContext rts_guard(rts_context_);
-    transfer_kernel_args_pool_.Finalize();
   }
   if (kernel_bin_handle_ != nullptr) {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
@@ -819,7 +975,7 @@ void TransferPool::DeinitAllSlotsLocked() {
   }
   slots_.clear();
   pool_size_ = 0U;
-  free_list_.clear();
+  slot_bits_.Reset();
   inited_ = false;
 }
 
@@ -900,8 +1056,8 @@ Status TransferPool::EnsureUbMemStream(SlotHandle &handle) {
   HIXL_CHK_BOOL_RET_STATUS(handle.slot_index < pool_size_, PARAM_INVALID,
                            "[TransferPool] EnsureUbMemStream invalid slot index %u", handle.slot_index);
   Slot &slot = slots_[handle.slot_index];
-  HIXL_CHK_BOOL_RET_STATUS(slot.in_use, FAILED, "[TransferPool] EnsureUbMemStream slot %u is not in use",
-                           handle.slot_index);
+  HIXL_CHK_BOOL_RET_STATUS(slot_bits_.IsTaken(handle.slot_index), FAILED,
+                           "[TransferPool] EnsureUbMemStream slot %u is not in use", handle.slot_index);
   HIXL_CHK_STATUS_RET(CreateUbMemStreamLocked(slot), "[TransferPool] CreateUbMemStreamLocked failed, slot=%u",
                       handle.slot_index);
   handle.ubmem_stream = slot.ubmem_stream;
@@ -1031,20 +1187,6 @@ void TransferPool::FreeErrFlagMemLocked() {
   err_flag_host_base_ = nullptr;
   err_flag_device_base_ = nullptr;
   err_flag_from_device_ = false;
-}
-
-Status TransferPool::InitializeTransferKernelArgsPool() {
-  return transfer_kernel_args_pool_.Initialize();
-}
-
-Status TransferPool::AcquireTransferKernelArgs(const HixlOneSideOpDesc *descs, uint32_t desc_num,
-                                               const HixlOneSideOpParam &param, TransferKernelArgsBuffer &args_buffer,
-                                               void *&param_dev) {
-  return transfer_kernel_args_pool_.Acquire(descs, desc_num, param, args_buffer, param_dev);
-}
-
-void TransferPool::ReleaseTransferKernelArgs(TransferKernelArgsBuffer &args_buffer) {
-  transfer_kernel_args_pool_.Release(args_buffer);
 }
 
 void TransferPool::AssignSlotErrFlagLocked(Slot &slot, uint32_t slot_index) const {

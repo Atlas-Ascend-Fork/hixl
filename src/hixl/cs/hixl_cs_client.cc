@@ -218,8 +218,11 @@ Status HixlCSClient::InitDeviceResource(const EndpointDesc &ep) {
   hixl::TemporaryRtContext with_context(nullptr);
   auto *pool = TransferPool::GetInstance(device_id_);
   HIXL_CHECK_NOTNULL(pool);
-  HIXL_CHK_STATUS_RET(pool->Initialize(global_config_.MaxActiveChannels().value_or(kDefaultTransferPoolSize)),
-                      "[HixlClient] TransferPool Initialize failed. devId=%d", device_id_);
+  // The kernel argument arena is shared through the TransferPool. The CS server usually registers it ahead of
+  // its clients; passing the config here registers it when nobody did.
+  HIXL_CHK_STATUS_RET(
+      pool->Initialize(global_config_.MaxActiveChannels().value_or(kDefaultTransferPoolSize), &global_config_),
+      "[HixlClient] TransferPool Initialize failed. devId=%d", device_id_);
   return SUCCESS;
 }
 
@@ -268,25 +271,9 @@ Status HixlCSClient::Create(const HixlClientDesc *client_desc, const HixlClientC
                          }));
   HIXL_CHK_STATUS_RET(CreateLocalEndpoint(client_desc), "[HixlClient] Invalid client endpoint");
   HIXL_DISMISSABLE_GUARD(uninit_endpoint_guard, ([this]() { local_endpoint_.reset(); }));
-  HIXL_EVENT(
-      "[HixlClient] Create begin. Server=%s:%u. "
-      "SrcEndpoint[Loc:%d, protocol:%s, commAddr.Type:%d, commAddr.id:0x%x], "
-      "DstEndpoint[Loc:%d, protocol:%s, commAddr.Type:%d, commAddr.id:0x%x]",
-      client_desc->server_ip, client_desc->server_port, client_desc->local_endpoint->loc.locType,
-      ProtocolToString(client_desc->local_endpoint->protocol).c_str(), client_desc->local_endpoint->commAddr.type,
-      client_desc->local_endpoint->commAddr.id, client_desc->remote_endpoint->loc.locType,
-      ProtocolToString(client_desc->remote_endpoint->protocol).c_str(), client_desc->remote_endpoint->commAddr.type,
-      client_desc->remote_endpoint->commAddr.id);
+  LogCreateBegin(client_desc);
   HIXL_CHK_STATUS_RET(InitDeviceResource(*(client_desc->local_endpoint)), "[HixlClient] InitDeviceResource failed");
-  HIXL_DISMISSABLE_GUARD(pool_rollback, ([this]() {
-                           if (device_id_ >= 0) {
-                             auto *pool = TransferPool::GetInstance(device_id_);
-                             if (pool != nullptr) {
-                               pool->Finalize();
-                             }
-                             device_id_ = -1;
-                           }
-                         }));
+  HIXL_DISMISSABLE_GUARD(pool_rollback, ([this]() { RollbackDeviceResourcesOnCreateFailure(); }));
   HIXL_CHK_STATUS_RET(InitBaseClient(client_desc), "[HixlClient] InitBaseClient failed");
   HIXL_DISMISS_GUARD(uninit_endpoint_guard);
   const Status retry_cfg_ret = InitRdmaRetryConfig();
@@ -303,11 +290,7 @@ Status HixlCSClient::Create(const HixlClientDesc *client_desc, const HixlClientC
     return PARAM_INVALID;
   }
   ChannelContext channel_ctx{};
-  channel_ctx.local_endpoint = local_endpoint_.get();
-  channel_ctx.device_id = device_id_;
-  channel_ctx.global_config = &global_config_;
-  channel_ctx.mem_store = &mem_store_;
-  channel_ctx.configurable_transfer_supported = configurable_transfer_supported_;
+  BuildChannelContext(channel_ctx);
   const Status channel_init_ret = client_channel_->Initialize(channel_ctx);
   if (channel_init_ret != SUCCESS) {
     (void)client_channel_->Destroy();
@@ -340,6 +323,9 @@ Status HixlCSClient::BatchPutSync(const HixlOneSideOpDesc *desc_list, uint32_t l
   auto ctx_guard = GetContextGuard();
   (void)ctx_guard;
   const Status ret = client_channel_->BatchPutSync(desc_list, list_num, timeout_ms);
+  if (ret == RESOURCE_EXHAUSTED) {
+    return ret;  // A full pool is an expected result the caller retries.
+  }
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchPutSync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
                       EndpointToString(remote_endpoint_).c_str());
@@ -353,6 +339,9 @@ Status HixlCSClient::BatchGetSync(const HixlOneSideOpDesc *desc_list, uint32_t l
   auto ctx_guard = GetContextGuard();
   (void)ctx_guard;
   const Status ret = client_channel_->BatchGetSync(desc_list, list_num, timeout_ms);
+  if (ret == RESOURCE_EXHAUSTED) {
+    return ret;  // A full pool is an expected result the caller retries.
+  }
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchGetSync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
                       EndpointToString(remote_endpoint_).c_str());
@@ -366,6 +355,9 @@ Status HixlCSClient::BatchPutAsync(const HixlOneSideOpDesc *desc_list, uint32_t 
   auto ctx_guard = GetContextGuard();
   (void)ctx_guard;
   const Status ret = client_channel_->BatchPutAsync(desc_list, list_num, query_handle);
+  if (ret == RESOURCE_EXHAUSTED) {
+    return ret;  // The pool is full; the caller retries.
+  }
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchPutAsync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
                       EndpointToString(remote_endpoint_).c_str());
@@ -379,6 +371,9 @@ Status HixlCSClient::BatchGetAsync(const HixlOneSideOpDesc *desc_list, uint32_t 
   auto ctx_guard = GetContextGuard();
   (void)ctx_guard;
   const Status ret = client_channel_->BatchGetAsync(desc_list, list_num, query_handle);
+  if (ret == RESOURCE_EXHAUSTED) {
+    return ret;  // The pool is full; the caller retries.
+  }
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchGetAsync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
                       EndpointToString(remote_endpoint_).c_str());
@@ -390,12 +385,12 @@ Status HixlCSClient::BatchGetAsync(const HixlOneSideOpDesc *desc_list, uint32_t 
 Status HixlCSClient::QueryCompleteStatus(void *query_handle, HixlCompleteStatus *status) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
-  auto ctx_guard = GetContextGuard();
-  (void)ctx_guard;
+  // The query only reads host-visible completion flags, so it does not switch context. Polling a batch of
+  // transfers therefore costs no runtime call at all; the runtime calls a completion needs (freeing a temporary
+  // buffer or a host flag, aborting the slot stream) switch to the slot context on their own.
   return client_channel_->QueryCompleteStatus(query_handle, status);
 }
 
-// 注销client的endpoint的内存信息。
 Status HixlCSClient::UnregMem(MemHandle mem_handle) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(mem_handle);
@@ -474,6 +469,43 @@ void HixlCSClient::FinalizeEndpointAfterCreateFailure() {
               local_endpoint_->GetHandle(), static_cast<uint32_t>(ret));
   }
   local_endpoint_.reset();
+}
+
+void HixlCSClient::RollbackDeviceResourcesOnCreateFailure() {
+  if (device_id_ < 0) {
+    return;
+  }
+  auto ctx_guard = GetContextGuard();
+  (void)ctx_guard;
+  auto *pool = TransferPool::GetInstance(device_id_);
+  if (pool != nullptr) {
+    pool->Finalize();
+  }
+  device_id_ = -1;
+}
+
+void HixlCSClient::LogCreateBegin(const HixlClientDesc *client_desc) const {
+  HIXL_EVENT(
+      "[HixlClient] Create begin. Server=%s:%u. "
+      "SrcEndpoint[Loc:%d, protocol:%s, commAddr.Type:%d, commAddr.id:0x%x], "
+      "DstEndpoint[Loc:%d, protocol:%s, commAddr.Type:%d, commAddr.id:0x%x]",
+      client_desc->server_ip, client_desc->server_port, client_desc->local_endpoint->loc.locType,
+      ProtocolToString(client_desc->local_endpoint->protocol).c_str(), client_desc->local_endpoint->commAddr.type,
+      client_desc->local_endpoint->commAddr.id, client_desc->remote_endpoint->loc.locType,
+      ProtocolToString(client_desc->remote_endpoint->protocol).c_str(), client_desc->remote_endpoint->commAddr.type,
+      client_desc->remote_endpoint->commAddr.id);
+}
+
+void HixlCSClient::BuildChannelContext(ChannelContext &channel_ctx) {
+  channel_ctx.local_endpoint = local_endpoint_.get();
+  channel_ctx.device_id = device_id_;
+  channel_ctx.global_config = &global_config_;
+  channel_ctx.mem_store = &mem_store_;
+  channel_ctx.configurable_transfer_supported = configurable_transfer_supported_;
+  // The arena is owned by the TransferPool, which this client keeps referenced until Destroy. A host-only client
+  // has no TransferPool; its channels never launch device kernels, so they leave the pool unset.
+  auto *pool = (device_id_ >= 0) ? TransferPool::GetInstance(device_id_) : nullptr;
+  channel_ctx.args_pool = (pool != nullptr) ? pool->GetKernelArgsPool() : nullptr;
 }
 
 Status HixlCSClient::ExchangeEndpointAndCreateChannel(uint32_t timeout_ms) {
