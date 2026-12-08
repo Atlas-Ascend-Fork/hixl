@@ -27,7 +27,9 @@ def _load_parser():
         if isinstance(node, ast.FunctionDef) and node.name == "parse_listen_ip_info"
     )
 
-    def check_isinstance(name, value, types):
+    def check_isinstance(name, value, types, allow_none=True):
+        if allow_none and value is None:
+            return value
         if not isinstance(value, tuple(types)):
             raise TypeError(name)
 
@@ -76,6 +78,10 @@ class ParseListenIpInfoTest(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(LLMException, "format should be"):
                     self.parse_listen_ip_info(value)
+
+    def test_rejects_none(self):
+        with self.assertRaises(TypeError):
+            self.parse_listen_ip_info(None)
 
 
 if __name__ == "__main__":

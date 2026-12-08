@@ -48,6 +48,7 @@ from llm_datadist.v2.llm_utils import (
     pack_block_cache_key,
     pack_mem_info,
     pack_cache_key_by_id,
+    next_transfer_task_id,
     transfer_cache_async,
     TransferCacheParameters,
     layer_range_to_tensor_indices,
@@ -57,6 +58,12 @@ from llm_datadist.v2.llm_utils import (
 
 _NUM_TENSORS_PER_LAYER = 2
 _INVALID_ID = 2**64 - 1
+_PULL_LAYER_KWARGS = {"src_layer_range", "dst_layer_range", "tensor_num_per_layer"}
+
+
+def _reject_unknown_pull_kwargs(kwargs: Dict) -> None:
+    unknown = sorted(set(kwargs) - _PULL_LAYER_KWARGS)
+    raise_if_false(not unknown, "unexpected arguments: {0}", unknown)
 
 
 class CacheManager(object):
@@ -277,17 +284,6 @@ class CacheManager(object):
             "[copy_cache] param check failed, size ({0}) is invalid, should be = -1 or > 0",
             size,
         )
-        user_param = (
-            dst.cache_id,
-            src.cache_id,
-            dst_batch_index,
-            src_batch_index,
-            offset,
-            size,
-            req_id,
-            [],
-        )
-        log.info("[copy_cache] start, param = %s", user_param)
         if req_id is not None:
             check_uint64("req_id", req_id)
         else:
@@ -302,6 +298,7 @@ class CacheManager(object):
             req_id,
             [],
         )
+        log.info("[copy_cache] start, param = %s", param)
         ret = self._llm_datadist.copy_cache_v2(param)
         handle_llm_status(ret, "[copy_cache]", f"param = {param}")
         log.info("[copy_cache] success")
@@ -365,6 +362,7 @@ class CacheManager(object):
                 tensor_num_per_layer: 每层tensor数量
         """
         self._check_is_inited()
+        _reject_unknown_pull_kwargs(kwargs)
         src_layer_range = kwargs.get("src_layer_range")
         dst_layer_range = kwargs.get("dst_layer_range")
         tensor_num_per_layer = kwargs.get(
@@ -455,6 +453,7 @@ class CacheManager(object):
                 tensor_num_per_layer: 每层tensor数量
         """
         self._check_is_inited()
+        _reject_unknown_pull_kwargs(kwargs)
         if self._enable_remote_cache_accessible:
             check_isinstance("cache_key", cache_key, CacheKeyByIdAndIndex)
         else:
@@ -897,7 +896,9 @@ class CacheManager(object):
                 tensor_num_per_layer,
             )
             block_config = (0, [], [])
-            ret = self._llm_datadist.transfer_cache_v2(0, transfer_config, block_config)
+            ret = self._llm_datadist.transfer_cache_v2(
+                next_transfer_task_id(), transfer_config, block_config
+            )
             handle_llm_status(ret, "[push_cache]", f"dst_cache_key = {dst_cache_key}")
         log.info("[push_cache] success")
 
@@ -989,7 +990,9 @@ class CacheManager(object):
                 src_blocks if src_blocks is not None else [],
                 dst_blocks if dst_blocks is not None else [],
             )
-            ret = self._llm_datadist.transfer_cache_v2(0, transfer_config, block_config)
+            ret = self._llm_datadist.transfer_cache_v2(
+                next_transfer_task_id(), transfer_config, block_config
+            )
             handle_llm_status(ret, "[push_blocks]", f"dst_cache_key = {dst_cache_key}")
         log.info("[push_blocks] success")
 

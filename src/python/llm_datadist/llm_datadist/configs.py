@@ -376,6 +376,11 @@ class LlmConfig(object):
     @rdma_traffic_class.setter
     def rdma_traffic_class(self, rdma_traffic_class: int):
         check_uint32("rdma_traffic_class", rdma_traffic_class)
+        raise_if_false(
+            0 <= rdma_traffic_class <= 255 and rdma_traffic_class % 4 == 0,
+            "rdma_traffic_class ({0}) is invalid, should be in [0, 255] and a multiple of 4",
+            rdma_traffic_class,
+        )
         self._rdma_traffic_class = rdma_traffic_class
 
     @property
@@ -385,6 +390,11 @@ class LlmConfig(object):
     @rdma_service_level.setter
     def rdma_service_level(self, rdma_service_level: int):
         check_uint32("rdma_service_level", rdma_service_level)
+        raise_if_false(
+            0 <= rdma_service_level <= 7,
+            "rdma_service_level ({0}) is invalid, should be in [0, 7]",
+            rdma_service_level,
+        )
         self._rdma_service_level = rdma_service_level
 
     @property

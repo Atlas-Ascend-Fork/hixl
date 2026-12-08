@@ -348,6 +348,8 @@ llm_config.rdma_traffic_class = 100
 
 参数错误可能抛出TypeError或ValueError。
 
+取值超出范围时抛出LLMException，status_code为LLM_PARAM_INVALID。
+
 **约束说明**
 
 无。
@@ -385,6 +387,8 @@ llm_config.rdma_service_level = 2
 正常情况下无返回值。
 
 参数错误可能抛出TypeError或ValueError。
+
+取值超出范围时抛出LLMException，status_code为LLM_PARAM_INVALID。
 
 **约束说明**
 

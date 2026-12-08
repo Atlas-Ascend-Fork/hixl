@@ -50,8 +50,10 @@ Returns a **TransferConfig** instance on success.
 
 Invalid parameters may raise **TypeError** or **ValueError**.
 
-Invalid **src\_layer\_range** raises **LLMException**.
+An invalid **src\_layer\_range** or **dst\_layer\_range** raises **LLMException** with status_code **LLM_PARAM_INVALID**.
 
 ## Constraints
 
 The destination address count must be 2 times the layer count to transfer.
+
+**dst\_layer\_range** can be assigned after construction and defaults to **None**. Its length must match **src\_layer\_range**. **TransferConfig** does not remap destination layers from **dst\_layer\_range**: the destination layer index stays the source layer index, and destination addresses are sliced by the source-layer offset.

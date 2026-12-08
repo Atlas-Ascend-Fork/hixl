@@ -350,6 +350,8 @@ Returns nothing on success.
 
 Invalid parameters may raise **TypeError** or **ValueError**.
 
+A value outside the allowed range raises **LLMException** with status_code **LLM_PARAM_INVALID**.
+
 **Constraints**
 
 None
@@ -387,6 +389,8 @@ llm_config.rdma_service_level = 2
 Returns nothing on success.
 
 Invalid parameters may raise **TypeError** or **ValueError**.
+
+A value outside the allowed range raises **LLMException** with status_code **LLM_PARAM_INVALID**.
 
 **Constraints**
 

@@ -22,12 +22,12 @@ from llm_datadist.utils.utils import (
 )
 from llm_datadist.utils import log
 from llm_datadist.status import (
+    LLMException,
+    LLMStatusCode,
     code_2_status,
     handle_llm_status,
     raise_if_false,
     raise_if_true,
-    LLMStatusCode,
-    LLMException,
 )
 from llm_datadist.configs import LLMRole, LLMClusterInfo
 from llm_datadist.v2.config import EngineConfig
@@ -475,10 +475,18 @@ def _shutdown_handler():
         log.info("[shutdown_handler] finalize llm datadist")
         try:
             LLMDataDist.llm_engine_instance.finalize()
-        except LLMException as e:
+        except LLMException as exc:
             log.warn(
-                f"error occurred while finalizing llm datadist: {e} "
-                f"may be caused by already finalized by another framework"
+                "error occurred while finalizing llm datadist: %s: %s",
+                type(exc).__name__,
+                exc,
+            )
+        except Exception as exc:
+            log.error(
+                "error occurred while finalizing llm datadist: %s: %s",
+                type(exc).__name__,
+                exc,
+                exc_info=True,
             )
 
 

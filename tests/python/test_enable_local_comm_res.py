@@ -36,7 +36,7 @@ class LlmLocalCommResSt(unittest.TestCase):
         print(f"Begin {self.__class__.__name__}.{self._testMethodName}")
         config = LlmConfig()
         config.device_id = 0
-        config.rdma_service_level = 100
+        config.rdma_service_level = 4
         config.rdma_traffic_class = 100
         config.listen_ip_info = f"{self._LOCAL_IP}:{self._LISTEN_PORT}"
         config.local_comm_res = """

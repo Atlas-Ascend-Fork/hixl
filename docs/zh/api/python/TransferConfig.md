@@ -48,8 +48,10 @@ TransferConfig(1, dst_addrs, range(0, 3), 1)
 
 参数错误可能抛出TypeError或ValueError。
 
-src\_layer\_range不合法会抛出LLMException。
+src\_layer\_range或dst\_layer\_range不合法会抛出LLMException，status\_code为LLM\_PARAM\_INVALID。
 
 ## 约束说明
 
 目标地址列表中地址的个数需要为需要传输的层数的2倍。
+
+dst\_layer\_range可在构造后赋值，默认None。它的长度必须与src\_layer\_range一致。TransferConfig传输时不按dst\_layer\_range重映射目的层，目的层索引与源层索引相同，目的地址按源层偏移切分。

@@ -11,6 +11,7 @@
 # ----------------------------------------------------------------------------
 # fmt: off
 from dataclasses import dataclass
+from itertools import count
 from threading import Thread
 from typing import Dict, List, Optional, Union, Tuple
 from llm_datadist.utils import log
@@ -25,6 +26,11 @@ from llm_datadist import llm_datadist_wrapper
 _INVALID_ID = 2 ** 64 - 1
 _MAX_DISPLAYED_REQ_ID_COUNT = 8
 _NUM_TENSORS_PER_LAYER = 2
+_next_task_id = count()
+
+
+def next_transfer_task_id() -> int:
+    return next(_next_task_id)
 
 
 def clone_cache_desc(cache_desc: CacheDesc) -> CacheDesc:
@@ -141,8 +147,6 @@ class TransferCacheParameters:
 
 
 class TransferCacheJob:
-    task_id = 0
-
     def __init__(self, params: TransferCacheParameters,
                  layer_synchronizer: LayerSynchronizer,
                  transfer_cache_func):
@@ -216,8 +220,8 @@ class TransferCacheJob:
         block_config = (self._dst_block_memory_size if self._dst_block_memory_size is not None else 0,
                         self._src_block_indices if self._src_block_indices is not None else [],
                         self._dst_block_indices if self._dst_block_indices is not None else [])
-        ret = self._transfer_cache_func(TransferCacheJob.task_id, transfer_config, block_config)
-        TransferCacheJob.task_id += 1
+        task_id = next_transfer_task_id()
+        ret = self._transfer_cache_func(task_id, transfer_config, block_config)
         return code_2_status(ret)
 
     def check_transfer_config(self, transfer_config: Union[TransferConfig, TransferWithCacheKeyConfig]):
@@ -238,6 +242,16 @@ class TransferCacheJob:
             raise_if_false(len(transfer_config.dst_addrs) == num_tensors_to_transfer,
                            "expect {0} dst_addrs, but len(dst_addrs) = {1}, range = {2}",
                            num_tensors_to_transfer, len(transfer_config.dst_addrs), transfer_config.src_layer_range)
+        dst_layer_range = transfer_config.dst_layer_range
+        if dst_layer_range is not None:
+            src_layer_range = transfer_config.src_layer_range
+            raise_if_false(
+                (src_layer_range.stop - src_layer_range.start)
+                == (dst_layer_range.stop - dst_layer_range.start),
+                "src_layer_range {0} size should be equal to dst_layer_range {1} size",
+                src_layer_range,
+                dst_layer_range,
+            )
 
     def get_results(self) -> List[LLMStatusCode]:
         return [self._rets.get(index) for index in range(len(self._transfer_configs))]
@@ -355,7 +369,7 @@ def layer_range_to_tensor_indices(src_layer_range: range, dst_layer_range: range
     return src_tensor_indices, dst_tensor_indices
 
 def parse_listen_ip_info(listen_ip_info: str) -> (str, int):
-    check_isinstance('listen_ip_info', listen_ip_info, [str])
+    check_isinstance('llm.listenIpInfo', listen_ip_info, [str], allow_none=False)
     error_fmt = 'llm.listenIpInfo "{}" is invalid, format should be "{}"'
     is_bracketed = listen_ip_info.startswith('[')
     expected_format = '[ip]:port' if is_bracketed else 'ip:port'

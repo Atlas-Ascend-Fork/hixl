@@ -35,7 +35,7 @@ class LlmCacheManagerSt(unittest.TestCase):
         config.enable_cache_manager = True
         config.mem_pool_cfg = '{"memory_size": 102428800}'
         config.sync_kv_timeout = "3000"
-        config.rdma_service_level = 100
+        config.rdma_service_level = 4
         config.rdma_traffic_class = 100
         engine_options = config.generate_options()
         self.llm_datadist = LLMDataDist(LLMRole.PROMPT, 3)
@@ -581,7 +581,7 @@ class LlmCacheManagerDecoderSt(unittest.TestCase):
         config.enable_cache_manager = True
         config.mem_pool_cfg = '{"memory_size": 102428800}'
         config.sync_kv_timeout = "3000"
-        config.rdma_service_level = 100
+        config.rdma_service_level = 4
         config.rdma_traffic_class = 100
         config._enable_remote_cache_accessible = True
         engine_options = config.generate_options()

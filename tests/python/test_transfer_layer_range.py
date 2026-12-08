@@ -10,17 +10,22 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------
 
+import threading
 import unittest
 from types import SimpleNamespace
 
-from llm_datadist.status import LLMStatusCode
+from llm_datadist.status import LLMException, LLMStatusCode
+from llm_datadist.v2.cache_manager import CacheManager
 from llm_datadist.v2.llm_types import (
+    BlocksCacheKey,
+    Cache,
     CacheDesc,
     CacheKeyByIdAndIndex,
     CacheTask,
     DataType,
     LayerSynchronizer,
     Placement,
+    TransferConfig,
     TransferWithCacheKeyConfig,
 )
 from llm_datadist.v2.llm_utils import (
@@ -109,6 +114,210 @@ class TransferLayerRangeUt(unittest.TestCase):
 
         self.assertEqual(task.synchronize(), LLMStatusCode.LLM_FAILED)
         self.assertEqual(task.get_results(), [LLMStatusCode.LLM_FAILED])
+
+    def test_transfer_config_rejects_unequal_dst_layer_range(self):
+        config = TransferConfig(1, [1, 2, 3, 4], range(0, 2))
+
+        with self.assertRaises(LLMException) as ctx:
+            config.dst_layer_range = range(0, 1)
+
+        self.assertIn("range(0, 2)", str(ctx.exception))
+        self.assertIn("range(0, 1)", str(ctx.exception))
+
+    def test_transfer_config_src_setter_rejects_unequal_dst_layer_range(self):
+        config = TransferConfig(1, [1, 2, 3, 4])
+        config.dst_layer_range = range(0, 1)
+
+        with self.assertRaises(LLMException) as ctx:
+            config.src_layer_range = range(0, 2)
+
+        self.assertIn("range(0, 2)", str(ctx.exception))
+        self.assertIn("range(0, 1)", str(ctx.exception))
+
+    def test_transfer_config_accepts_equal_ranges_in_either_order(self):
+        dst_first = TransferConfig(1, [1, 2])
+        dst_first.dst_layer_range = range(5, 6)
+        dst_first.src_layer_range = range(1, 2)
+
+        self.assertEqual(dst_first.src_layer_range, range(1, 2))
+        self.assertEqual(dst_first.dst_layer_range, range(5, 6))
+
+    def test_transfer_config_defers_length_check_until_src_range_is_known(self):
+        config = TransferConfig(1, [1, 2, 3, 4])
+        config.dst_layer_range = range(0, 1)
+        src_cache = SimpleNamespace(
+            cache_id=1,
+            cache_desc=CacheDesc(4, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+        )
+        job = TransferCacheJob(
+            TransferCacheParameters(src_cache, [config]),
+            RecordingLayerSynchronizer(),
+            lambda *_: int(LLMStatusCode.LLM_SUCCESS),
+        )
+
+        with self.assertRaises(LLMException) as ctx:
+            job.init()
+
+        self.assertIn("range(0, 2)", str(ctx.exception))
+        self.assertIn("range(0, 1)", str(ctx.exception))
+
+    def test_transfer_config_equal_dst_range_keeps_src_offset_addressing(self):
+        recorded = []
+
+        def transfer_cache_func(_task_id, transfer_config, _block_config):
+            recorded.append(transfer_config)
+            return int(LLMStatusCode.LLM_SUCCESS)
+
+        config = TransferConfig(7, [10, 11], range(1, 2))
+        config.dst_layer_range = range(5, 6)
+        src_cache = SimpleNamespace(
+            cache_id=3,
+            cache_desc=CacheDesc(4, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+        )
+        job = TransferCacheJob(
+            TransferCacheParameters(src_cache, [config]),
+            RecordingLayerSynchronizer(),
+            transfer_cache_func,
+        )
+        job.init()
+
+        self.assertEqual(job.transfer_layer(1, 5, config), LLMStatusCode.LLM_SUCCESS)
+        self.assertIn("dst_layer_range=range(5, 6)", repr(config))
+        self.assertEqual(recorded[0][2], 1)
+        self.assertEqual(recorded[0][3], [10, 11])
+        self.assertEqual(recorded[0][8], 1)
+
+    def test_cache_key_config_rejects_dst_range_resized_after_init(self):
+        config = TransferWithCacheKeyConfig(
+            CacheKeyByIdAndIndex(cluster_id=1, cache_id=1),
+            range(0, 1),
+            range(0, 1),
+        )
+        config.dst_layer_range = range(0, 2)
+        src_cache = SimpleNamespace(
+            cache_id=1,
+            cache_desc=CacheDesc(4, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+        )
+        job = TransferCacheJob(
+            TransferCacheParameters(src_cache, [config]),
+            RecordingLayerSynchronizer(),
+            lambda *_: int(LLMStatusCode.LLM_SUCCESS),
+        )
+
+        with self.assertRaises(LLMException) as ctx:
+            job.init()
+
+        self.assertIn("range(0, 1)", str(ctx.exception))
+        self.assertIn("range(0, 2)", str(ctx.exception))
+
+    def test_cache_key_config_rejects_unequal_layer_span(self):
+        with self.assertRaises(LLMException) as ctx:
+            TransferWithCacheKeyConfig(
+                CacheKeyByIdAndIndex(cluster_id=1, cache_id=1),
+                range(0, 2),
+                range(0, 1),
+            )
+
+        self.assertIn("range(0, 2)", str(ctx.exception))
+        self.assertIn("range(0, 1)", str(ctx.exception))
+
+    def test_concurrent_transfer_task_ids_are_unique(self):
+        barrier = threading.Barrier(2)
+        task_ids = []
+
+        def transfer_cache_func(task_id, _transfer_config, _block_config):
+            task_ids.append(task_id)
+            barrier.wait(timeout=2)
+            return int(LLMStatusCode.LLM_SUCCESS)
+
+        def make_job():
+            config = TransferConfig(1, [1, 2], range(0, 1))
+            src_cache = SimpleNamespace(
+                cache_id=1,
+                cache_desc=CacheDesc(2, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+            )
+            job = TransferCacheJob(
+                TransferCacheParameters(src_cache, [config]),
+                RecordingLayerSynchronizer(),
+                transfer_cache_func,
+            )
+            job.init()
+            return job, config
+
+        job_a, config_a = make_job()
+        job_b, config_b = make_job()
+        thread_a = threading.Thread(target=job_a.transfer_layer, args=(0, 0, config_a))
+        thread_b = threading.Thread(target=job_b.transfer_layer, args=(0, 0, config_b))
+        thread_a.start()
+        thread_b.start()
+        thread_a.join(timeout=2)
+        thread_b.join(timeout=2)
+
+        self.assertFalse(thread_a.is_alive())
+        self.assertFalse(thread_b.is_alive())
+        self.assertEqual(len(task_ids), 2)
+        self.assertEqual(len(set(task_ids)), 2)
+
+    def test_push_and_transfer_task_ids_are_unique(self):
+        task_ids = []
+
+        class _Backend:
+            def transfer_cache_v2(self, task_id, _transfer_config, _block_config):
+                task_ids.append(task_id)
+                return int(LLMStatusCode.LLM_SUCCESS)
+
+        manager = CacheManager(_Backend(), {"llm.EnableRemoteCacheAccessible": "1"})
+        blocks = Cache(
+            1,
+            CacheDesc(2, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+            [1, 2],
+            None,
+            False,
+            True,
+        )
+        for _ in range(2):
+            manager.push_blocks(
+                BlocksCacheKey(1),
+                blocks,
+                src_blocks=[0],
+                dst_blocks=[1],
+                src_layer_range=range(0, 1),
+                dst_layer_range=range(0, 1),
+            )
+        contiguous = Cache(
+            2,
+            CacheDesc(2, [1], DataType.DT_INT8, Placement.DEVICE),
+            [1, 2],
+            None,
+            False,
+            False,
+        )
+        manager.push_cache(
+            CacheKeyByIdAndIndex(1, 2),
+            contiguous,
+            src_layer_range=range(0, 1),
+            dst_layer_range=range(0, 1),
+        )
+
+        def transfer_cache_func(task_id, _transfer_config, _block_config):
+            task_ids.append(task_id)
+            return int(LLMStatusCode.LLM_SUCCESS)
+
+        config = TransferConfig(1, [1, 2], range(0, 1))
+        src_cache = SimpleNamespace(
+            cache_id=3,
+            cache_desc=CacheDesc(2, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+        )
+        job = TransferCacheJob(
+            TransferCacheParameters(src_cache, [config]),
+            RecordingLayerSynchronizer(),
+            transfer_cache_func,
+        )
+        job.init()
+
+        self.assertEqual(job.transfer_layer(0, 0, config), LLMStatusCode.LLM_SUCCESS)
+        self.assertEqual(len(task_ids), 4)
+        self.assertEqual(len(set(task_ids)), 4)
 
 
 if __name__ == "__main__":

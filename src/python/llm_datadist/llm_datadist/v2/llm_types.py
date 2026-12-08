@@ -644,7 +644,9 @@ class TransferWithCacheKeyConfig:
         raise_if_false(
             (src_layer_range.stop - src_layer_range.start)
             == (dst_layer_range.stop - dst_layer_range.start),
-            "src_layer_range size should be equal to dst_layer_range size",
+            "src_layer_range {0} size should be equal to dst_layer_range {1} size",
+            src_layer_range,
+            dst_layer_range,
         )
         check_uint32("src_batch_index", src_batch_index)
 
@@ -728,13 +730,14 @@ class TransferConfig:
         self._dst_addrs = dst_addrs
         self._src_layer_range = src_layer_range
         self._src_batch_index = src_batch_index
-        self.dst_layer_range = None
+        self._dst_layer_range = None
 
     def __repr__(self) -> str:
         return (
             f"TransferConfig(dst_cluster_id={self._dst_cluster_id},"
             f" dst_addrs={self._dst_addrs},"
             f" src_layer_range={self._src_layer_range},"
+            f" dst_layer_range={self._dst_layer_range},"
             f" src_batch_index={self._src_batch_index})"
         )
 
@@ -770,12 +773,35 @@ class TransferConfig:
     @src_layer_range.setter
     def src_layer_range(self, layer_range: Optional[range]) -> None:
         check_layer_range("src_layer_range", layer_range)
+        self._check_equal_layer_span(layer_range, self._dst_layer_range)
         self._src_layer_range = layer_range
 
     @src_batch_index.setter
     def src_batch_index(self, batch_index: int) -> None:
         self._check_src_batch_index(batch_index)
         self._src_batch_index = batch_index
+
+    @property
+    def dst_layer_range(self) -> Optional[range]:
+        return self._dst_layer_range
+
+    @dst_layer_range.setter
+    def dst_layer_range(self, dst_layer_range: Optional[range]) -> None:
+        check_layer_range("dst_layer_range", dst_layer_range)
+        self._check_equal_layer_span(self._src_layer_range, dst_layer_range)
+        self._dst_layer_range = dst_layer_range
+
+    @staticmethod
+    def _check_equal_layer_span(src_layer_range, dst_layer_range) -> None:
+        if src_layer_range is None or dst_layer_range is None:
+            return
+        raise_if_false(
+            (src_layer_range.stop - src_layer_range.start)
+            == (dst_layer_range.stop - dst_layer_range.start),
+            "src_layer_range {0} size should be equal to dst_layer_range {1} size",
+            src_layer_range,
+            dst_layer_range,
+        )
 
     @staticmethod
     def _check_dst_cluster_id(dst_cluster_id: int):
