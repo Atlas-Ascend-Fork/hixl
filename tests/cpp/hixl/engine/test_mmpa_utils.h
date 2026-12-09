@@ -63,8 +63,7 @@ class TestMmpaStub : public hixl_test::SysApiHooks {
     std::string path_str(path);
     // Handle kernel json file path for TransferPool kernel loading.
     if (path_str.find("libcann_hixl_kernel.json") != std::string::npos && real_path_ok_) {
-      strncpy_s(realPath, realPathLen, path, strlen(path));
-      return EN_OK;
+      return (strncpy_s(realPath, realPathLen, path, strlen(path)) == EOK) ? EN_OK : EN_ERROR;
     }
     if (!real_path_ok_ || fake_real_path_.empty() || realPathLen <= 0) {
       return EN_ERROR;
@@ -101,8 +100,7 @@ class KernelJsonMmpaStub : public hixl_test::SysApiHooks {
   int32_t RealPath(const CHAR *path, CHAR *realPath, INT32 realPathLen) override {
     std::string path_str(path);
     if (path_str.find("libcann_hixl_kernel.json") != std::string::npos) {
-      strncpy_s(realPath, realPathLen, path, strlen(path));
-      return EN_OK;
+      return (strncpy_s(realPath, realPathLen, path, strlen(path)) == EOK) ? EN_OK : EN_ERROR;
     }
     return hixl_test::SysApiHooks::RealPath(path, realPath, realPathLen);
   }

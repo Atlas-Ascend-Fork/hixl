@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <securec.h>
+
 #include "depends/mmpa/src/mmpa_stub.h"
 #include "depends/sys_api/src/sys_api_wrap.h"
 #include "depends/ascendcl/src/ascendcl_stub.h"
@@ -79,7 +81,12 @@ class MockMmpa : public hixl_test::SysApiHooks {
     if (stub_path == "/etc/hccn.conf") {
       stub_path = HccnConfTestPath();
     }
-    memcpy_s(realPath, realPathLen, stub_path.c_str(), stub_path.length());
+    // Copy the trailing NUL as well so realPath stays a valid C string; the caller's buffer must hold it.
+    const size_t requiredLen = stub_path.length() + 1;
+    if (realPath == nullptr || realPathLen <= 0 || static_cast<size_t>(realPathLen) < requiredLen ||
+        memcpy_s(realPath, static_cast<size_t>(realPathLen), stub_path.c_str(), requiredLen) != EOK) {
+      return -1;
+    }
     return 0;
   }
 };

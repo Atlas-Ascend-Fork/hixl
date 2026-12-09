@@ -15,7 +15,9 @@
 HcclResult HcclExchangeMemDesc(HcclComm comm, uint32_t remoteRank, HcclMemDescs *local, int timeout,
                                HcclMemDescs *remote, uint32_t *actualNum) {
   for (uint32_t i = 0U; i < local->arrayLength; ++i) {
-    strcpy_s(remote->array[i].desc, sizeof(remote->array[i].desc), local->array[i].desc);
+    if (strcpy_s(remote->array[i].desc, sizeof(remote->array[i].desc), local->array[i].desc) != EOK) {
+      return HcclResult::HCCL_E_PARA;
+    }
   }
   *actualNum = local->arrayLength;
   remote->arrayLength = local->arrayLength;

@@ -16,6 +16,8 @@
 #include <numeric>
 #include <fstream>
 #include <cstdio>  // for std::remove
+#include <securec.h>
+
 #include "cache_mgr/data_cache_engine.h"
 #include "transfer_engine/comm_transfer_engine.h"
 #include "common/llm_utils.h"
@@ -144,7 +146,12 @@ class MockMmpaForHcclApi : public hixl_test::SysApiHooks {
     if (stub_path == "/etc/hccn.conf") {
       stub_path = HccnConfTestPath();
     }
-    memcpy_s(realPath, realPathLen, stub_path.c_str(), stub_path.length());
+    // Copy the trailing NUL as well so realPath stays a valid C string; the caller's buffer must hold it.
+    const size_t requiredLen = stub_path.length() + 1;
+    if (realPath == nullptr || realPathLen <= 0 || static_cast<size_t>(realPathLen) < requiredLen ||
+        memcpy_s(realPath, static_cast<size_t>(realPathLen), stub_path.c_str(), requiredLen) != EOK) {
+      return 1;
+    }
     const std::string &tempPath = HccnConfTestPath();
     if (FILE *file = fopen(tempPath.c_str(), "r")) {
       if (fclose(file) == 0) {

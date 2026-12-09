@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <securec.h>
+
 #include "data_cache_engine_test_helper.h"
 #include "depends/llm_datadist/src/hccl_test_helper.h"
 #include "llm_datadist/llm_engine_types.h"
@@ -142,7 +144,9 @@ void DataCacheEngineTestContext::LinkEntities(CommEntity &src_comm_entity, CommE
 HcclResult HcclApiStub::HcclExchangeMemDesc(HcclComm comm, uint32_t remoteRank, HcclMemDescs *local, int timeout,
                                             HcclMemDescs *remote, uint32_t *actualNum) {
   for (uint32_t i = 0U; i < local->arrayLength; ++i) {
-    strcpy_s(remote->array[i].desc, sizeof(remote->array[i].desc), local->array[i].desc);
+    if (strcpy_s(remote->array[i].desc, sizeof(remote->array[i].desc), local->array[i].desc) != EOK) {
+      return HCCL_E_PARA;
+    }
   }
   *actualNum = local->arrayLength;
   remote->arrayLength = local->arrayLength;
