@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <sys/poll.h>
 #include <sys/socket.h>
+#include <securec.h>
 #include "common/llm_utils.h"
 #include "common/llm_checker.h"
 #include "common/llm_scope_guard.h"
@@ -207,8 +208,12 @@ MsgFrameStatus MsgHandlerPlugin::TryDecodeMsg(std::vector<uint8_t> &pending, int
   }
   uint32_t magic = 0U;
   uint64_t length = 0U;
-  (void)memcpy(&magic, pending.data(), sizeof(magic));
-  (void)memcpy(&length, pending.data() + kMagicBytes, sizeof(length));
+  if (memcpy_s(&magic, sizeof(magic), pending.data(), sizeof(magic)) != EOK) {
+    return MsgFrameStatus::kFatal;
+  }
+  if (memcpy_s(&length, sizeof(length), pending.data() + kMagicBytes, sizeof(length)) != EOK) {
+    return MsgFrameStatus::kFatal;
+  }
   if (magic != kMagicNumber || length < sizeof(int32_t) || length > kMaxLength) {
     return MsgFrameStatus::kFatal;
   }
@@ -217,11 +222,15 @@ MsgFrameStatus MsgHandlerPlugin::TryDecodeMsg(std::vector<uint8_t> &pending, int
     return MsgFrameStatus::kNeedMore;
   }
   int32_t type = 0;
-  (void)memcpy(&type, pending.data() + kHeaderBytes, sizeof(type));
+  if (memcpy_s(&type, sizeof(type), pending.data() + kHeaderBytes, sizeof(type)) != EOK) {
+    return MsgFrameStatus::kFatal;
+  }
   const size_t body_bytes = static_cast<size_t>(length) - sizeof(int32_t);
   msg.resize(body_bytes + 1U);
   if (body_bytes > 0U) {
-    (void)memcpy(msg.data(), pending.data() + kHeaderBytes + sizeof(type), body_bytes);
+    if (memcpy_s(msg.data(), msg.size(), pending.data() + kHeaderBytes + sizeof(type), body_bytes) != EOK) {
+      return MsgFrameStatus::kFatal;
+    }
   }
   msg[body_bytes] = '\0';
   using Diff = std::vector<uint8_t>::difference_type;

@@ -43,7 +43,7 @@ bool SetControlSocketNonBlocking(int32_t fd) {
   if (flags < 0) {
     return false;
   }
-  return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+  return fcntl(fd, F_SETFL, static_cast<uint32_t>(flags) | static_cast<uint32_t>(O_NONBLOCK)) == 0;
 }
 
 ControlReadResult DrainAvailable(const hixl::CtrlMsgPluginPtr &connection, std::vector<uint8_t> &rx_buf) {

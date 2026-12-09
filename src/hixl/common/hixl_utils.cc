@@ -501,15 +501,16 @@ bool IsSocketPeerAlive(int32_t fd) {
   if (poll_ret == 0) {
     return true;
   }
+  const uint32_t revents = static_cast<uint32_t>(pfd.revents);  // pollfd::revents is a signed short
 #ifdef POLLRDHUP
-  const short closed_mask = POLLERR | POLLHUP | POLLRDHUP | POLLNVAL;
+  constexpr uint32_t kClosedMask = POLLERR | POLLHUP | POLLRDHUP | POLLNVAL;
 #else
-  const short closed_mask = POLLERR | POLLHUP | POLLNVAL;
+  constexpr uint32_t kClosedMask = POLLERR | POLLHUP | POLLNVAL;
 #endif
-  if ((pfd.revents & closed_mask) != 0) {
+  if ((revents & kClosedMask) != 0U) {
     return false;
   }
-  if ((pfd.revents & POLLIN) != 0) {
+  if ((revents & POLLIN) != 0U) {
     char peek_byte = 0;
     const ssize_t peek_ret = recv(fd, &peek_byte, sizeof(peek_byte), MSG_PEEK | MSG_DONTWAIT);
     if (peek_ret == 0) {
