@@ -63,6 +63,9 @@ struct ModelSpec {
 std::vector<ModelSpec> LoadModelSpecsFromJson(const std::string &config_path);
 const ModelSpec *FindModelSpec(const std::vector<ModelSpec> &models, const std::string &name);
 std::vector<std::string> SupportedModelNames(const std::vector<ModelSpec> &models);
+/// Parses an unsigned integer with an optional binary size suffix (K/KB/KiB, M/MB/MiB, G/GB/GiB), ignoring
+/// whitespace and letter case. Throws std::invalid_argument or std::overflow_error naming `field` and `text`.
+std::uint64_t ParseByteSizeText(const std::string &text, const std::string &field);
 std::uint64_t ParseTokenLength(const std::string &token_length);
 
 }  // namespace hixl_kv_benchmark

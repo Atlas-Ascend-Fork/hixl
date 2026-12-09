@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 #include "nlohmann/json.hpp"
@@ -20,9 +21,20 @@
 namespace hixl_kv_benchmark {
 namespace {
 
-constexpr std::size_t kKiB = 1024U;
-constexpr std::size_t kMiB = kKiB * 1024U;
-constexpr std::size_t kGiB = kMiB * 1024U;
+constexpr std::uint64_t kKiB = 1024ULL;
+constexpr std::uint64_t kMiB = kKiB * 1024ULL;
+constexpr std::uint64_t kGiB = kMiB * 1024ULL;
+
+struct SizeSuffix {
+  const char *name;
+  std::uint64_t factor;
+};
+
+// Size suffixes accepted by ParseByteSizeText, matched case-insensitively after whitespace removal.
+constexpr SizeSuffix kSizeSuffixes[] = {
+    {"", 1ULL},   {"K", kKiB},   {"KB", kKiB}, {"KIB", kKiB}, {"M", kMiB},
+    {"MB", kMiB}, {"MIB", kMiB}, {"G", kGiB},  {"GB", kGiB},  {"GIB", kGiB},
+};
 
 std::string RemoveSpaces(std::string value) {
   value.erase(std::remove_if(value.begin(), value.end(), [](unsigned char ch) { return std::isspace(ch) != 0; }),
@@ -36,6 +48,26 @@ std::string ToUpper(std::string value) {
   return value;
 }
 
+bool LookupSizeSuffix(const std::string &suffix, std::uint64_t *factor) {
+  for (const auto &entry : kSizeSuffixes) {
+    if (suffix == entry.name) {
+      *factor = entry.factor;
+      return true;
+    }
+  }
+  return false;
+}
+
+[[noreturn]] void ThrowInvalidSize(const std::string &field, const std::string &text) {
+  throw std::invalid_argument("invalid " + field + " \"" + text +
+                              "\": expected an unsigned integer with an optional suffix K/KB/KiB, M/MB/MiB or "
+                              "G/GB/GiB");
+}
+
+[[noreturn]] void ThrowSizeOverflow(const std::string &field, const std::string &text) {
+  throw std::overflow_error("invalid " + field + " \"" + text + "\": value overflows 64 bits");
+}
+
 std::size_t ParseByteSize(const nlohmann::json &value) {
   if (value.is_number_unsigned()) {
     return value.get<std::size_t>();
@@ -43,39 +75,7 @@ std::size_t ParseByteSize(const nlohmann::json &value) {
   if (!value.is_string()) {
     throw std::invalid_argument("bytes_per_key must be an unsigned integer or size string");
   }
-
-  std::string text = RemoveSpaces(value.get<std::string>());
-  if (text.empty()) {
-    throw std::invalid_argument("empty bytes_per_key");
-  }
-  std::size_t multiplier = 1U;
-  const std::string upper = ToUpper(text);
-  if (upper.size() > 3U && upper.compare(upper.size() - 3U, 3U, "KIB") == 0) {
-    multiplier = kKiB;
-    text.resize(text.size() - 3U);
-  } else if (upper.size() > 3U && upper.compare(upper.size() - 3U, 3U, "MIB") == 0) {
-    multiplier = kMiB;
-    text.resize(text.size() - 3U);
-  } else if (upper.size() > 3U && upper.compare(upper.size() - 3U, 3U, "GIB") == 0) {
-    multiplier = kGiB;
-    text.resize(text.size() - 3U);
-  } else if (!upper.empty() && upper.back() == 'K') {
-    multiplier = kKiB;
-    text.pop_back();
-  } else if (!upper.empty() && upper.back() == 'M') {
-    multiplier = kMiB;
-    text.pop_back();
-  } else if (!upper.empty() && upper.back() == 'G') {
-    multiplier = kGiB;
-    text.pop_back();
-  }
-
-  std::size_t pos = 0U;
-  const auto parsed = std::stoull(text, &pos, 10);
-  if (pos != text.size()) {
-    throw std::invalid_argument("invalid bytes_per_key: " + value.get<std::string>());
-  }
-  return static_cast<std::size_t>(parsed) * multiplier;
+  return static_cast<std::size_t>(ParseByteSizeText(value.get<std::string>(), "bytes_per_key"));
 }
 
 CacheSpec ParseCacheSpec(const nlohmann::json &cache) {
@@ -143,6 +143,30 @@ ModelSpec ParseModelSpec(const nlohmann::json &item) {
 }
 
 }  // namespace
+
+std::uint64_t ParseByteSizeText(const std::string &text, const std::string &field) {
+  const std::string upper = ToUpper(RemoveSpaces(text));
+  const std::size_t digits_end = upper.find_first_not_of("0123456789");
+  const std::string digits = upper.substr(0U, digits_end);
+  const std::string suffix = digits_end == std::string::npos ? std::string() : upper.substr(digits_end);
+  std::uint64_t factor = 0U;
+  if (digits.empty() || !LookupSizeSuffix(suffix, &factor)) {
+    ThrowInvalidSize(field, text);
+  }
+  constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+  std::uint64_t value = 0U;
+  for (const char ch : digits) {
+    const auto digit = static_cast<std::uint64_t>(ch - '0');
+    if (value > (kMax - digit) / 10U) {
+      ThrowSizeOverflow(field, text);
+    }
+    value = value * 10U + digit;
+  }
+  if (value != 0U && factor > kMax / value) {
+    ThrowSizeOverflow(field, text);
+  }
+  return value * factor;
+}
 
 std::uint64_t CacheSpec::BytesForKey(std::uint64_t key_index) const {
   if (max_key_count != 0U && key_index >= max_key_count) {
@@ -267,22 +291,7 @@ std::vector<std::string> SupportedModelNames(const std::vector<ModelSpec> &model
 }
 
 std::uint64_t ParseTokenLength(const std::string &token_length) {
-  if (token_length.empty()) {
-    throw std::invalid_argument("empty token length");
-  }
-  std::string digits = token_length;
-  std::uint64_t multiplier = 1U;
-  const char suffix = static_cast<char>(std::toupper(static_cast<unsigned char>(digits.back())));
-  if (suffix == 'K' || suffix == 'M') {
-    digits.pop_back();
-    multiplier = suffix == 'K' ? 1024ULL : static_cast<std::uint64_t>(kMiB);
-  }
-  std::size_t pos = 0U;
-  const auto value = std::stoull(digits, &pos, 10);
-  if (pos != digits.size()) {
-    throw std::invalid_argument("invalid token length");
-  }
-  return value * multiplier;
+  return ParseByteSizeText(token_length, "token length");
 }
 
 }  // namespace hixl_kv_benchmark

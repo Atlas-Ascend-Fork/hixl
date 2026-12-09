@@ -9,7 +9,6 @@
  */
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cinttypes>
 #include <cstddef>
@@ -97,6 +96,7 @@ using hixl_kv_benchmark::KvStore;
 using hixl_kv_benchmark::KvTransferExecutor;
 using hixl_kv_benchmark::LoadModelSpecsFromJson;
 using hixl_kv_benchmark::ModelSpec;
+using hixl_kv_benchmark::ParseByteSizeText;
 using hixl_kv_benchmark::ParseTokenLength;
 using hixl_kv_benchmark::RankMeta;
 using hixl_kv_benchmark::SegmentManager;
@@ -221,28 +221,6 @@ std::vector<std::string> SplitComma(const std::string &value) {
   return parts;
 }
 
-std::uint64_t ParseSize(const std::string &value) {
-  if (value.empty()) {
-    throw std::invalid_argument("empty size");
-  }
-  std::string digits = value;
-  std::uint64_t multiplier = 1U;
-  const char suffix = static_cast<char>(std::toupper(static_cast<unsigned char>(digits.back())));
-  if (suffix == 'K' || suffix == 'M' || suffix == 'G') {
-    digits.pop_back();
-    multiplier = suffix == 'K' ? kBytesPerKiB : (suffix == 'M' ? kBytesPerMiB : kBytesPerGiB);
-  }
-  std::size_t pos = 0U;
-  const auto parsed = std::stoull(digits, &pos, 10);
-  if (pos != digits.size()) {
-    throw std::invalid_argument("invalid size: " + value);
-  }
-  if (parsed != 0U && multiplier > (std::numeric_limits<std::uint64_t>::max() / parsed)) {
-    throw std::overflow_error("size overflow: " + value);
-  }
-  return parsed * multiplier;
-}
-
 std::string FormatBytesKiB(std::uint64_t bytes) {
   std::ostringstream out;
   out << std::fixed;
@@ -315,7 +293,9 @@ KvBenchConfig ParseConfig(const std::vector<std::string> &argv) {
   cfg.sync_timeout_sec = ParseU32(args, "--sync_timeout_sec", cfg.sync_timeout_sec);
   cfg.transfer_threads = ParseU32(args, "--transfer_threads", cfg.transfer_threads);
   cfg.enable_trace = ParseU32(args, "--trace", 0U) != 0U;
-  if (args.count("--local_buffer_min") != 0U) cfg.local_buffer_min = ParseSize(args.at("--local_buffer_min"));
+  if (args.count("--local_buffer_min") != 0U) {
+    cfg.local_buffer_min = ParseByteSizeText(args.at("--local_buffer_min"), "local_buffer_min");
+  }
   if (args.count("--pool_memory") != 0U) cfg.pool_memory = args.at("--pool_memory");
   if (args.count("--model") != 0U) cfg.model = args.at("--model");
   if (args.count("--model_config") != 0U) cfg.model_config = args.at("--model_config");
