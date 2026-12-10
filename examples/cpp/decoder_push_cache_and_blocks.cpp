@@ -201,7 +201,14 @@ int32_t RunDecoderSample(const char *device_id, const char *local_ip, const std:
   std::vector<void *> buffers;
   for (uint32_t i = 0U; i < kNumTensors; ++i) {
     int32_t *buffer = nullptr;
-    CHECK_ACL(aclrtMalloc((void **)&buffer, kTensorSize, ACL_MEM_MALLOC_HUGE_ONLY));
+    aclError malloc_ret = aclrtMalloc((void **)&buffer, kTensorSize, ACL_MEM_MALLOC_HUGE_ONLY);
+    if (malloc_ret != ACL_SUCCESS) {
+      std::cerr << __FILE__ << ":" << __LINE__ << " aclError:" << malloc_ret << std::endl;
+      // 释放逻辑与 Finalize 统一：buffers 仍持有已分配块，交由 Finalize 遍历释放
+      // （cache_id=-1 跳过注销），避免两处维护同一套释放逻辑
+      Finalize(llm_datadist, -1, buffers);
+      return -1;
+    }
     tensor_addrs.emplace_back(reinterpret_cast<uint64_t>(buffer));
     buffers.emplace_back(reinterpret_cast<void *>(buffer));
   }
