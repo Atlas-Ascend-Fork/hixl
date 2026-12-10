@@ -31,6 +31,7 @@ set(LLM_DATADIST_STUB_SRC_FILES
         "${HIXL_CODE_DIR}/tests/depends/llm_datadist/src/data_cache_engine_test_helper.cc"
         "${HIXL_CODE_DIR}/tests/depends/llm_datadist/src/ascend_string_stub.cc"
         "${HIXL_CODE_DIR}/tests/depends/llm_datadist/src/hccl_stub.cc"
+        "${HIXL_CODE_DIR}/tests/depends/llm_datadist/src/llm_mem_pool_wait_wrap.cc"
 )
 
 file(GLOB LLM_V2_SRC_LIST
@@ -77,6 +78,12 @@ target_compile_options(llm_datadist_test PRIVATE
         -Wno-deprecated-declarations
         -Wall -Wfloat-equal
         )
+
+# Keep the mem-pool condition-wait observation entirely in the host UT binary; production sources carry no test hook.
+target_link_options(llm_datadist_test PRIVATE
+        -Wl,--wrap=pthread_cond_clockwait
+        -Wl,--wrap=pthread_cond_timedwait
+)
 
 target_include_directories(llm_datadist_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}

@@ -9,6 +9,7 @@
  */
 
 #include "llm_utils.h"
+#include <cctype>
 #include <chrono>
 #include "hixl/hixl_types.h"
 #include "llm_datadist/llm_engine_types.h"
@@ -29,9 +30,12 @@ ge::Status IsPositiveInteger(const std::string &input_string) {
   // 检查字符串是否为空
   LLM_ASSERT_TRUE(!input_string.empty(), "Input string is empty.");
   // 检查字符串是否包含非数字字符
+  bool has_nonzero_digit = false;
   for (const char &c : input_string) {
-    LLM_ASSERT_TRUE(std::isdigit(c) != 0, "Input string contains non-numeric characters.");
+    LLM_ASSERT_TRUE(std::isdigit(static_cast<unsigned char>(c)) != 0, "Input string contains non-numeric characters.");
+    has_nonzero_digit = has_nonzero_digit || (c != '0');
   }
+  LLM_ASSERT_TRUE(has_nonzero_digit, "Input string must be greater than zero.");
   return ge::SUCCESS;
 }
 
@@ -56,7 +60,12 @@ ge::Status LLMUtils::ParserWaitTimeInfo(const std::map<ge::AscendString, ge::Asc
                             ge::LLM_PARAM_INVALID,
                             "sync kv wait time:%s is invalid, wait time value should be a positive integer.",
                             sync_kv_wait_time_iter->second.GetString());
-    wait_time_info.sync_kv_wait_time = std::atoi(sync_kv_wait_time_iter->second.GetString());
+    int32_t sync_kv_wait_time = 0;
+    LLM_CHK_BOOL_RET_STATUS(
+        LLMUtils::ToNumber(sync_kv_wait_time_iter->second.GetString(), sync_kv_wait_time) == ge::SUCCESS,
+        ge::LLM_PARAM_INVALID, "sync kv wait time:%s is invalid, wait time value should be a positive integer.",
+        sync_kv_wait_time_iter->second.GetString());
+    wait_time_info.sync_kv_wait_time = sync_kv_wait_time;
   }
 
   return ge::SUCCESS;

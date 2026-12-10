@@ -12,9 +12,12 @@
 #include <chrono>
 #include <cerrno>
 #include <cstdlib>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <fcntl.h>
 #include <future>
+#include <string>
+#include <limits>
 #include <memory>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -188,6 +191,42 @@ TEST_F(LLMUtilsTest, TestParserOptions) {
   std::vector<int32_t> device_ids;
   ret = LLMUtils::ParseDeviceId(llm_options, device_ids, ge::OPTION_EXEC_DEVICE_ID);
   EXPECT_EQ(ret, ge::SUCCESS);
+}
+
+TEST_F(LLMUtilsTest, ParserWaitTimeInfoRejectsNonPositiveAndOutOfRangeValues) {
+  std::map<ge::AscendString, ge::AscendString> options = {
+      {llm::LLM_OPTION_SYNC_KV_CACHE_WAIT_TIME, "0"},
+  };
+  DecoderWaitTimeInfo wait_time_info;
+  EXPECT_EQ(LLMUtils::ParserWaitTimeInfo(options, wait_time_info), ge::LLM_PARAM_INVALID);
+  EXPECT_EQ(wait_time_info.sync_kv_wait_time, kDefaultSyncKvWaitTime);
+
+  options[llm::LLM_OPTION_SYNC_KV_CACHE_WAIT_TIME] =
+      ge::AscendString(std::to_string(std::numeric_limits<int32_t>::max()).c_str());
+  EXPECT_EQ(LLMUtils::ParserWaitTimeInfo(options, wait_time_info), ge::SUCCESS);
+  EXPECT_EQ(wait_time_info.sync_kv_wait_time, std::numeric_limits<int32_t>::max());
+
+  options[llm::LLM_OPTION_SYNC_KV_CACHE_WAIT_TIME] =
+      ge::AscendString(std::to_string(static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1).c_str());
+  EXPECT_EQ(LLMUtils::ParserWaitTimeInfo(options, wait_time_info), ge::LLM_PARAM_INVALID);
+  EXPECT_EQ(wait_time_info.sync_kv_wait_time, std::numeric_limits<int32_t>::max());
+
+  options[llm::LLM_OPTION_SYNC_KV_CACHE_WAIT_TIME] = ge::AscendString("-1");
+  EXPECT_EQ(LLMUtils::ParserWaitTimeInfo(options, wait_time_info), ge::LLM_PARAM_INVALID);
+
+  options[llm::LLM_OPTION_SYNC_KV_CACHE_WAIT_TIME] = ge::AscendString("12a");
+  EXPECT_EQ(LLMUtils::ParserWaitTimeInfo(options, wait_time_info), ge::LLM_PARAM_INVALID);
+
+  options[llm::LLM_OPTION_SYNC_KV_CACHE_WAIT_TIME] = ge::AscendString("00");
+  EXPECT_EQ(LLMUtils::ParserWaitTimeInfo(options, wait_time_info), ge::LLM_PARAM_INVALID);
+
+  options[llm::LLM_OPTION_SYNC_KV_CACHE_WAIT_TIME] = ge::AscendString("");
+  EXPECT_EQ(LLMUtils::ParserWaitTimeInfo(options, wait_time_info), ge::LLM_PARAM_INVALID);
+
+  options.clear();
+  DecoderWaitTimeInfo default_wait_time_info;
+  EXPECT_EQ(LLMUtils::ParserWaitTimeInfo(options, default_wait_time_info), ge::SUCCESS);
+  EXPECT_EQ(default_wait_time_info.sync_kv_wait_time, kDefaultSyncKvWaitTime);
 }
 
 TEST_F(LLMUtilsTest, ControlConnectionRejectsClosedFd) {

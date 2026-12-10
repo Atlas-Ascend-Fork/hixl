@@ -50,8 +50,7 @@ ge::Status LlmMemPool::Initialize(void *base_addr, size_t size) {
   return ge::SUCCESS;
 }
 
-void *LlmMemPool::Alloc(size_t size) {
-  std::lock_guard<std::mutex> lk(mu_);
+void *LlmMemPool::AllocLocked(size_t size) {
   auto span = allocator_.Malloc(size);
   void *memory = nullptr;
   if (span != nullptr) {
@@ -62,8 +61,12 @@ void *LlmMemPool::Alloc(size_t size) {
   return memory;
 }
 
-void LlmMemPool::Free(void *addr) {
+void *LlmMemPool::Alloc(size_t size) {
   std::lock_guard<std::mutex> lk(mu_);
+  return AllocLocked(size);
+}
+
+void LlmMemPool::FreeLocked(void *addr) {
   const auto it = addr_to_mem_block_.find(addr);
   if (it != addr_to_mem_block_.cend()) {
     LLMLOGI("free memory, size = %zu B", it->second->GetSize());
@@ -73,29 +76,32 @@ void LlmMemPool::Free(void *addr) {
   }
 }
 
+void LlmMemPool::Free(void *addr) {
+  std::lock_guard<std::mutex> lk(mu_);
+  FreeLocked(addr);
+}
+
 void *LlmMemPool::Alloc(size_t size, int32_t timeout_in_ms) {
   const auto tp_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_in_ms);
-  while (true) {
-    void *addr = Alloc(size);
-    if (addr != nullptr) {
-      return addr;
-    }
-    if (std::chrono::steady_clock::now() >= tp_end) {
-      LLMLOGW("waiting for idle memory within %d ms timed out", timeout_in_ms);
-      return nullptr;
-    }
-    std::unique_lock<std::mutex> lk(mu_cv_);
-    // 防止 lost wakeup
-    addr = Alloc(size);
-    if (addr != nullptr) {
-      return addr;
-    }
-    if (cv_.wait_until(lk, tp_end) == std::cv_status::timeout) {
-      LLMLOGW("waiting for idle memory within %d ms timed out", timeout_in_ms);
-      return Alloc(size);
-    }
-    LLMLOGI("wait success, retry");
+  void *addr = Alloc(size);
+  if (addr != nullptr) {
+    return addr;
   }
+  if (std::chrono::steady_clock::now() >= tp_end) {
+    LLMLOGW("waiting for idle memory within %d ms timed out", timeout_in_ms);
+    return nullptr;
+  }
+
+  std::unique_lock<std::mutex> lk(mu_);
+  const bool allocated = cv_.wait_until(lk, tp_end, [this, size, &addr]() {
+    addr = AllocLocked(size);
+    return addr != nullptr;
+  });
+  if (allocated) {
+    return addr;
+  }
+  LLMLOGW("waiting for idle memory within %d ms timed out", timeout_in_ms);
+  return nullptr;
 }
 
 std::shared_ptr<void> LlmMemPool::MakeShared(void *addr) {

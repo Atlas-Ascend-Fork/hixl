@@ -37,6 +37,7 @@
 #include "comm_adapter/comm_adapter.h"
 #include "depends/llm_datadist/src/hccl_stub.h"
 #include "depends/llm_datadist/src/hccl_test_helper.h"
+#include "depends/llm_datadist/src/llm_mem_pool_wait_wrap.h"
 
 using namespace std;
 using namespace ge;
@@ -399,27 +400,67 @@ TEST_F(DataCacheEngineSTest, TestMemPool_ZeroTimeout) {
   }
 }
 
+// 回归 #1126：等待者完成可用性检查、即将阻塞时，另一线程才释放唯一的块。
+// 观察点由链接期 --wrap 截获条件变量等待得到（见 llm_mem_pool_wait_wrap.h）：在等待线程持 mu_、即将阻塞时触发，
+// 通知释放线程，并等它释放完成或超时。
+// 正确实现中释放线程会阻塞在 mu_ 上（检查与阻塞之间没有窗口），等待者进入等待后被 notify 唤醒；
+// 若实现退回"检查与阻塞不在同一把锁下"，释放会落在检查之后、阻塞之前，通知丢失，分配要空等到超时。
 TEST_F(DataCacheEngineSTest, TestMemPool_AllocWithTimeoutLostWakeup) {
   auto mem_pool = CreateMemPool();
   std::vector<void *> addrs;
   FillMemPool(*mem_pool, addrs);
+  void *block_to_release = addrs.back();
+  addrs.pop_back();
+  constexpr int32_t kTimeoutMs = 5000;
+  constexpr auto kReleaseWait = std::chrono::milliseconds(20);
 
-  // free 线程在 mu_cv_ 锁和 cv_.wait_until 之间释放内存
-  std::thread free_th([&mem_pool, &addrs]() {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    for (auto addr : addrs) {
-      mem_pool->Free(addr);
+  std::atomic<bool> release{false};
+  std::atomic<bool> released{false};
+  // 观察点退出时释放是否已完成：正确实现中释放被 mu_ 挡住，这里必须仍为 false
+  bool released_at_about_to_block = true;
+  // 释放线程自旋等待通知，避免线程唤醒延迟把释放推到等待建立之后
+  std::thread releaser([&mem_pool, &block_to_release, &release, &released]() {
+    while (!release.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    mem_pool->Free(block_to_release);
+    released = true;
+  });
+  LLM_MAKE_GUARD(join_releaser, [&]() {
+    release = true;
+    if (releaser.joinable()) {
+      releaser.join();
     }
   });
-  LLM_MAKE_GUARD(free_thread_join, [&free_th]() {
-    if (free_th.joinable()) {
-      free_th.join();
+  llm_datadist_test::MemPoolWaitObservation observation;
+  observation.condition = mem_pool->cv_.native_handle();
+  observation.waiter = std::this_thread::get_id();
+  observation.on_about_to_block = [&release, &released, &released_at_about_to_block, kReleaseWait]() {
+    release = true;
+    const auto wait_end = std::chrono::steady_clock::now() + kReleaseWait;
+    while (!released.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < wait_end) {
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
-  });
+    released_at_about_to_block = released.load(std::memory_order_acquire);
+  };
+  llm_datadist_test::ObserveMemPoolWaitForTest(&observation);
+  LLM_MAKE_GUARD(clear_observation, []() { llm_datadist_test::ObserveMemPoolWaitForTest(nullptr); });
 
-  auto addr = mem_pool->Alloc(32 * 1024, 5000);
-  ASSERT_TRUE(addr != nullptr);
+  const auto start = std::chrono::steady_clock::now();
+  void *addr = mem_pool->Alloc(32 * 1024, kTimeoutMs);
+  const auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  // 观察点没有触发说明用例前提或 --wrap 截取有问题，与产品是否丢通知无关
+  ASSERT_TRUE(observation.fired.load()) << "the wait observation never fired: pool not exhausted or --wrap ineffective";
+  ASSERT_NE(addr, nullptr) << "alloc not woken up within " << kTimeoutMs << " ms";
+  EXPECT_LT(elapsed, kTimeoutMs / 2) << "alloc was delayed to the deadline, the release notification was lost";
+  // 释放线程在观察点退出前未能完成 Free，说明它被 mu_ 挡住，释放只能通过 notify 送达等待者
+  ASSERT_FALSE(released_at_about_to_block) << "the release was not blocked by the pool lock";
+
   mem_pool->Free(addr);
+  for (auto remaining_addr : addrs) {
+    mem_pool->Free(remaining_addr);
+  }
 }
 
 TEST_F(DataCacheEngineSTest, PullDataCache_D2H_C2C) {

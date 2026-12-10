@@ -33,6 +33,9 @@ class LlmMemPool {
   void LogPoolState() const;
 
  private:
+  void *AllocLocked(size_t size);
+  void FreeLocked(void *addr);
+
   class LlmMemAllocator : public ge::Allocator {
    public:
     ge::MemBlock *Malloc(size_t size) override;
@@ -45,7 +48,6 @@ class LlmMemPool {
   };
 
   mutable std::mutex mu_;
-  std::mutex mu_cv_;
   std::condition_variable cv_;
   SpanAllocatorImp span_allocator_;
   LlmMemAllocator allocator_;

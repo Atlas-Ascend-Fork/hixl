@@ -672,8 +672,9 @@ TEST_F(HixlCSTest, RegisterHostMemForDeviceOnlyUbEndpointReturnsInvalid) {
   mem.type = COMM_MEM_TYPE_HOST;
   mem.size = sizeof(int32_t);
   mem.addr = &kHostMems[0];
-  MemHandle mem_handle = nullptr;
+  MemHandle mem_handle = reinterpret_cast<MemHandle>(static_cast<uintptr_t>(1U));
   EXPECT_EQ(HixlCSServerRegMem(server_handle, nullptr, &mem, &mem_handle), PARAM_INVALID);
+  EXPECT_EQ(mem_handle, nullptr);
   EXPECT_EQ(GetMemRegRecordCount(), 0U);
 
   EXPECT_EQ(HixlCSServerDestroy(server_handle), SUCCESS);

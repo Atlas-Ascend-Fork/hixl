@@ -85,7 +85,7 @@ HixlStatus HixlCSServerCreate(const HixlServerDesc *server_desc, const HixlServe
  * @param [in] server_handle 创建server返回的handle
  * @param [in] mem_tag 用于标识注册内存的描述信息
  * @param [in] mem server注册的内存信息
- * @param [out] mem_handle server注册内存返回的handle信息
+ * @param [out] mem_handle server注册内存返回的handle信息，失败时置为 nullptr
  * @return 成功:HIXL_SUCCESS, 失败:其它.
  */
 HixlStatus HixlCSServerRegMem(HixlServerHandle server_handle, const char *mem_tag, const CommMem *mem,
@@ -149,7 +149,7 @@ HixlStatus HixlCSClientGetRemoteMem(HixlClientHandle client_handle, CommMem **re
  * @param [in] client_handle 客户端句柄
  * @param [in] mem_tag 用于标识注册内存的描述信息
  * @param [in] mem client注册的内存信息
- * @param [out] mem_handle client注册内存返回的handle信息
+ * @param [out] mem_handle client注册内存返回的handle信息，失败时置为 nullptr
  * @return 成功:HIXL_SUCCESS, 失败:其它.
  */
 HixlStatus HixlCSClientRegMem(HixlClientHandle client_handle, const char *mem_tag, const CommMem *mem,

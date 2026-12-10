@@ -160,7 +160,7 @@ TEST(HcommChannelDescInitTest, InitializesRoceDefaults) {
   EXPECT_EQ(channel_desc.roceAttr.scqDepth, 0U);
 }
 
-TEST_F(HixlCSClientFixture, RegMemAndUnRegMem) {
+TEST_F(HixlCSClientFixture, RegMemAndUnregMem) {
   // 先创建本端 endpoint（Create 不依赖 socket 初始化以外的 HCCL）
   const char *client_ip = "127.0.0.1";
   uint32_t server_port = 12345;
@@ -202,6 +202,36 @@ TEST_F(HixlCSClientFixture, RegMemDuplicateDoesNotRegisterAgain) {
   EXPECT_EQ(GetMemUnregCallCount(), 0U);
 
   EXPECT_EQ(cli.UnregMem(first_handle), SUCCESS);
+}
+
+// 失败的 HixlCSClientRegMem 不得让调用方拿到旧句柄：出参在入口即清空，仅在下层成功时回写
+TEST_F(HixlCSClientFixture, CApiRegMemClearsOutputOnFailure) {
+  CreateHixlClient(cli, "127.0.0.1", 12345);
+  auto client_handle = static_cast<HixlClientHandle>(&cli);
+  CommMem mem{};
+  mem.type = COMM_MEM_TYPE_HOST;
+  mem.addr = &kClientBufAddr;
+  mem.size = kClientBufSizeBytes;
+
+  // client_handle 为空：入参校验失败，输出同样被清空
+  MemHandle handle = reinterpret_cast<MemHandle>(static_cast<uintptr_t>(1U));
+  EXPECT_EQ(HixlCSClientRegMem(nullptr, "client_buf", &mem, &handle), HIXL_PARAM_INVALID);
+  EXPECT_EQ(handle, nullptr);
+
+  // mem 为空：入参校验失败，输出同样被清空
+  handle = reinterpret_cast<MemHandle>(static_cast<uintptr_t>(1U));
+  EXPECT_EQ(HixlCSClientRegMem(client_handle, "client_buf", nullptr, &handle), HIXL_PARAM_INVALID);
+  EXPECT_EQ(handle, nullptr);
+
+  // 注册成功后复用同一输出变量重复注册：返回参数错误，输出不保留首次注册的句柄
+  ASSERT_EQ(HixlCSClientRegMem(client_handle, "client_buf", &mem, &handle), HIXL_SUCCESS);
+  const MemHandle registered_handle = handle;
+  ASSERT_NE(registered_handle, nullptr);
+  EXPECT_EQ(HixlCSClientRegMem(client_handle, "client_buf", &mem, &handle), HIXL_PARAM_INVALID);
+  EXPECT_EQ(handle, nullptr);
+
+  // 首次注册的内存仍然有效，可用原句柄正常注销
+  EXPECT_EQ(HixlCSClientUnregMem(client_handle, registered_handle), HIXL_SUCCESS);
 }
 
 TEST_F(HixlCSClientFixture, ImportRemoteMemAndClearRemoteMemInfo) {

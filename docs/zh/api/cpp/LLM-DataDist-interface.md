@@ -99,7 +99,7 @@ Status Initialize(const std::map<AscendString, AscendString> &options)
 | --- | --- | --- |
 | OPTION_LISTEN_IP_INFO | 可选 | 配置当前option表示LLM-DataDist是Server，不配置表示Client。<br>当LLM-DataDist是Server时，需配置Host侧的IP地址和端口。<br>配置示例：如"192.168.1.1:26000"，不支持传入多个IP地址和端口。 |
 | OPTION_DEVICE_ID | 必选 | 设置当前进程的Device ID，如"0"，不支持单进程多卡场景。 |
-| OPTION_SYNC_CACHE_WAIT_TIME | 可选 | KV相关操作的超时时间，单位：ms。不配置默认为1000ms。相关接口如下。<br><br>  - PullKvCache<br>  - PullKvBlocks<br>  - PushKvCache<br>  - PushKvBlocks |
+| OPTION_SYNC_CACHE_WAIT_TIME | 可选 | KV相关操作的超时时间，单位：ms。不配置默认为1000ms。取值须为正整数（1~2147483647）的十进制字符串，0、非数字或超出int32范围的取值会导致初始化失败（返回LLM_PARAM_INVALID）。相关接口如下。<br><br>  - PullKvCache<br>  - PullKvBlocks<br>  - PushKvCache<br>  - PushKvBlocks |
 | OPTION_LOCAL_COMM_RES | 可选 | 配置本地通信资源信息，格式是JSON格式的字符串。 |
 | OPTION_TRANSFER_BACKEND | 可选 | 配置LLM-DataDist使用的传输后端引擎，当前支持配置的后端为"hixl"。hixl传输后端使用方法如下：<br><br>- 初始化option需指定OPTION_LISTEN_IP_INFO：当配置使用hixl传输后端时，每个传输端既可作为client也可以作为server。<br><br>- 与对端发起传输前需要调用LinkLlmClusters发起建链。 |
 | OPTION_GLOBAL_RESOURCE_CONFIG | 可选 | 配置全局资源信息，格式为JSON格式的字符串。`tls_config.*`用于配置LLM-DataDist控制面TLS，不依赖OPTION_TRANSFER_BACKEND；其他字段仅在OPTION_TRANSFER_BACKEND配置为"hixl"时透传至HIXL。字段说明和约束请参考[OPTION_GLOBAL_RESOURCE_CONFIG控制面TLS配置](#llm_tls_config)及[HIXL接口文档的Initialize章节](./HIXL-interface.md#initialize)。不配置时保持默认行为。<br>配置示例：'{"comm_resource_config.listen_port": 26666, "comm_resource_config.max_active_channels": 128}'。<br>非法JSON、字段类型错误或非法取值会导致初始化失败。 |

@@ -324,7 +324,7 @@ HixlStatus HixlCSServerRegMem(HixlServerHandle server_handle,
 | server_handle | 输入 | Server实例句柄。 |
 | mem_tag | 输入 | 内存标签字符串，用于标识此内存，可选，可传入为NULL。 |
 | mem | 输入 | 指向CommMem，描述内存位置与大小（定义见 <https://gitcode.com/cann/hcomm/blob/master/include/hcomm_res_defs.h> ）。 |
-| mem_handle | 输出 | 返回的内存句柄，用于后续注销。 |
+| mem_handle | 输出 | 返回的内存句柄，用于后续注销，失败时置为 nullptr。 |
 
 **返回值说明**
 
@@ -553,7 +553,7 @@ HixlStatus HixlCSClientRegMem(HixlClientHandle client_handle,
 | client_handle | 输入 | 客户端句柄。 |
 | mem_tag | 输入 | 内存标签字符串。 |
 | mem | 输入 | `CommMem` 描述。 |
-| mem_handle | 输出 | 返回的内存句柄。 |
+| mem_handle | 输出 | 返回的内存句柄，失败时置为 nullptr。 |
 
 **返回值说明**
 
