@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <vector>
 #include "acl/acl.h"
@@ -82,6 +83,37 @@ int32_t CheckProtocolValidity(const std::string &proto) {
   return -1;
 }
 
+bool ParseInt(const std::string &s, int32_t &out) {
+  try {
+    size_t idx = 0;
+    out = std::stoi(s, &idx);
+    return idx == s.size();
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
+static void LogParseArgsSuccess(int32_t device_a, int32_t device_b, int32_t version,
+                                const std::vector<std::string> &protocols) {
+  printf("[INFO] ParseArgs success: device_a=%d, device_b=%d, version=%d\n", device_a, device_b, version);
+  for (const auto &p : protocols) {
+    printf("[INFO]   protocol: %s\n", p.c_str());
+  }
+}
+
+static int32_t CheckVersionConstraint(int32_t version, const std::vector<std::string> &protocols) {
+  // 用法串限定 [--version=0|1]，先拒绝取值范围外的值，避免静默走 v2 路径
+  if (version != kVersionLegacy && version != 1) {
+    printf("[ERROR] Invalid --version format, expected 0 or 1, got %d\n", version);
+    return -1;
+  }
+  if (version == kVersionLegacy && (protocols.size() != 1 || protocols[0] != "roce:device")) {
+    printf("[ERROR] version 0 only supports roce:device\n");
+    return -1;
+  }
+  return 0;
+}
+
 int32_t ParseArgs(int32_t argc, char **argv, int32_t &device_a, int32_t &device_b, std::vector<std::string> &protocols,
                   int32_t &version) {
   for (int32_t i = 1; i < argc; ++i) {
@@ -93,12 +125,21 @@ int32_t ParseArgs(int32_t argc, char **argv, int32_t &device_a, int32_t &device_
         printf("[ERROR] Invalid --device format, expected id1,id2\n");
         return -1;
       }
-      device_a = std::stoi(val.substr(0, pos));
-      device_b = std::stoi(val.substr(pos + 1));
+      if (!ParseInt(val.substr(0, pos), device_a) || !ParseInt(val.substr(pos + 1), device_b)) {
+        printf("[ERROR] Invalid --device format, expected id1,id2\n");
+        return -1;
+      }
+      if (device_a < 0 || device_b < 0) {
+        printf("[ERROR] Invalid --device format, device id must be non-negative\n");
+        return -1;
+      }
     } else if (arg.find("--protocol=") == 0) {
       SplitProtocolString(arg.substr(11), protocols);
     } else if (arg.find("--version=") == 0) {
-      version = std::stoi(arg.substr(10));
+      if (!ParseInt(arg.substr(10), version)) {
+        printf("[ERROR] Invalid --version format\n");
+        return -1;
+      }
     } else {
       printf("[ERROR] Unknown argument: %s\n", arg.c_str());
       printf("Usage: %s --protocol=<type>[,...] [--device=id1,id2] [--version=0|1]\n", argv[0]);
@@ -118,17 +159,11 @@ int32_t ParseArgs(int32_t argc, char **argv, int32_t &device_a, int32_t &device_
     }
   }
 
-  if (version == kVersionLegacy) {
-    if (protocols.size() != 1 || protocols[0] != "roce:device") {
-      printf("[ERROR] version 0 only supports roce:device\n");
-      return -1;
-    }
+  if (CheckVersionConstraint(version, protocols) != 0) {
+    return -1;
   }
 
-  printf("[INFO] ParseArgs success: device_a=%d, device_b=%d, version=%d\n", device_a, device_b, version);
-  for (const auto &p : protocols) {
-    printf("[INFO]   protocol: %s\n", p.c_str());
-  }
+  LogParseArgsSuccess(device_a, device_b, version, protocols);
   return 0;
 }
 
@@ -255,9 +290,11 @@ void Finalize(EngineCtx &ctx_a, EngineCtx &ctx_b) {
     ctx_b.engine.DeregisterMem(ctx_b.dev_handle);
   }
   if (ctx_a.dev_buf != nullptr) {
+    CHECK_ACL(aclrtSetDevice(ctx_a.device_id));
     CHECK_ACL(aclrtFree(ctx_a.dev_buf));
   }
   if (ctx_b.dev_buf != nullptr) {
+    CHECK_ACL(aclrtSetDevice(ctx_b.device_id));
     CHECK_ACL(aclrtFree(ctx_b.dev_buf));
   }
   if (ctx_a.initialized) {
