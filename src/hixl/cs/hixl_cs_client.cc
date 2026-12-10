@@ -320,8 +320,6 @@ Status HixlCSClient::RegMem(const char *mem_tag, const CommMem *mem, MemHandle *
 Status HixlCSClient::BatchPutSync(const HixlOneSideOpDesc *desc_list, uint32_t list_num, uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
-  auto ctx_guard = GetContextGuard();
-  (void)ctx_guard;
   const Status ret = client_channel_->BatchPutSync(desc_list, list_num, timeout_ms);
   if (ret == RESOURCE_EXHAUSTED) {
     return ret;  // A full pool is an expected result the caller retries.
@@ -336,8 +334,6 @@ Status HixlCSClient::BatchPutSync(const HixlOneSideOpDesc *desc_list, uint32_t l
 Status HixlCSClient::BatchGetSync(const HixlOneSideOpDesc *desc_list, uint32_t list_num, uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
-  auto ctx_guard = GetContextGuard();
-  (void)ctx_guard;
   const Status ret = client_channel_->BatchGetSync(desc_list, list_num, timeout_ms);
   if (ret == RESOURCE_EXHAUSTED) {
     return ret;  // A full pool is an expected result the caller retries.
@@ -352,8 +348,6 @@ Status HixlCSClient::BatchGetSync(const HixlOneSideOpDesc *desc_list, uint32_t l
 Status HixlCSClient::BatchPutAsync(const HixlOneSideOpDesc *desc_list, uint32_t list_num, void **query_handle) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
-  auto ctx_guard = GetContextGuard();
-  (void)ctx_guard;
   const Status ret = client_channel_->BatchPutAsync(desc_list, list_num, query_handle);
   if (ret == RESOURCE_EXHAUSTED) {
     return ret;  // The pool is full; the caller retries.
@@ -368,8 +362,6 @@ Status HixlCSClient::BatchPutAsync(const HixlOneSideOpDesc *desc_list, uint32_t 
 Status HixlCSClient::BatchGetAsync(const HixlOneSideOpDesc *desc_list, uint32_t list_num, void **query_handle) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
-  auto ctx_guard = GetContextGuard();
-  (void)ctx_guard;
   const Status ret = client_channel_->BatchGetAsync(desc_list, list_num, query_handle);
   if (ret == RESOURCE_EXHAUSTED) {
     return ret;  // The pool is full; the caller retries.

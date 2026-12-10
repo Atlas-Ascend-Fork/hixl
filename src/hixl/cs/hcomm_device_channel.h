@@ -31,7 +31,8 @@ struct DeviceCompleteHandle {
   void *host_flag;
   std::vector<TransferKernelArgsBuffer> kernel_args;
   // Pooled completion flag (non-HCCS read-remote path): index into the client args pool flag block and its
-  // device address (used as the kernel's local read target and as the target of the boundary fence wait).
+  // device address. The kernel reads the remote flag into it and the host polls it; the boundary fence waits on
+  // the flag of the slot instead.
   uint32_t flag_index{0xFFFFFFFFU};
   bool pooled_flag{false};
   uint64_t local_flag_dev{0U};
@@ -41,17 +42,15 @@ struct DeviceCompleteHandle {
 //   kNone              - no wait. Pooled final chunk below the batch boundary: the host polls the completion flag.
 //   kSlotWaitAndReset  - wait on the slot's notify/value primitive and reset it. Batch fence, or the completion
 //                        wait the non-pooled path needs before publishing the D2H done flag.
-//   kPooledFlagWaitKeep- wait on this transfer's pooled completion flag without resetting it, so the host still
-//                        observes 1. Batch fence when the boundary chunk is a pooled final chunk.
-enum class WaitKind { kNone, kSlotWaitAndReset, kPooledFlagWaitKeep };
+enum class WaitKind { kNone, kSlotWaitAndReset };
 
-// One chunk of a transfer: its descriptor count, whether it is the last chunk of the transfer, whether it
-// carries the flag operation, and what to enqueue on the stream after its kernel.
+// One chunk of a transfer: its descriptor count, whether it is the last chunk of the transfer, what to enqueue
+// on the stream after its kernel, and whether the chunk lands on the batch boundary.
 struct ChunkPlan {
   uint32_t list_num{0U};
   bool last_chunk{false};
-  bool need_flag_op{false};
   WaitKind wait{WaitKind::kNone};
+  bool at_boundary{false};
 };
 
 // HCCS and legacy devices use notify wait; non-HCCS devices with host callbacks use value wait.
@@ -60,10 +59,6 @@ class CompletionWait {
  public:
   virtual ~CompletionWait() = default;
   virtual Status WaitAndReset(const TransferPool::SlotHandle &slot, aclrtStream stream) const = 0;
-  // Waits for the pooled completion flag of a transfer without resetting it, which is the batch fence of a pooled
-  // final chunk. The kernel fills that flag through a remote-flag read, which is not bound to the notify of the
-  // slot, so it is waited on as a value whichever primitive the channel uses for WaitAndReset.
-  Status WaitKeep(const DeviceCompleteHandle &handle, aclrtStream stream) const;
 };
 
 class NotifyWait : public CompletionWait {
@@ -127,8 +122,8 @@ class HcommDeviceChannel : public HcommChannel {
   void ReleaseBuffers(std::vector<TransferKernelArgsBuffer> &buffers, aclrtContext slot_ctx) const;
   Status AllocateHostFlag(void *&host_flag) const;
   Status PrepareDeviceRemoteFlagAndKernel(void *&remote_flag) const;
-  Status BuildDeviceChunkParam(DeviceCompleteHandle &handle, uint32_t chunk_list_num, bool need_flag_op,
-                               bool final_chunk, HixlOneSideOpParam &param) const;
+  Status BuildDeviceChunkParam(DeviceCompleteHandle &handle, uint32_t chunk_list_num, bool final_chunk,
+                               bool at_boundary, HixlOneSideOpParam &param) const;
   // Launches the kernels of one transfer. launched_count receives the number of kernels that reached the slot
   // stream, which tells the caller whether a failure left work behind.
   Status LaunchDeviceChunkedKernels(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,

@@ -233,6 +233,10 @@ Status UbMemEngine::SubmitAsync(bool is_get, uint32_t list_num, const HixlOneSid
   HIXL_CHECK_NOTNULL(query_handle);
   *query_handle = nullptr;
   HIXL_CHK_STATUS_RET(ValidateInputs(list_num, desc_list), "[UbMemEngine] ValidateInputs failed");
+  // The buffers of a handle are allocated and released in the context of the TransferPool. The operations on the
+  // slot stream switch to the context of the slot.
+  auto *pool = TransferPool::GetInstance(device_id_);
+  hixl::TemporaryRtContext ctx_guard(pool != nullptr ? pool->GetContext() : nullptr);
   if (UseMemcpyMode()) {
     return SubmitMemcpyAsync(is_get, list_num, desc_list, query_handle);
   }
@@ -243,6 +247,8 @@ Status UbMemEngine::SubmitAsync(bool is_get, uint32_t list_num, const HixlOneSid
 Status UbMemEngine::SubmitSync(bool is_get, uint32_t list_num, const HixlOneSideOpDesc *desc_list,
                                uint32_t timeout_ms) {
   HIXL_CHK_STATUS_RET(ValidateInputs(list_num, desc_list), "[UbMemEngine] ValidateInputs failed");
+  auto *pool = TransferPool::GetInstance(device_id_);
+  hixl::TemporaryRtContext ctx_guard(pool != nullptr ? pool->GetContext() : nullptr);
   if (UseMemcpyMode()) {
     return SubmitMemcpySync(is_get, list_num, desc_list, timeout_ms);
   }

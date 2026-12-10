@@ -11,13 +11,16 @@
 #ifndef CANN_HIXL_SRC_HIXL_CS_HOST_REGISTER_PROXY_H_
 #define CANN_HIXL_SRC_HIXL_CS_HOST_REGISTER_PROXY_H_
 
+#include <array>
 #include <cstdint>
-#include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <map>
 #include "hixl/hixl_types.h"
 
 namespace hixl {
+
+constexpr uint32_t kMaxDevPhyId = 64U;
 
 struct HostMemInfo {
   void *host_addr = nullptr;
@@ -51,16 +54,15 @@ class HostRegisterProxy {
   HostRegisterProxy &operator=(const HostRegisterProxy &) = delete;
 
  private:
-  static std::shared_ptr<HostRegisterProxy> GetOrCreateInstance(uint32_t dev_phy_id);
-  static std::shared_ptr<HostRegisterProxy> GetInstance(uint32_t dev_phy_id);
-  explicit HostRegisterProxy(int32_t dev_phy_id);
+  HostRegisterProxy() = default;
+  friend std::array<HostRegisterProxy, kMaxDevPhyId>;
+  static HostRegisterProxy *GetInstance(uint32_t dev_phy_id);
   Status Register(void *host_addr, uint64_t size, void *&device_addr);
   Status Unregister(void *host_addr);
   Status GetRegisteredDeviceAddr(void *host_addr, void *&device_addr) const;
 
   std::map<void *, HostMemInfo> registered_mems_;
-  mutable std::mutex mutex_;
-  int32_t dev_phy_id_;
+  mutable std::shared_mutex mutex_;
 };
 
 }  // namespace hixl

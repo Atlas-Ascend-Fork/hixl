@@ -306,7 +306,6 @@ Status HixlEngine::TransferSync(const AscendString &remote_engine, TransferOp op
                                 const std::vector<TransferOpDesc> &op_descs, int32_t timeout_in_millis) {
   HIXL_LOGI("[HixlEngine] Synchronous transmission started, local_engine:%s, remote_engine:%s, timeout:%d ms",
             local_engine_.c_str(), remote_engine.GetString(), timeout_in_millis);
-  auto with_context = aclrt_context_.GetContextGuard();
   ClientPtr client_ptr;
   bool transfer_use = false;
   const TransferUseGuard release{&transfer_use, &client_ptr};
@@ -339,7 +338,6 @@ Status HixlEngine::TransferAsync(const AscendString &remote_engine, TransferOp o
                                  TransferReq &req) {
   HIXL_LOGI("[HixlEngine] Asynchronous transmission started, local_engine:%s, remote_engine:%s", local_engine_.c_str(),
             remote_engine.GetString());
-  auto with_context = aclrt_context_.GetContextGuard();
   ClientPtr client_ptr;
   bool transfer_use = false;
   const TransferUseGuard release{&transfer_use, &client_ptr};
@@ -544,6 +542,9 @@ Status HixlEngine::AutoConnect(const AscendString &remote_engine, int32_t timeou
   }
   HIXL_LOGI("[HixlEngine] Auto connect started, local_engine:%s, remote_engine:%s, timeout:%d ms.",
             local_engine_.c_str(), remote_engine.GetString(), timeout_in_millis);
+  // Creating the link needs the engine context. The transfer itself runs in the context of the CS slot, so the
+  // callers of AutoConnect do not hold the engine context for the transfer.
+  auto with_context = aclrt_context_.GetContextGuard();
   ClientConfig config{};
   BuildClientConfig(remote_engine, config, timeout_in_millis, true);
   std::vector<MemHandleInfo> mem_info_list;

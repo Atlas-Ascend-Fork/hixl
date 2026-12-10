@@ -174,6 +174,50 @@ TEST_F(HixlKernelBasicTest, BatchGetSuccess) {
   EXPECT_EQ(ret, SUCCESS);
 }
 
+// A pooled final chunk below the batch boundary publishes completion through the host-visible flag only.
+TEST_F(HixlKernelBasicTest, BatchPutWritesRemoteFlagToHostFlagOnly) {
+  g_local_flag_buf = 0;
+  uint64_t host_flag = 0;
+  std::array<std::array<uint8_t, 8>, 1> local_addr{};
+  std::array<std::array<uint8_t, 8>, 1> remote_addr{};
+  std::array<uint64_t, 1> lens_storage{8};
+  uint64_t remote_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_remote_flag_buf));
+
+  auto args = CreateTestArgs<1>(local_addr, remote_addr, lens_storage, remote_flag_addr, 0U, kKernelTestThread);
+  args.param.host_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&host_flag));
+  SetReadCallRecording(true);
+  EXPECT_EQ(HixlBatchPut(&args.param), SUCCESS);
+  SetReadCallRecording(false);
+  ASSERT_EQ(GetReadCallCount(), 1U);
+  EXPECT_EQ(GetReadCallDst(0U), &host_flag);
+  EXPECT_EQ(host_flag, g_remote_flag_buf);
+  EXPECT_EQ(g_local_flag_buf, 0U);
+}
+
+// At the batch boundary the kernel also writes the slot flag, which the host fence waits on and resets. The slot
+// flag is written first: the fence does not wait for the read into the host flag that comes after it.
+TEST_F(HixlKernelBasicTest, BatchPutWritesRemoteFlagToSlotAndHostFlags) {
+  g_local_flag_buf = 0;
+  uint64_t host_flag = 0;
+  std::array<std::array<uint8_t, 8>, 1> local_addr{};
+  std::array<std::array<uint8_t, 8>, 1> remote_addr{};
+  std::array<uint64_t, 1> lens_storage{8};
+  uint64_t remote_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_remote_flag_buf));
+  uint64_t local_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_local_flag_buf));
+
+  auto args =
+      CreateTestArgs<1>(local_addr, remote_addr, lens_storage, remote_flag_addr, local_flag_addr, kKernelTestThread);
+  args.param.host_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&host_flag));
+  SetReadCallRecording(true);
+  EXPECT_EQ(HixlBatchPut(&args.param), SUCCESS);
+  SetReadCallRecording(false);
+  ASSERT_EQ(GetReadCallCount(), 2U);
+  EXPECT_EQ(GetReadCallDst(0U), &g_local_flag_buf);
+  EXPECT_EQ(GetReadCallDst(1U), &host_flag);
+  EXPECT_EQ(g_local_flag_buf, g_remote_flag_buf);
+  EXPECT_EQ(host_flag, g_remote_flag_buf);
+}
+
 TEST_F(HixlKernelBasicTest, BatchPutFailByMemSize) {
   std::array<std::array<uint8_t, 8>, 1> local_src{};
   std::array<std::array<uint8_t, 8>, 1> remote_addr{};

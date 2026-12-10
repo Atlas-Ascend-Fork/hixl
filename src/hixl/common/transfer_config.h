@@ -41,6 +41,9 @@ inline bool IsValidMaxInflightDesc(int64_t value) {
          ((value >= kInflightDescPerSlot) && (value <= kMaxInflightDesc) && (value % kInflightDescPerSlot == 0));
 }
 
+// The depth leaves room for the descriptors of one batch and two more elements. A pooled final chunk that lands
+// on the batch boundary has up to max_transfer_count_per_batch descriptors and two remote-flag reads in flight,
+// which this depth holds.
 inline uint32_t CalculateTransportQueueDepth(uint32_t max_transfer_count_per_batch) {
   uint32_t depth = 1U;
   const uint32_t required = max_transfer_count_per_batch + 2U;

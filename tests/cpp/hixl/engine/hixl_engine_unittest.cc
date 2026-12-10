@@ -1558,12 +1558,16 @@ class MockClientHandler : public IClientHandler {
     return deregister_ret;
   }
   Status TransferAsync(const std::vector<TransferOpDesc> &, TransferOp, TransferReq &) override {
+    ++transfer_async_calls;
     return transfer_async_ret;
   }
   Status transfer_async_ret = SUCCESS;
+  uint32_t transfer_async_calls = 0U;
   Status TransferSync(const std::vector<TransferOpDesc> &, TransferOp, uint32_t) override {
+    ++transfer_sync_calls;
     return SUCCESS;
   }
+  uint32_t transfer_sync_calls = 0U;
   Status GetTransferStatus(const TransferReq &req, TransferStatus &status) override {
     auto it = status_by_req.find(req);
     if (it == status_by_req.end()) {
@@ -3206,6 +3210,36 @@ TEST_F(HixlEngineTest, TransferAsyncKeepsTheLinkWhenThePoolIsExhausted) {
   EXPECT_GE(slog->error_count_, 1U);
   EXPECT_EQ(engine.client_manager_.GetClient("node-A"), nullptr);
   llm::SlogStub::SetInstance(nullptr);
+  engine.Finalize();
+}
+
+// The engine does not switch context for a transfer on an existing link: the CS layer runs the transfer in the
+// context of its slot. Through a handler that never switches context, neither transfer interface switches.
+TEST_F(HixlEngineTest, TransferOnExistingLinkDoesNotSwitchContext) {
+  CtrlMsgPlugin listener;  // declared first so it outlives the engine
+  HixlEngine engine("127.0.0.1");
+  CreateAndInitEngine(engine, options1);
+  ASSERT_TRUE(StartLoopbackListener(listener));
+  const uint16_t free_port = RequireFreeLoopbackPort();
+  const std::string addr = "127.0.0.1:" + std::to_string(free_port);
+  const EngineMd baseline{kEngineMdVersion, "node-A", addr, {}};
+  MockClientHandler *raw_handler = nullptr;
+  const ClientPtr link = InjectLiveLink(engine, "node-A", listener, free_port, baseline,
+                                        std::make_unique<MockClientHandler>(), raw_handler);
+  ASSERT_NE(link, nullptr);
+  ASSERT_NE(raw_handler, nullptr);
+  int32_t payload = 0;
+  const TransferOpDesc desc{reinterpret_cast<uintptr_t>(&payload), reinterpret_cast<uintptr_t>(&payload),
+                            sizeof(payload)};
+  const std::vector<TransferOpDesc> descs = {desc};
+  TransferReq req = nullptr;
+  const int32_t set_calls_before = acl_stub_->set_current_context_calls_;
+  EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), SUCCESS);
+  EXPECT_EQ(engine.TransferSync(AscendString("node-A"), WRITE, descs, kTimeOut), SUCCESS);
+  // Both transfers reached the handler of the link; returning before it would keep the context untouched as well.
+  EXPECT_EQ(raw_handler->transfer_async_calls, 1U);
+  EXPECT_EQ(raw_handler->transfer_sync_calls, 1U);
+  EXPECT_EQ(acl_stub_->set_current_context_calls_, set_calls_before);
   engine.Finalize();
 }
 

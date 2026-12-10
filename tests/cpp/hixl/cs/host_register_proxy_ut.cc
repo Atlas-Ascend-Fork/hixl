@@ -9,7 +9,10 @@
  */
 
 #include <gtest/gtest.h>
+#include <atomic>
 #include <memory>
+#include <thread>
+#include <vector>
 #include "host_register_proxy.h"
 #include "hixl/hixl_types.h"
 
@@ -19,9 +22,12 @@ namespace {
 
 constexpr uint64_t kTestMemSize = 1024U;
 
-// 使用静态变量生成唯一的设备 ID
+// 使用静态变量生成唯一的设备 ID，需小于 kMaxDevPhyId
 int32_t GetUniqueDevPhyId() {
-  static int32_t dev_id = 1000;  // 从1000开始，避免与0冲突
+  static int32_t dev_id = 10;  // 从10开始，避免与其它用例使用的 0 冲突
+  if (dev_id >= static_cast<int32_t>(kMaxDevPhyId)) {
+    ADD_FAILURE() << "The device ids of the HostRegisterProxy tests are used up, max=" << kMaxDevPhyId;
+  }
   return dev_id++;
 }
 
@@ -272,6 +278,106 @@ TEST_F(HostRegisterProxyTest, RefCntOverUnregister) {
 
   // 再次注销未注册的地址，应返回 SUCCESS
   EXPECT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+}
+
+// 测试设备 ID 达到上限时返回参数错误，上限以内最后一个设备 ID 仍可注册
+TEST_F(HostRegisterProxyTest, RegisterFailOnDevPhyIdOutOfRange) {
+  int32_t test_data = 42;
+  void *device_addr = nullptr;
+
+  Status ret = HostRegisterProxy::RegisterByDev(kMaxDevPhyId, &test_data, kTestMemSize, device_addr);
+  EXPECT_EQ(ret, PARAM_INVALID);
+  EXPECT_EQ(HostRegisterProxy::UnregisterByDev(kMaxDevPhyId, &test_data), PARAM_INVALID);
+  EXPECT_EQ(HostRegisterProxy::GetRegisteredDeviceAddrByDev(kMaxDevPhyId, &test_data, device_addr), PARAM_INVALID);
+
+  EXPECT_EQ(HostRegisterProxy::RegisterByDev(kMaxDevPhyId - 1, &test_data, kTestMemSize, device_addr), SUCCESS);
+  EXPECT_EQ(HostRegisterProxy::UnregisterByDev(kMaxDevPhyId - 1, &test_data), SUCCESS);
+}
+
+// 测试同一设备上并发注册、注销与查询
+TEST_F(HostRegisterProxyTest, ConcurrentRegisterUnregisterAndQuery) {
+  const int32_t dev_phy_id = GetUniqueDevPhyId();
+  constexpr int32_t kThreadNum = 8;
+  constexpr int32_t kLoopNum = 200;
+  int32_t test_data = 42;
+  void *host_addr = &test_data;
+  void *device_addr = nullptr;
+  ASSERT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, device_addr), SUCCESS);
+  ASSERT_NE(device_addr, nullptr);
+
+  std::atomic<int32_t> query_fail_cnt = 0;
+  std::vector<std::thread> threads;
+  for (int32_t i = 0; i < kThreadNum; ++i) {
+    threads.emplace_back([i, dev_phy_id, host_addr, device_addr, &query_fail_cnt]() {
+      for (int32_t j = 0; j < kLoopNum; ++j) {
+        void *addr = nullptr;
+        if (i % 2 == 0) {
+          EXPECT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, addr), SUCCESS);
+          EXPECT_EQ(addr, device_addr);
+          EXPECT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+        } else if (HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, addr) != SUCCESS) {
+          query_fail_cnt++;
+        } else {
+          EXPECT_EQ(addr, device_addr);
+        }
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  // 主线程持有的引用始终存在，查询不应失败
+  EXPECT_EQ(query_fail_cnt.load(), 0);
+  EXPECT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+  void *retrieved_dev_addr = nullptr;
+  EXPECT_NE(HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, retrieved_dev_addr), SUCCESS);
+}
+
+// 测试表项在查询线程读取期间被注销删除：不保留常驻引用，引用计数减到 0 时表项被删除
+TEST_F(HostRegisterProxyTest, ConcurrentQueryWhileEntryIsErased) {
+  const int32_t dev_phy_id = GetUniqueDevPhyId();
+  constexpr int32_t kThreadNum = 8;
+  constexpr int32_t kLoopNum = 2000;
+  int32_t test_data = 42;
+  void *host_addr = &test_data;
+  void *device_addr = nullptr;
+  ASSERT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, device_addr), SUCCESS);
+  ASSERT_NE(device_addr, nullptr);
+  ASSERT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+
+  std::atomic<int32_t> query_success_cnt = 0;
+  std::atomic<int32_t> query_fail_cnt = 0;
+  std::vector<std::thread> threads;
+  for (int32_t i = 0; i < kThreadNum; ++i) {
+    threads.emplace_back([i, dev_phy_id, host_addr, device_addr, &query_success_cnt, &query_fail_cnt]() {
+      for (int32_t j = 0; j < kLoopNum; ++j) {
+        void *addr = nullptr;
+        if (i % 2 == 0) {
+          EXPECT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, addr), SUCCESS);
+          EXPECT_EQ(addr, device_addr);
+          EXPECT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+        } else if (HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, addr) != SUCCESS) {
+          // 表项尚未注册或已被删除时查询失败，属于预期结果
+          query_fail_cnt++;
+        } else {
+          EXPECT_EQ(addr, device_addr);
+          query_success_cnt++;
+        }
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  // 查询线程既遇到过表项存在，也遇到过表项已被删除，两种读取路径都执行过
+  EXPECT_GT(query_success_cnt.load(), 0);
+  EXPECT_GT(query_fail_cnt.load(), 0);
+
+  // 每次注册都由同一线程注销，用例结束后表项应已删除
+  void *retrieved_dev_addr = nullptr;
+  EXPECT_NE(HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, retrieved_dev_addr), SUCCESS);
 }
 
 }  // namespace hixl

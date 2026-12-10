@@ -47,6 +47,8 @@ static std::atomic<uint32_t> g_nbi_call_count{0U};
 static std::atomic<uint32_t> g_fence_call_count{0U};
 static std::atomic<uint32_t> g_last_channel_sq_depth{0U};
 static std::atomic<uint32_t> g_last_channel_scq_depth{0U};
+static bool g_record_read_calls = false;  // 打开后按调用顺序记录 HcommReadOnThread 的目的地址
+static std::vector<void *> g_read_call_dsts;
 static std::vector<int32_t> g_mem_reg_types;
 static uint32_t g_mem_reg_call_count = 0U;    // HcommMemReg发起次数(含注入失败的调用)
 static uint32_t g_mem_unreg_call_count = 0U;  // HcommMemUnreg发起次数
@@ -310,6 +312,9 @@ static int32_t DoBasicTransfer(void *dst, const void *src, uint64_t len) {
 int32_t HcommReadOnThread(ThreadHandle thread, ChannelHandle channel, void *dst, const void *src, uint64_t len) {
   (void)thread;
   (void)channel;
+  if (g_record_read_calls) {
+    g_read_call_dsts.push_back(dst);
+  }
   return DoBasicTransfer(dst, src, len);
 }
 
@@ -385,6 +390,21 @@ uint32_t GetNbiCallCount() {
 
 uint32_t GetFenceCallCount() {
   return g_fence_call_count.load(std::memory_order_relaxed);
+}
+
+void SetReadCallRecording(bool enable) {
+  if (enable) {
+    g_read_call_dsts.clear();
+  }
+  g_record_read_calls = enable;
+}
+
+uint32_t GetReadCallCount() {
+  return static_cast<uint32_t>(g_read_call_dsts.size());
+}
+
+void *GetReadCallDst(uint32_t index) {
+  return index < g_read_call_dsts.size() ? g_read_call_dsts[index] : nullptr;
 }
 
 void SetTransferRetryThreshold(uint32_t threshold) {

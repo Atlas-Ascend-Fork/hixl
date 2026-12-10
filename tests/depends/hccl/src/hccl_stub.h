@@ -36,6 +36,10 @@ uint32_t GetChannelGetStatusCallCount();
 void SetChannelGetStatusFailValue(int32_t status);
 uint32_t GetNbiCallCount();
 uint32_t GetFenceCallCount();
+// 打开或关闭对 HcommReadOnThread 目的地址的记录；打开时清空已有记录
+void SetReadCallRecording(bool enable);
+uint32_t GetReadCallCount();
+void *GetReadCallDst(uint32_t index);
 void SetTransferRetryThreshold(uint32_t threshold);
 void ResetChannelDescRecord();
 uint32_t GetLastChannelSqDepth();

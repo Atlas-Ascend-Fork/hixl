@@ -86,10 +86,10 @@ class ErrorCountingSlogStub : public llm::SlogStub {
   uint32_t error_count_{0U};
 };
 
-// Records the context switches of the runtime and the context that is current when memory is freed, to check that
-// a status query leaves the context alone and that only the runtime calls of a completion switch it. The runtime
-// is also used by the helper threads of the client, so only the calls of the thread that created the stub count;
-// the current context is kept per thread for the same reason.
+// Records the context switches of the runtime and the context that is current when the completion flag is
+// allocated or memory is freed, to check that a status query leaves the context alone and that only the runtime
+// calls of a completion switch it. The runtime is also used by the helper threads of the client, so only the
+// calls of the thread that created the stub count; the current context is kept per thread for the same reason.
 class ContextRecordingAclRuntimeStub : public llm::AclRuntimeStub {
  public:
   ContextRecordingAclRuntimeStub() : owner_(std::this_thread::get_id()) {}
@@ -108,6 +108,12 @@ class ContextRecordingAclRuntimeStub : public llm::AclRuntimeStub {
     ThreadContext() = context;
     return ACL_SUCCESS;
   }
+  aclError aclrtMallocHost(void **host_ptr, size_t size) override {
+    if (std::this_thread::get_id() == owner_) {
+      malloc_host_ctxs_.push_back(ThreadContext());
+    }
+    return llm::AclRuntimeStub::aclrtMallocHost(host_ptr, size);
+  }
   aclError aclrtFree(void *dev_ptr) override {
     free_ctx_ = ThreadContext();
     return llm::AclRuntimeStub::aclrtFree(dev_ptr);
@@ -119,6 +125,7 @@ class ContextRecordingAclRuntimeStub : public llm::AclRuntimeStub {
 
   uint32_t get_calls_{0U};
   std::vector<aclrtContext> set_calls_{};
+  std::vector<aclrtContext> malloc_host_ctxs_{};
   aclrtContext free_ctx_{nullptr};
   aclrtContext free_host_ctx_{nullptr};
 
@@ -128,6 +135,20 @@ class ContextRecordingAclRuntimeStub : public llm::AclRuntimeStub {
     return context;
   }
   std::thread::id owner_;
+};
+
+// Uninstalls a runtime stub when its scope is left, also when an ASSERT returns early. The stub has to outlive it.
+class ScopedAclStub {
+ public:
+  explicit ScopedAclStub(llm::AclRuntimeStub *stub) : stub_(stub) {}
+  ~ScopedAclStub() {
+    llm::AclRuntimeStub::UnInstall(stub_);
+  }
+  ScopedAclStub(const ScopedAclStub &) = delete;
+  ScopedAclStub &operator=(const ScopedAclStub &) = delete;
+
+ private:
+  llm::AclRuntimeStub *stub_;
 };
 
 namespace {
@@ -390,7 +411,8 @@ TEST_P(HixlCSClientProtocolDeviceFixture, CompletionPolicyAndKernelParametersMat
   DeviceCompleteHandle handle{};
   handle.shared_slot = slot;
   HixlOneSideOpParam param{};
-  ASSERT_EQ(channel.BuildDeviceChunkParam(handle, 1U, true, false, param), SUCCESS);
+  // A chunk at the batch boundary writes the slot primitive on every protocol, whatever its pooled flag is.
+  ASSERT_EQ(channel.BuildDeviceChunkParam(handle, 1U, false, true, param), SUCCESS);
   EXPECT_EQ(param.use_notify_record, value_wait ? 0U : 1U);
   EXPECT_EQ(param.local_flag_addr, value_wait ? slot->flag_dev_addr : slot->notify_addr);
   EXPECT_EQ(param.flag_size, value_wait ? sizeof(uint64_t) : slot->notify_len);
@@ -1286,7 +1308,7 @@ TEST_P(HixlCSClientLegacyDeviceFixture, NonHccsReadsIntoNotifyAndWaitsForNotify)
   auto &handle = *static_cast<DeviceCompleteHandle *>(qh);
   ASSERT_NE(handle.shared_slot->notify_addr, 0U);
   HixlOneSideOpParam param{};
-  ASSERT_EQ(DevChannel(cli_).BuildDeviceChunkParam(handle, 1U, true, false, param), SUCCESS);
+  ASSERT_EQ(DevChannel(cli_).BuildDeviceChunkParam(handle, 1U, false, true, param), SUCCESS);
   EXPECT_EQ(param.use_notify_record, 0U);
   EXPECT_EQ(param.local_flag_addr, handle.shared_slot->notify_addr);
   EXPECT_EQ(param.flag_size, handle.shared_slot->notify_len);
@@ -2104,36 +2126,160 @@ TEST_F(HixlCSClientRuntimeArgsFixture, RuntimePathCompletionSwitchesContextOnlyT
   EXPECT_EQ(current, caller_ctx);
 }
 
+// Records the parameter of every launched kernel on top of the runtime mock.
+class LaunchRecordingAclRuntimeStub : public MockAclRuntimeStub {
+ public:
+  aclError aclrtLaunchKernelV2(aclrtFuncHandle func_handle, uint32_t num_blocks, const void *args_data,
+                               size_t args_size, aclrtLaunchKernelCfg *cfg, aclrtStream stream) override {
+    launched_params_.push_back(*static_cast<const HixlOneSideOpParam *>(args_data));
+    return MockAclRuntimeStub::aclrtLaunchKernelV2(func_handle, num_blocks, args_data, args_size, cfg, stream);
+  }
+
+  std::vector<HixlOneSideOpParam> launched_params_;
+};
+
 // Pooled transfers below the batch size publish completion through the host-polled flag without any wait, and the
-// dispatched count carries over between transfers. Reaching the batch size fences on that pooled flag (a value
-// wait that must not reset it, or the host would miss the completion) and restarts the count.
+// dispatched count carries over between transfers. At the batch size the kernel of a pooled final chunk reads the
+// remote flag into the slot flag first and into the pooled flag after it, and both reads count towards the
+// boundary. The fence waits for and resets the slot flag only, so the read into the pooled flag may still be in
+// flight when the fence returns and is what the next batch starts with.
 TEST_F(HixlCSClientPooledBatchFixture, PooledTransfersFenceOnlyAtTheBatchBoundary) {
   auto &channel = DevChannel(cli_);
   ASSERT_TRUE(channel.use_pooled_flag_);
+  ASSERT_TRUE(channel.use_value_wait_);
 
   HixlOneSideOpDesc desc = SetupBatchTransfer(false);
-  MockAclRuntimeStub mock_acl;
-  llm::AclRuntimeStub::Install(&mock_acl);
-  void *fence_addr = nullptr;
-  EXPECT_CALL(mock_acl, aclrtValueWait(testing::_, testing::_, testing::_, testing::_))
-      .WillOnce(testing::DoAll(testing::SaveArg<0>(&fence_addr), testing::Return(ACL_SUCCESS)));
-  // The pooled flag keeps its 1 for the host poll, so the fence must not reset it.
-  EXPECT_CALL(mock_acl, aclrtValueWrite(testing::_, testing::_, testing::_, testing::_)).Times(0);
+  LaunchRecordingAclRuntimeStub acl;
+  llm::AclRuntimeStub::Install(&acl);
+  ScopedAclStub uninstall(&acl);
+  EXPECT_CALL(acl, aclrtValueWait(testing::_, testing::_, testing::_, testing::_)).Times(0);
+  EXPECT_CALL(acl, aclrtValueWrite(testing::_, testing::_, testing::_, testing::_)).Times(0);
 
   void *qh1 = nullptr;
   ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &qh1), SUCCESS);
   ASSERT_NE(qh1, nullptr);
-  // One descriptor plus one remote-flag read stays below the batch size (4): no fence, count carries over.
+  // One descriptor plus one remote-flag read stays below the batch size (4): no fence, the count carries over,
+  // and the kernel writes the host-visible flag only.
   EXPECT_EQ(channel.dispatched_desc_, 2U);
+  auto *first = static_cast<DeviceCompleteHandle *>(qh1);
+  ASSERT_EQ(acl.launched_params_.size(), 1U);
+  EXPECT_EQ(acl.launched_params_[0].local_flag_addr, 0U);
+  EXPECT_EQ(acl.launched_params_[0].host_flag_addr, first->local_flag_dev);
+  testing::Mock::VerifyAndClearExpectations(&acl);
+
+  void *fence_addr = nullptr;
+  void *reset_addr = nullptr;
+  EXPECT_CALL(acl, aclrtValueWait(testing::_, testing::_, testing::_, testing::_))
+      .WillOnce(testing::DoAll(testing::SaveArg<0>(&fence_addr), testing::Return(ACL_SUCCESS)));
+  EXPECT_CALL(acl, aclrtValueWrite(testing::_, testing::_, testing::_, testing::_))
+      .WillOnce(testing::DoAll(testing::SaveArg<0>(&reset_addr), testing::Return(ACL_SUCCESS)));
 
   void *qh2 = nullptr;
   ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &qh2), SUCCESS);
   ASSERT_NE(qh2, nullptr);
-  // Reaching the batch size fences on this transfer's pooled completion flag and restarts the count.
-  EXPECT_EQ(channel.dispatched_desc_, 0U);
-  auto *handle = static_cast<DeviceCompleteHandle *>(qh2);
-  EXPECT_EQ(fence_addr, reinterpret_cast<void *>(static_cast<uintptr_t>(handle->local_flag_dev)));
-  llm::AclRuntimeStub::UnInstall(&mock_acl);
+  // The descriptor and the two reads of this transfer reach the batch size: the kernel writes the slot flag and
+  // the pooled flag, and the fence waits for and resets the slot flag. The count then holds the read into the
+  // pooled flag, which the fence does not wait for.
+  EXPECT_EQ(channel.dispatched_desc_, 1U);
+  auto *second = static_cast<DeviceCompleteHandle *>(qh2);
+  ASSERT_EQ(acl.launched_params_.size(), 2U);
+  EXPECT_EQ(acl.launched_params_[1].local_flag_addr, second->shared_slot->flag_dev_addr);
+  EXPECT_EQ(acl.launched_params_[1].host_flag_addr, second->local_flag_dev);
+  auto *slot_flag = reinterpret_cast<void *>(static_cast<uintptr_t>(second->shared_slot->flag_dev_addr));
+  EXPECT_EQ(fence_addr, slot_flag);
+  EXPECT_EQ(reset_addr, slot_flag);
+  EXPECT_NE(slot_flag, reinterpret_cast<void *>(static_cast<uintptr_t>(second->local_flag_dev)));
+  testing::Mock::VerifyAndClearExpectations(&acl);
+
+  // With the carried read the next transfer reaches the batch size again; from a count of 0 it would stay below.
+  EXPECT_CALL(acl, aclrtValueWait(testing::_, testing::_, testing::_, testing::_))
+      .WillOnce(testing::Return(ACL_SUCCESS));
+  EXPECT_CALL(acl, aclrtValueWrite(testing::_, testing::_, testing::_, testing::_))
+      .WillOnce(testing::Return(ACL_SUCCESS));
+  void *qh3 = nullptr;
+  ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &qh3), SUCCESS);
+  ASSERT_NE(qh3, nullptr);
+  EXPECT_EQ(channel.dispatched_desc_, 1U);
+  ASSERT_EQ(acl.launched_params_.size(), 3U);
+  EXPECT_NE(acl.launched_params_[2].local_flag_addr, 0U);
+}
+
+// Installs the recording stub with the caller's context current, and drops the switch made to set that context.
+void InstallContextRecorder(ContextRecordingAclRuntimeStub &acl, aclrtContext caller_ctx) {
+  llm::AclRuntimeStub::Install(&acl);
+  ASSERT_EQ(aclrtSetCurrentContext(caller_ctx), ACL_SUCCESS);
+  acl.set_calls_.clear();
+}
+
+// An asynchronous transfer switches to the context of its slot once and back to the context of the caller, and to
+// nothing else: the CS client does not switch to the context of the TransferPool around the transfer interfaces.
+TEST_F(HixlCSClientDeviceFixture, AsyncTransferSwitchesOnlyToTheSlotContext) {
+  auto desc = SetupBatchTransfer(false);
+  void *warmup = nullptr;
+  ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &warmup), SUCCESS);  // The first transfer gives the channel its slot.
+  const aclrtContext caller_ctx = reinterpret_cast<aclrtContext>(0x1234U);
+  ContextRecordingAclRuntimeStub acl;
+  ScopedAclStub uninstall(&acl);
+  InstallContextRecorder(acl, caller_ctx);
+  void *qh = nullptr;
+  EXPECT_EQ(cli_.BatchPutAsync(&desc, 1U, &qh), SUCCESS);
+  auto *handle = static_cast<DeviceCompleteHandle *>(qh);
+  EXPECT_NE(handle, nullptr);
+  if (handle != nullptr) {
+    EXPECT_EQ(acl.set_calls_, std::vector<aclrtContext>({handle->shared_slot->ctx, caller_ctx}));
+  }
+}
+
+// Without the kernel argument pool the completion flag is host memory that the runtime allocates. That allocation
+// happens in the context of the slot as well, so the transfer still switches context once.
+TEST_F(HixlCSClientRuntimeArgsFixture, RuntimePathAsyncTransferSwitchesOnlyToTheSlotContext) {
+  auto desc = SetupBatchTransfer(false);
+  void *warmup = nullptr;
+  ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &warmup), SUCCESS);  // The first transfer gives the channel its slot.
+  const aclrtContext caller_ctx = reinterpret_cast<aclrtContext>(0x1234U);
+  ContextRecordingAclRuntimeStub acl;
+  ScopedAclStub uninstall(&acl);
+  InstallContextRecorder(acl, caller_ctx);
+  void *qh = nullptr;
+  EXPECT_EQ(cli_.BatchPutAsync(&desc, 1U, &qh), SUCCESS);
+  auto *handle = static_cast<DeviceCompleteHandle *>(qh);
+  EXPECT_NE(handle, nullptr);
+  if (handle != nullptr) {
+    ASSERT_FALSE(handle->pooled_flag);
+    EXPECT_EQ(acl.set_calls_, std::vector<aclrtContext>({handle->shared_slot->ctx, caller_ctx}));
+    // The completion flag is host memory here, and it is allocated while the context of the slot is current.
+    ASSERT_FALSE(acl.malloc_host_ctxs_.empty());
+    for (const aclrtContext ctx : acl.malloc_host_ctxs_) {
+      EXPECT_EQ(ctx, handle->shared_slot->ctx);
+    }
+  }
+}
+
+// A synchronous transfer switches to the context of its slot and back to the context of the caller, and never to
+// the context of the TransferPool. A slot taken from the pool for the first time is set up in its own context,
+// which adds one more pair of switches, so the first transfer above takes that setup out of the way.
+TEST_F(HixlCSClientDeviceFixture, SyncTransferNeverSwitchesToThePoolContext) {
+  auto desc = SetupBatchTransfer(false);
+  ASSERT_EQ(cli_.BatchPutSync(&desc, 1U, 1000U), SUCCESS);
+  // The reference keeps the active slot of the channel, so the transfer below runs on this slot.
+  auto &channel = DevChannel(cli_);
+  std::shared_ptr<TransferPool::SlotHandle> slot;
+  ASSERT_EQ(channel.AcquireSharedSlot(slot), SUCCESS);
+  const aclrtContext caller_ctx = reinterpret_cast<aclrtContext>(0x1234U);
+  ContextRecordingAclRuntimeStub acl;
+  ScopedAclStub uninstall(&acl);
+  InstallContextRecorder(acl, caller_ctx);
+  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 1000U), SUCCESS);
+  EXPECT_GE(acl.set_calls_.size(), 2U);
+  EXPECT_EQ(acl.set_calls_.size() % 2U, 0U);
+  for (size_t i = 0; i < acl.set_calls_.size(); ++i) {
+    EXPECT_NE(acl.set_calls_[i], TransferPool::GetInstance(cli_.device_id_)->GetContext()) << i;
+    EXPECT_EQ(acl.set_calls_[i] == caller_ctx, i % 2U == 1U) << i;
+  }
+  for (size_t i = 0U; i < acl.set_calls_.size(); i += 2U) {
+    EXPECT_EQ(acl.set_calls_[i], slot->ctx) << i;
+  }
+  channel.ReleaseSharedSlotRef(slot);
 }
 
 // Destroying the channel of a link with an outstanding asynchronous transfer aborts it and releases its slot,

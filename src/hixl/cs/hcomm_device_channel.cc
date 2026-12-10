@@ -39,7 +39,7 @@ constexpr uint16_t kNotifyDefaultWaitTimeS = 27 * 68;
 
 // Plans the chunk that starts at chunk_offset. A chunk never crosses max_desc: the chunk that lands on the
 // boundary carries the fence and restarts dispatched_desc, otherwise the count carries over to the next chunk or
-// transfer.
+// transfer. A pooled final chunk leaves its completion-flag read counted for the next batch.
 ChunkPlan PlanChunk(uint32_t list_num, uint32_t chunk_offset, uint32_t max_desc, bool pooled_completion,
                     uint32_t &dispatched_desc) {
   ChunkPlan plan;
@@ -50,23 +50,27 @@ ChunkPlan PlanChunk(uint32_t list_num, uint32_t chunk_offset, uint32_t max_desc,
     plan.list_num = std::min(plan.list_num, budget);
   }
   plan.last_chunk = (chunk_offset + plan.list_num == list_num);
-  // A pooled final chunk publishes completion through the host-polled flag and has no slot notify to wait on,
-  // so a boundary that lands on it fences on that pooled flag instead.
   const bool pooled_final = pooled_completion && plan.last_chunk;
-  // The remote-flag read of a pooled final chunk also occupies a queue slot, so count it towards the boundary.
-  const uint32_t flag_extra = pooled_final ? 1U : 0U;
+  // Every remote-flag read occupies a queue slot. At the batch boundary the kernel of a pooled final chunk
+  // reads the remote flag twice, into the slot primitive and then into the completion flag, so both reads
+  // count towards the boundary.
+  const uint32_t flag_extra = pooled_final ? 2U : 0U;
   const bool at_boundary = (budget == 0U) || (dispatched_desc + plan.list_num + flag_extra >= max_desc);
-  plan.need_flag_op = at_boundary || plan.last_chunk;
+  plan.at_boundary = at_boundary;
   if (at_boundary) {
-    plan.wait = pooled_final ? WaitKind::kPooledFlagWaitKeep : WaitKind::kSlotWaitAndReset;
-    dispatched_desc = 0U;
+    plan.wait = WaitKind::kSlotWaitAndReset;
+    // The fence waits for the slot primitive only. The read into the completion flag comes after it and is not
+    // guaranteed to have completed when the fence returns, so it counts towards the next batch. The count stays
+    // with the channel when its slot goes back to the pool: a transfer that continues on another slot then starts
+    // with a budget that is one short.
+    dispatched_desc = pooled_final ? 1U : 0U;
   } else if (plan.last_chunk && !pooled_final) {
     // Non-pooled completion: wait on the slot primitive before the D2H done-flag copy is published.
     plan.wait = WaitKind::kSlotWaitAndReset;
     dispatched_desc = 0U;
   } else {
     // Below the boundary: no fence. Count the descriptors and, for a pooled final chunk, the remote-flag read.
-    dispatched_desc += plan.list_num + (plan.need_flag_op ? 1U : 0U);
+    dispatched_desc += plan.list_num + (plan.last_chunk ? 1U : 0U);
   }
   return plan;
 }
@@ -524,7 +528,7 @@ Status HcommDeviceChannel::LaunchDeviceChunk(bool is_get, DeviceCompleteHandle &
                      handle.shared_slot->device_id);
 
   HixlOneSideOpParam param{};
-  HIXL_CHK_STATUS_RET(BuildDeviceChunkParam(handle, chunk.list_num, chunk.need_flag_op, chunk.last_chunk, param),
+  HIXL_CHK_STATUS_RET(BuildDeviceChunkParam(handle, chunk.list_num, chunk.last_chunk, chunk.at_boundary, param),
                       "[HcommDeviceChannel] build kernel param failed");
   TransferKernelArgsBuffer args_buffer;
   void *param_dev_addr = nullptr;
@@ -559,31 +563,38 @@ void HcommDeviceChannel::PopReservedSlot(std::vector<TransferKernelArgsBuffer> &
 }
 
 Status HcommDeviceChannel::BuildDeviceChunkParam(DeviceCompleteHandle &handle, uint32_t chunk_list_num,
-                                                 bool need_flag_op, bool final_chunk, HixlOneSideOpParam &param) const {
+                                                 bool final_chunk, bool at_boundary, HixlOneSideOpParam &param) const {
   param.thread = handle.shared_slot->thread;
   param.channel = static_cast<uint64_t>(GetHandle());
   param.list_num = chunk_list_num;
   // op_desc_list_addr is filled by TransferKernelArgsPool when it copies the descriptors.
-  if (need_flag_op) {
+  if (final_chunk || at_boundary) {
     void *remote_flag = nullptr;
     HIXL_CHK_STATUS_RET(PrepareDeviceRemoteFlagAndKernel(remote_flag), "PrepareDeviceRemoteFlagAndKernel failed");
     param.remote_flag_addr = PtrToValue(remote_flag);
-    if (use_pooled_flag_ && final_chunk && handle.pooled_flag) {
-      // Non-HCCS final chunk: RDMA-read the peer's const-1 flag into the host-visible pooled flag. The
-      // host polls it directly, so there is no device-side wait and no D2H copy.
-      param.local_flag_addr = handle.local_flag_dev;
-      param.flag_size = static_cast<uint32_t>(sizeof(uint64_t));
-      param.notify_id = 0;
-    } else if (!use_value_wait_) {
-      // HCCS records the notify; legacy RDMA reads into the local notify address.
-      param.local_flag_addr = handle.shared_slot->notify_addr;
-      param.flag_size = handle.shared_slot->notify_len;
-      param.notify_id = handle.shared_slot->notify_id;
-    } else {
-      // 非 HCCS device：device kernel 对远端 flag 做 RDMA-read，写入本 slot 的 pool flag。
-      param.local_flag_addr = handle.shared_slot->flag_dev_addr;
-      param.flag_size = static_cast<uint32_t>(sizeof(uint64_t));
-      param.notify_id = 0;
+    // Non-HCCS final chunk: the kernel RDMA-reads the peer's const-1 flag into the host-visible pooled flag,
+    // which the host polls directly. Below the batch boundary that is the only flag operation, so there is no
+    // device-side wait and no D2H copy.
+    const bool pooled_final = use_pooled_flag_ && final_chunk && handle.pooled_flag;
+    if (pooled_final) {
+      param.host_flag_addr = handle.local_flag_dev;
+    }
+    if (!pooled_final || at_boundary) {
+      // At the batch boundary the kernel writes the slot primitive before the completion flag, and the fence
+      // waits on the slot primitive and resets it.
+      if (!use_value_wait_) {
+        // HCCS records the notify; legacy RDMA reads into the local notify address, the same read that a chunk
+        // of the non-pooled path makes at the batch boundary. The length is the one of the local notify record
+        // and of its registered memory: 4 bytes on Gen1 and Gen2 SoCs, the runtime-reported length otherwise.
+        param.local_flag_addr = handle.shared_slot->notify_addr;
+        param.flag_size = handle.shared_slot->notify_len;
+        param.notify_id = handle.shared_slot->notify_id;
+      } else {
+        // 非 HCCS device：device kernel 对远端 flag 做 RDMA-read，写入本 slot 的 pool flag。
+        param.local_flag_addr = handle.shared_slot->flag_dev_addr;
+        param.flag_size = static_cast<uint32_t>(sizeof(uint64_t));
+        param.notify_id = 0;
+      }
     }
   } else {
     param.remote_flag_addr = 0;
@@ -643,7 +654,7 @@ Status HcommDeviceChannel::LaunchDeviceKernel(bool is_get, DeviceCompleteHandle 
                    "[HcommDeviceChannel] aclrtLaunchKernelV2 failed, kernel=%s, thread=%lu", kernel_name,
                    static_cast<uint64_t>(thread));
   handle.shared_slot->launched_tasks += param.list_num;
-  // The primitive of the channel decides how a slot is waited for; both waits below go through it.
+  // The primitive of the channel decides how a slot is waited for.
   static const NotifyWait kNotifyWait;
   static const ValueWait kValueWait;
   const CompletionWait &completion = use_value_wait_ ? static_cast<const CompletionWait &>(kValueWait)
@@ -652,31 +663,12 @@ Status HcommDeviceChannel::LaunchDeviceKernel(bool is_get, DeviceCompleteHandle 
     HIXL_CHK_STATUS_RET(completion.WaitAndReset(*handle.shared_slot, handle.shared_slot->stream),
                         "[HcommDeviceChannel] completion wait failed, kernel=%s, thread=%lu", kernel_name,
                         static_cast<uint64_t>(thread));
-  } else if (wait == WaitKind::kPooledFlagWaitKeep) {
-    HIXL_CHK_STATUS_RET(completion.WaitKeep(handle, handle.shared_slot->stream),
-                        "[HcommDeviceChannel] pooled flag fence failed, kernel=%s, thread=%lu", kernel_name,
-                        static_cast<uint64_t>(thread));
   }
-  return SUCCESS;
-}
-
-Status CompletionWait::WaitKeep(const DeviceCompleteHandle &handle, aclrtStream stream) const {
-  HIXL_CHECK_NOTNULL(handle.shared_slot.get(), "[HcommDeviceChannel] pooled flag fence without a slot");
-  HIXL_CHK_BOOL_RET_STATUS(handle.local_flag_dev != 0U, FAILED,
-                           "[HcommDeviceChannel] pooled flag device address is null. slot=%u flag_index=%u",
-                           handle.shared_slot->slot_index, handle.flag_index);
-  // Wait for the kernel's remote-flag read to publish 1 into the pooled completion flag. Do not reset it: the host
-  // polls the same flag to observe completion, and the next transfer zeroes it when the flag is re-acquired.
-  HIXL_CHK_ACL_RET(aclrtValueWait(reinterpret_cast<void *>(static_cast<uintptr_t>(handle.local_flag_dev)),
-                                  kDeviceFlagDoneValue, 0U, stream),
-                   "[HcommDeviceChannel] aclrtValueWait on pooled flag failed. slot=%u flag_index=%u",
-                   handle.shared_slot->slot_index, handle.flag_index);
   return SUCCESS;
 }
 
 Status HcommDeviceChannel::LaunchAndCopyDoneFlag(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,
                                                  const HixlOneSideOpDesc *desc_list) {
-  hixl::TemporaryRtContext ctx_guard(handle.shared_slot->ctx);
   // The caller's handle guard is the only return. Kernels that already reached the stream keep running after a
   // failure, so mark the slot before that guard releases it; a failure before the first kernel leaves the slot
   // untouched.
@@ -724,6 +716,8 @@ Status HcommDeviceChannel::TransferAsyncInternal(bool is_get, const HixlOneSideO
   HIXL_DISMISSABLE_GUARD(slot_guard, ([this, &slot]() { ReleaseSharedSlotRef(slot); }));
 
   HIXL_CHECK_NOTNULL(slot->notify, "[HcommDeviceChannel] slot->notify is null");
+  // One switch to the slot context covers the completion flag of the runtime path and the kernel launches.
+  hixl::TemporaryRtContext ctx_guard(slot->ctx);
 
   void *host_flag = nullptr;
   uint32_t flag_index = 0xFFFFFFFFU;
