@@ -4,13 +4,13 @@
 并通过简易 API 开放给用户，在多 AI 应用和多传输链路之间建立了桥梁。可用于构建大模型 PD 分离、
 RL 后训练参数切换、模型参数缓存、分布式内存池等多种业务场景。
 
-![HIXL 架构](figures/architecture.png)
+![HIXL 架构](figures/architecture.png){ width=684 }
 
 ## 核心能力
 
 - **单边零拷贝通信**：本地内存数据准备就绪后，通过单边 READ/WRITE 直接访问远端注册内存，
   对端无需执行任何传输代码，支持通信与计算重叠。
-- **屏蔽硬件差异**：原生支持 HCCS、RoCE、UB_CTP、UB_RTP、UBoE 等多种高速互联协议，
+- **屏蔽硬件差异**：原生支持 HCCS、RoCE、UBMEM、UB_CTP、UB_RTP、UBoE 等多种高速互联协议，
   实现跨代际昇腾设备的无缝高速互联。
 - **多语言接口**：提供 C++ 接口和基于 pybind11 的 Python 接口。
 - **生态融合**：作为底层传输后端被 Mooncake、vLLM-Ascend、SGLang 等框架调用，

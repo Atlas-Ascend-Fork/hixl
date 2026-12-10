@@ -17,6 +17,8 @@
 
 ## 🔥Latest News
 
+- [2026/11] hixl Python 接口支持运行时多 Python 版本 [Issue #931](https://gitcode.com/cann/hixl/issues/931)；支持 named engine，以及通过 ExportLocalMD/ImportRemoteMD 进行元数据交换 [Issue #1011](https://gitcode.com/cann/hixl/issues/1011)；支持 UB CTP 链路优先级配置，默认优先使用 CLOS 链路 [Issue #997](https://gitcode.com/cann/hixl/issues/997)。
+- [2026/10] 新增 hixl_benchmark.py 纯 Python 打流工具 [Issue #723](https://gitcode.com/cann/hixl/issues/723)；Host RoCE 按 NPU 自动获取网卡信息 [Issue #898](https://gitcode.com/cann/hixl/issues/898)，并支持通过 nic_topo_path 指定 Host RoCE 网卡与 device 设备的亲和关系 [Issue #639](https://gitcode.com/cann/hixl/issues/639)；多通道并发传输扩展至 UB CTP [Issue #845](https://gitcode.com/cann/hixl/issues/845)；控制面 TCP 连接支持 TLS 加密 [Issue #894](https://gitcode.com/cann/hixl/issues/894)。
 - [2026/09] HIXL支持多通道并发传输 [Issue #615](https://gitcode.com/cann/hixl/issues/615)，可配置队列深度按需降低链路资源占用 [Issue #559](https://gitcode.com/cann/hixl/issues/559)；FabricMem支持跨超节点自动切换至hixl_cs参数面传输 [Issue #702](https://gitcode.com/cann/hixl/issues/702)，并放开注销内存必须断链的限制 [Issue #581](https://gitcode.com/cann/hixl/issues/581)。
 - [2026/08] HIXL支持Host内存经UBMEM进行注册、建链与传输 [Issue #550](https://gitcode.com/cann/hixl/issues/550)；FabricMem支持AICPU展开 [Issue #493](https://gitcode.com/cann/hixl/issues/493)；新增IPv6 Device RoCE地址配置 [Issue #520](https://gitcode.com/cann/hixl/issues/520)、数据面异常上报机制 [Issue #453](https://gitcode.com/cann/hixl/issues/453)与Python API [Issue #461](https://gitcode.com/cann/hixl/issues/461)。
 - [2026/07] 新增资源池资源上限配置 [Issue #456](https://gitcode.com/cann/hixl/issues/456)、指定通信资源监听端口 [Issue #457](https://gitcode.com/cann/hixl/issues/457)、通过option指定通信协议 [Issue #458](https://gitcode.com/cann/hixl/issues/458)；A2/A3支持驱动低于25.5.0场景使用HIXL CS [Issue #468](https://gitcode.com/cann/hixl/issues/468)。
@@ -36,16 +38,16 @@ HIXL（Huawei Xfer Library）是一个灵活、高效的昇腾单边通信库，
 **核心优势**
 
 - **支持单边零拷贝（One-Sided Zero-Copy）通信机制**：HIXL提供简易、可靠的单边通信接口，可在本地内存数据准备就绪之后，通过单边操作完成向远端内存的直接数据传输。该机制无需远端节点执行任何操作，为用户构建通信与计算重叠掩盖的调度机制提供核心技术支撑。同时，零拷贝能力实现用户内存间的直接数据传输，避免冗余数据搬运，不仅可以降低内存带宽占用，还可以减少内存容量消耗。
-- **屏蔽硬件差异，兼容多链路实现跨设备高速互联**：HIXL屏蔽了昇腾系列芯片的底层硬件差异，用户无需针对不同芯片架构进行代码适配。在通信链路层面，该技术原生支持RDMA，HCCS，UB_CTP，UB_RTP，UBoE等多种高速互联协议，通信带宽最高可达165GB/s（详见[通信性能数据](benchmarks/performance.md)），可实现跨架构设备（如A2系列与A3系列昇腾芯片）的无缝高速互联，满足低时延、 高吞吐的需求。
+- **屏蔽硬件差异，兼容多链路实现跨设备高速互联**：HIXL屏蔽了昇腾系列芯片的底层硬件差异，用户无需针对不同芯片架构进行代码适配。在通信链路层面，该技术原生支持RDMA，HCCS，UBMEM，UB_CTP，UB_RTP，UBoE等多种高速互联协议，通信带宽最高可达165GB/s（详见[通信性能数据](benchmarks/performance.md)），可实现跨架构设备（如A2系列与A3系列昇腾芯片）的无缝高速互联，满足低时延、 高吞吐的需求。
 - **极简API设计，深度适配开源生态框架**：HIXL采用极简式API接口设计，接口数量精简至10余个核心调用，降低开发者集成门槛，同时提供完善的C++/Python语言接口支持。目前已实现与Mooncake、DeepLink等开源框架的深度集成，vLLM、SGLang等主流推理引擎也可以直接调用HIXL API完成KV Cache的跨设备高效传输，将大模型推理过程中的内存访问延迟降低20%，显著提升推理吞吐。
 
-<img src="docs/zh/figures/architecture.png" alt="架构图">
+<img src="docs/zh/figures/architecture.png" alt="架构图" width="684">
 
 > **说明**：仓库中的架构图等图片使用[Git LFS](https://git-lfs.com/)存储，克隆后如图片无法显示，请先安装并执行 `git lfs pull`。
 
 **核心组件**
 
-- **HIXL Engine**：作为核心传输引擎，提供了基础传输接口，支持多种类型内存类型传输，比如D2D、D2H、H2D。同时兼容多种传输协议，包括HCCS、RDMA、UB_CTP、UB_RTP、UBoE等。可实现高速、可靠的数据传输。原生支持多类型数据链路，可灵活同构集群、异构集群的复杂场景。面对集群节点动态扩缩容需求时，可快速完成链路适配与资源调度，为集群整体运行构建可靠通信基础。
+- **HIXL Engine**：作为核心传输引擎，提供了基础传输接口，支持多种类型内存类型传输，比如D2D、D2H、H2D。同时兼容多种传输协议，包括HCCS、RDMA、UBMEM、UB_CTP、UB_RTP、UBoE等。可实现高速、可靠的数据传输。原生支持多类型数据链路，可灵活同构集群、异构集群的复杂场景。面对集群节点动态扩缩容需求时，可快速完成链路适配与资源调度，为集群整体运行构建可靠通信基础。
 - **LLM-DataDist**：基于HIXL Engine构建，提供了一套携带KV Cache语义的数据传输接口。可快速、灵活对接vLLM、SGLang等推理引擎。
 
 **性能表现**

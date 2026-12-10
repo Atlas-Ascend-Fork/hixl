@@ -17,7 +17,7 @@ The one-sided communication library provides simple, reliable, efficient point-t
 Figure 1 shows the one-sided communication library.
 
 **Figure 1** One-Sided Communication Library Software Architecture
-![One-Sided Communication Library Software Architecture](figures/architecture.png "One-sided communication library software architecture")
+![One-Sided Communication Library Software Architecture](figures/architecture.png "One-sided communication library software architecture"){ width=910 }
 
 **Core Components**
 

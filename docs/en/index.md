@@ -5,14 +5,14 @@ and efficient point-to-point data transfer through easy-to-use APIs, bridging mu
 links. It can be used to build LLM prefill/decode (PD) disaggregation, RL post-training parameter switching, model
 parameter caching, distributed memory pools, and many other scenarios.
 
-![HIXL architecture](figures/architecture.png)
+![HIXL architecture](figures/architecture.png){ width=910 }
 
 ## Core capabilities
 
 - **Unilateral zero-copy communication**: Once the local memory data is ready, remote registered memory is accessed
   directly through unilateral READ/WRITE operations. The peer does not need to execute any transport code, allowing
   communication and computation to overlap.
-- **Hardware abstraction**: Native support for multiple high-speed interconnect protocols such as HCCS, RoCE, UB_CTP,
+- **Hardware abstraction**: Native support for multiple high-speed interconnect protocols such as HCCS, RoCE, UBMEM, UB_CTP,
   UB_RTP, and UBoE, enabling seamless high-speed interconnection across Ascend device generations.
 - **Multi-language interfaces**: C++ interfaces and Python interfaces based on pybind11.
 - **Ecosystem integration**: Called by frameworks such as Mooncake, vLLM-Ascend, and SGLang as the underlying
