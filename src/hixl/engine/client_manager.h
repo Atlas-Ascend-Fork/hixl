@@ -70,13 +70,23 @@ class ClientManager {
     std::list<TransferReq>::iterator order_it;
   };
 
+  struct ClientLock {
+    ClientLock() = default;
+    ClientLock(const ClientLock &) = delete;
+    ClientLock &operator=(const ClientLock &) = delete;
+
+    // Members are destroyed in reverse order: unlock before releasing the mutex owner.
+    std::shared_ptr<std::mutex> owner;
+    std::unique_lock<std::mutex> guard;
+  };
+
   Status StartHeartbeat();
   Status CreateClient(const ClientConfig &config, ClientPtr &client_ptr) const;
   // 未配置 max_channel 时不占名额。占到名额时 reserved 为 true，并且持有该远端的
-  // client_lock，调用方建链结束后释放名额。
+  // client_lock，调用方建链结束后释放名额；client_lock 同时持有 mutex 所有权。
   // transfer_use 非空时，把即将交给本次传输的链路占用加一。
-  Status ReserveChannelSlot(const std::string &remote_engine, std::unique_lock<std::mutex> &client_lock,
-                            ClientPtr &client_ptr, bool &reserved, bool *transfer_use = nullptr);
+  Status ReserveChannelSlot(const std::string &remote_engine, ClientLock &client_lock, ClientPtr &client_ptr,
+                            bool &reserved, bool *transfer_use = nullptr);
   void ReleaseChannelSlot();
   void DestroyIdleClients(const std::vector<std::string> &victims, const std::string &new_remote_engine);
   // 淘汰前再确认一次。占用中的链路留在池里，removed 为 false。
@@ -99,7 +109,6 @@ class ClientManager {
   Status ReportPoolExhausted(const std::string &remote_engine, const ChannelAdmit &admit) const;
   Status FinishEvict(const std::string &remote_engine, const std::vector<std::string> &victims);
   std::shared_ptr<std::mutex> GetClientMutex(const std::string &remote_engine);
-  void DestroyClientMutex(const std::string &remote_engine);
   void SendHeartbeat();
   void EraseTransferReqLocked(const TransferReq &req);
   void EraseReqIndexByClient(const ClientPtr &client);
@@ -114,7 +123,7 @@ class ClientManager {
   size_t creating_count_ = 0U;
   bool finalized_ = false;
   std::mutex client_mutexes_mutex_;
-  std::unordered_map<std::string, std::shared_ptr<std::mutex>> client_mutexes_;
+  std::unordered_map<std::string, std::weak_ptr<std::mutex>> client_mutexes_;
 
   std::thread heartbeat_sender_;
   std::atomic<bool> stop_signal_{false};

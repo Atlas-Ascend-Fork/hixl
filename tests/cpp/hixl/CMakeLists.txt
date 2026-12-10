@@ -35,6 +35,7 @@ set(HIXL_TEST_FILES
         cs/test_hixl_cs_server_tls.cc
         cs/hixl_cs_server_handshake_ut.cc
         cs/hixl_cs_cleanup_ut.cc
+        cs/resource_lifecycle_ut.cc
         cs/hixl_cs_client_ut.cc
         cs/hixl_mem_store_basic_ut.cc
         cs/hixl_mem_store_uboe_ut.cc

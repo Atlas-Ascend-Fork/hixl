@@ -174,7 +174,8 @@ Status HixlCSServer::RegisterHostTransFinishedFlag(const std::vector<EndpointPtr
   HIXL_CHK_BOOL_RET_STATUS(ret == 0 && host_flag != nullptr, FAILED,
                            "HOST trans finished flag posix_memalign failed, ret:%d, page_size=%zu, alloc size=%zu.",
                            ret, align_size, sizeof(int64_t));
-  HIXL_DISMISSABLE_GUARD(host_flag_guard, ([host_flag]() { free(host_flag); }));
+  // Initialize rollback finalizes endpoints before freeing their registered flag memory.
+  host_trans_flag_ = host_flag;
   *static_cast<int64_t *>(host_flag) = 1;
   CommMem mem{};
   mem.type = COMM_MEM_TYPE_HOST;
@@ -185,8 +186,6 @@ Status HixlCSServer::RegisterHostTransFinishedFlag(const std::vector<EndpointPtr
     HIXL_CHK_STATUS_RET(endpoint->RegisterMem(kBuiltinHostTransFlagName, mem, ep_mem_handle),
                         "Failed to reg HOST trans finished flag");
   }
-  host_trans_flag_ = host_flag;
-  HIXL_DISMISS_GUARD(host_flag_guard);
   return SUCCESS;
 }
 
@@ -214,9 +213,10 @@ Status HixlCSServer::RegisterDeviceTransFinishedFlag(const std::vector<EndpointP
   if (resolve_notify_addr) {
     HIXL_CHK_STATUS_RET(pool->ResolveNotifyAddr(), "Failed to resolve TransferPool notify address for CS server");
   }
-  HIXL_CHK_STATUS_RET(RegisterDeviceFlagMemory(device_endpoints), "Failed to reg DEVICE trans finished flag");
-  HIXL_DISMISS_GUARD(pool_rollback);
+  // Keep the pool context alive until endpoint registrations and flag memory have been cleaned up.
   device_id_ = dev_id;
+  HIXL_DISMISS_GUARD(pool_rollback);
+  HIXL_CHK_STATUS_RET(RegisterDeviceFlagMemory(device_endpoints), "Failed to reg DEVICE trans finished flag");
   return SUCCESS;
 }
 
@@ -232,17 +232,18 @@ Status HixlCSServer::RegisterDeviceFlagMemory(const std::vector<EndpointPtr> &en
   mem.type = COMM_MEM_TYPE_DEVICE;
   mem.addr = dev_flag;
   mem.size = sizeof(int64_t);
-  for (const auto &endpoint : endpoints) {
-    MemHandle ep_mem_handle = nullptr;
-    HIXL_CHK_STATUS_RET(endpoint->RegisterMem(kBuiltinDeviceTransFlagName, mem, ep_mem_handle),
-                        "Failed to reg DEVICE trans finished flag");
-  }
   const aclError ctx_ret = aclrtGetCurrentContext(&dev_flag_context_);
   if (ctx_ret != ACL_SUCCESS) {
     HIXL_LOGW("[HixlServer] aclrtGetCurrentContext for device flag failed, ret=%d", static_cast<int32_t>(ctx_ret));
   }
   dev_trans_flag_ = dev_flag;
   HIXL_DISMISS_GUARD(dev_flag_guard);
+  // Keep the flag alive through endpoint cleanup if a later registration fails.
+  for (const auto &endpoint : endpoints) {
+    MemHandle ep_mem_handle = nullptr;
+    HIXL_CHK_STATUS_RET(endpoint->RegisterMem(kBuiltinDeviceTransFlagName, mem, ep_mem_handle),
+                        "Failed to reg DEVICE trans finished flag");
+  }
   return SUCCESS;
 }
 

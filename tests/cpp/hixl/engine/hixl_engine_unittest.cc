@@ -1846,7 +1846,7 @@ TEST_F(ClientManagerTest, ChannelPoolEvictsLeastRecentlyUsedClientWhenFull) {
   ASSERT_NE(manager.GetClient("127.0.0.1:26302"), nullptr);
 
   {
-    std::unique_lock<std::mutex> client_lock;
+    ClientManager::ClientLock client_lock;
     bool reserved = false;
     ClientPtr client = nullptr;
     EXPECT_EQ(manager.ReserveChannelSlot("127.0.0.1:26303", client_lock, client, reserved), SUCCESS);
@@ -1873,7 +1873,7 @@ TEST_F(ClientManagerTest, ChannelPoolSkipsTransferringClientWhenEvicting) {
   ASSERT_NE(manager.GetClient("127.0.0.1:26302"), nullptr);
 
   {
-    std::unique_lock<std::mutex> client_lock;
+    ClientManager::ClientLock client_lock;
     bool reserved = false;
     ClientPtr client = nullptr;
     EXPECT_EQ(manager.ReserveChannelSlot("127.0.0.1:26303", client_lock, client, reserved), SUCCESS);
@@ -1898,7 +1898,7 @@ TEST_F(ClientManagerTest, ChannelPoolSkipsClientClaimedForTransfer) {
   EXPECT_TRUE(transfer_use);
   EXPECT_TRUE(client->IsBusy());
 
-  std::unique_lock<std::mutex> client_lock;
+  ClientManager::ClientLock client_lock;
   bool reserved = false;
   ClientPtr created = nullptr;
   EXPECT_EQ(manager.ReserveChannelSlot("127.0.0.1:26302", client_lock, created, reserved, &transfer_use),
@@ -1935,7 +1935,7 @@ TEST_F(ClientManagerTest, ChannelPoolRejectsNewClientWhenAllClientsAreTransferri
       TransferRequest{nullptr, TransferInfo{nullptr, READ, AscendString()}};
   manager.clients_["127.0.0.1:26301"] = transferring_client;
 
-  std::unique_lock<std::mutex> client_lock;
+  ClientManager::ClientLock client_lock;
   bool reserved = false;
   ClientPtr client = nullptr;
   EXPECT_EQ(manager.ReserveChannelSlot("127.0.0.1:26302", client_lock, client, reserved), RESOURCE_EXHAUSTED);
@@ -1952,7 +1952,7 @@ TEST_F(ClientManagerTest, ChannelPoolKeepsAllClientsForAlreadyConnectedEngine) {
   manager.clients_["127.0.0.1:26301"] = client;
 
   {
-    std::unique_lock<std::mutex> client_lock;
+    ClientManager::ClientLock client_lock;
     bool reserved = false;
     ClientPtr returned = nullptr;
     EXPECT_EQ(manager.ReserveChannelSlot("127.0.0.1:26301", client_lock, returned, reserved), ALREADY_CONNECTED);
@@ -1970,7 +1970,7 @@ TEST_F(ClientManagerTest, ChannelPoolDisabledNeverEvictsClient) {
   manager.clients_["127.0.0.1:26302"] = CreateMockClient();
 
   {
-    std::unique_lock<std::mutex> client_lock;
+    ClientManager::ClientLock client_lock;
     bool reserved = false;
     ClientPtr client = nullptr;
     EXPECT_EQ(manager.ReserveChannelSlot("127.0.0.1:26303", client_lock, client, reserved), SUCCESS);
@@ -1989,7 +1989,7 @@ TEST_F(ClientManagerTest, ChannelPoolReserveAfterEvictFinalizeFailureStillRespec
   failed_handler->finalize_ret = FAILED;
   manager.clients_["127.0.0.1:26301"] = CreateMockClient(std::move(failed_handler));
 
-  std::unique_lock<std::mutex> first_lock;
+  ClientManager::ClientLock first_lock;
   bool first_reserved = false;
   ClientPtr first_client = nullptr;
   EXPECT_EQ(manager.ReserveChannelSlot("127.0.0.1:26302", first_lock, first_client, first_reserved), SUCCESS);
@@ -1997,7 +1997,7 @@ TEST_F(ClientManagerTest, ChannelPoolReserveAfterEvictFinalizeFailureStillRespec
   EXPECT_EQ(manager.GetClient("127.0.0.1:26301"), nullptr);
   EXPECT_EQ(manager.creating_count_, 1U);
 
-  std::unique_lock<std::mutex> second_lock;
+  ClientManager::ClientLock second_lock;
   bool second_reserved = false;
   ClientPtr second_client = nullptr;
   EXPECT_EQ(manager.ReserveChannelSlot("127.0.0.1:26303", second_lock, second_client, second_reserved),
@@ -2006,7 +2006,7 @@ TEST_F(ClientManagerTest, ChannelPoolReserveAfterEvictFinalizeFailureStillRespec
   EXPECT_EQ(manager.creating_count_, 1U);
 
   manager.ReleaseChannelSlot();
-  first_lock.unlock();
+  first_lock.guard.unlock();
   EXPECT_EQ(manager.creating_count_, 0U);
   EXPECT_EQ(manager.Finalize(), SUCCESS);
 }
@@ -2022,7 +2022,7 @@ TEST_F(ClientManagerTest, ChannelPoolConcurrentReserveDoesNotExceedMaxChannel) {
   struct ReserveResult {
     Status status = FAILED;
     bool reserved = false;
-    std::unique_lock<std::mutex> client_lock;
+    ClientManager::ClientLock client_lock;
   };
   std::vector<ReserveResult> results(static_cast<size_t>(kThreadCount));
   std::vector<std::thread> threads;
@@ -2062,8 +2062,8 @@ TEST_F(ClientManagerTest, ChannelPoolConcurrentReserveDoesNotExceedMaxChannel) {
     if (result.reserved) {
       manager.ReleaseChannelSlot();
     }
-    if (result.client_lock.owns_lock()) {
-      result.client_lock.unlock();
+    if (result.client_lock.guard.owns_lock()) {
+      result.client_lock.guard.unlock();
     }
   }
   EXPECT_EQ(manager.creating_count_, 0U);

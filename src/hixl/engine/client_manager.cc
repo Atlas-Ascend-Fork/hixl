@@ -136,8 +136,9 @@ void ClientManager::DestroyIdleClients(const std::vector<std::string> &victims, 
 Status ClientManager::DestroyIdleClient(const std::string &remote_engine, bool &removed) {
   removed = false;
   ClientPtr client = nullptr;
-  auto client_mutex = GetClientMutex(remote_engine);
-  std::lock_guard<std::mutex> client_lock(*client_mutex);
+  ClientLock client_lock;
+  client_lock.owner = GetClientMutex(remote_engine);
+  client_lock.guard = std::unique_lock<std::mutex>(*client_lock.owner);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = clients_.find(remote_engine);
@@ -231,16 +232,15 @@ Status ClientManager::FinishEvict(const std::string &remote_engine, const std::v
   return SUCCESS;
 }
 
-Status ClientManager::ReserveChannelSlot(const std::string &remote_engine, std::unique_lock<std::mutex> &client_lock,
+Status ClientManager::ReserveChannelSlot(const std::string &remote_engine, ClientLock &client_lock,
                                          ClientPtr &client_ptr, bool &reserved, bool *transfer_use) {
   // max_channel_ 只在 Initialize 写入。未配置链路池时 EvaluateChannelAdmit 直接返回，不增加占用。
   reserved = false;
   for (;;) {
-    if (client_lock.owns_lock()) {
-      client_lock.unlock();
-    }
-    auto client_mutex = GetClientMutex(remote_engine);
-    client_lock = std::unique_lock<std::mutex>(*client_mutex);
+    // Drop the old lock before replacing its owning shared_ptr, including an unlocked lock object.
+    client_lock.guard = std::unique_lock<std::mutex>();
+    client_lock.owner = GetClientMutex(remote_engine);
+    client_lock.guard = std::unique_lock<std::mutex>(*client_lock.owner);
     ChannelAdmit admit;
     EvaluateChannelAdmit(remote_engine, transfer_use, admit);
     if (admit.already_connected) {
@@ -248,7 +248,7 @@ Status ClientManager::ReserveChannelSlot(const std::string &remote_engine, std::
       return ALREADY_CONNECTED;
     }
     if (admit.pool_exhausted) {
-      client_lock.unlock();
+      client_lock.guard.unlock();
       return ReportPoolExhausted(remote_engine, admit);
     }
     if (admit.reserved || admit.victims.empty()) {
@@ -256,7 +256,7 @@ Status ClientManager::ReserveChannelSlot(const std::string &remote_engine, std::
       return SUCCESS;
     }
     // 淘汰时不持有正在建的这条链路的锁，避免两个建链线程互相等对方要拆的链路。
-    client_lock.unlock();
+    client_lock.guard.unlock();
     const Status evict_status = FinishEvict(remote_engine, admit.victims);
     if (evict_status != SUCCESS) {
       return evict_status;
@@ -273,7 +273,7 @@ Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::v
                              slot_reserved = false;
                            }
                          }));
-  std::unique_lock<std::mutex> client_lock;
+  ClientLock client_lock;
   const Status admit_status =
       ReserveChannelSlot(config.remote_engine, client_lock, client_ptr, slot_reserved, transfer_use);
   if (admit_status == ALREADY_CONNECTED) {
@@ -418,8 +418,9 @@ void ClientManager::EraseReqIndexByClient(const ClientPtr &client) {
 Status ClientManager::DestroyClient(const std::string &remote_engine) {
   auto ret = NOT_CONNECTED;
   ClientPtr client = nullptr;
-  auto client_mutex = GetClientMutex(remote_engine);
-  std::lock_guard<std::mutex> client_lock(*client_mutex);
+  ClientLock client_lock;
+  client_lock.owner = GetClientMutex(remote_engine);
+  client_lock.guard = std::unique_lock<std::mutex>(*client_lock.owner);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto &it = clients_.find(remote_engine);
@@ -436,29 +437,25 @@ Status ClientManager::DestroyClient(const std::string &remote_engine) {
     ret = client->Finalize();
     HIXL_LOGI("Destroy client end, remote_engine=%s", remote_engine.c_str());
   }
-  client_mutex.reset();
-  DestroyClientMutex(remote_engine);
   return ret;
 }
 
 std::shared_ptr<std::mutex> ClientManager::GetClientMutex(const std::string &remote_engine) {
   std::lock_guard<std::mutex> lock(client_mutexes_mutex_);
-  auto it = client_mutexes_.find(remote_engine);
-  if (it != client_mutexes_.end()) {
-    return it->second;
+  for (auto it = client_mutexes_.begin(); it != client_mutexes_.end();) {
+    if (it->second.expired()) {
+      it = client_mutexes_.erase(it);
+    } else {
+      ++it;
+    }
   }
-
-  auto client_mutex = std::make_shared<std::mutex>();
-  client_mutexes_.emplace(remote_engine, client_mutex);
+  auto &cached_mutex = client_mutexes_[remote_engine];
+  auto client_mutex = cached_mutex.lock();
+  if (client_mutex == nullptr) {
+    client_mutex = std::make_shared<std::mutex>();
+    cached_mutex = client_mutex;
+  }
   return client_mutex;
-}
-
-void ClientManager::DestroyClientMutex(const std::string &remote_engine) {
-  std::lock_guard<std::mutex> lock(client_mutexes_mutex_);
-  auto it = client_mutexes_.find(remote_engine);
-  if (it != client_mutexes_.end()) {
-    client_mutexes_.erase(it);
-  }
 }
 
 bool ClientManager::IsEmpty() const {

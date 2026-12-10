@@ -17,6 +17,7 @@
 
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
+#include "common/hixl_utils.h"
 #include "common/scope_guard.h"
 #include "cs/global_config.h"
 #include "proxy/hcomm_proxy.h"
@@ -184,15 +185,6 @@ Status HcommHostChannel::DoBatchTransferAsync(bool is_get, const HixlOneSideOpDe
   HIXL_CHK_BOOL_RET_STATUS(list_num > 0U, PARAM_INVALID, "[HcommHostChannel] list_num must be > 0");
   HIXL_CHK_BOOL_RET_STATUS(remote_trans_flag_.addr != nullptr, PARAM_INVALID,
                            "[HcommHostChannel] builtin trans flag is not set, call GetRemoteMem before transfer");
-  const uint32_t batch_size =
-      ctx_.configurable_transfer_supported ? ctx_.global_config->MaxTransferCountPerBatch() : kMaxHostBatchSize;
-  const uint32_t num_chunks = list_num / batch_size + static_cast<uint32_t>(list_num % batch_size != 0U);
-  for (uint32_t chunk_idx = 0U; chunk_idx < num_chunks; ++chunk_idx) {
-    uint32_t chunk_offset = chunk_idx * batch_size;
-    uint32_t chunk_size = std::min(batch_size, list_num - chunk_offset);
-    HIXL_CHK_STATUS_RET(BatchTransferTask(is_get, chunk_size, desc_list + chunk_offset),
-                        "[HcommHostChannel] BatchTransferTask failed for chunk %u/%u", chunk_idx, num_chunks);
-  }
   int32_t flag_index = AcquireFlagIndex();
   if (flag_index == -1) {
     HIXL_EVENT(
@@ -203,22 +195,28 @@ Status HcommHostChannel::DoBatchTransferAsync(bool is_get, const HixlOneSideOpDe
   }
   // 使用 scope_guard 自动管理 flag 资源的释放
   HIXL_DISMISSABLE_GUARD(flag_guard, ([this, flag_index]() { ReleaseFlagIndex(flag_index); }));
+  auto query_mem_handle = MakeUnique<CompleteHandleInfo>();
+  HIXL_CHK_BOOL_RET_STATUS(query_mem_handle != nullptr, FAILED, "Failed to allocate host transfer completion handle.");
+  const uint32_t batch_size =
+      ctx_.configurable_transfer_supported ? ctx_.global_config->MaxTransferCountPerBatch() : kMaxHostBatchSize;
+  const uint32_t num_chunks = list_num / batch_size + static_cast<uint32_t>(list_num % batch_size != 0U);
+  for (uint32_t chunk_idx = 0U; chunk_idx < num_chunks; ++chunk_idx) {
+    uint32_t chunk_offset = chunk_idx * batch_size;
+    uint32_t chunk_size = std::min(batch_size, list_num - chunk_offset);
+    HIXL_CHK_STATUS_RET(BatchTransferTask(is_get, chunk_size, desc_list + chunk_offset),
+                        "[HcommHostChannel] BatchTransferTask failed for chunk %u/%u", chunk_idx, num_chunks);
+  }
   uint64_t *flag_addr = &flag_queue_[flag_index];
   HIXL_CHK_STATUS_RET(
       TransferWithRetry(true, GetHandle(), flag_addr, remote_trans_flag_.addr, kFlagSizeBytes),
       "[HcommHostChannel] Transfer completion flag failed, channel_handle:%lu, dst_addr:%p, src_addr:%p, size:%u bytes",
       GetHandle(), flag_addr, remote_trans_flag_.addr, kFlagSizeBytes);
-  auto *query_mem_handle = new (std::nothrow) CompleteHandleInfo();
-  if (query_mem_handle == nullptr) {
-    HIXL_LOGE(FAILED, "Memory allocate failed; unable to generate query handle.");
-    return FAILED;
-  }
   query_mem_handle->magic = kRoceCompleteMagic;
   query_mem_handle->flag_index = flag_index;
   query_mem_handle->flag_address = flag_addr;
   // 需要先创建query_handle实体，之后再传给指针。
-  *query_handle = query_mem_handle;
-  live_handles_[flag_index] = query_mem_handle;
+  live_handles_[flag_index] = query_mem_handle.get();
+  *query_handle = query_mem_handle.release();
   // 成功后 dismiss guard，避免重复释放
   HIXL_DISMISS_GUARD(flag_guard);
   return SUCCESS;
