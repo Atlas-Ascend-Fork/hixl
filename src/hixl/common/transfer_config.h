@@ -28,6 +28,22 @@ static_assert(kMaxTransferCountPerBatch <= std::numeric_limits<uint32_t>::max() 
 static_assert(kMaxTransferCountPerBatch + 2U <= (1U << 31U),
               "The required transport queue depth must fit in uint32_t after rounding up to a power of two.");
 
+// transfer_config.max_inflight_desc: the maximum number of descriptors that may be in flight at the same time on
+// a device. The pool is off unless the limit is configured; it is counted in slots of kInflightDescPerSlot
+// descriptors, where one slot holds the kernel arguments of one launch (up to kInflightDescPerSlot descriptors)
+// and one completion flag, about 3.2 KB in total. kMaxInflightDescDisabled turns the pool off explicitly.
+constexpr int32_t kMaxInflightDescDisabled = -1;
+constexpr int32_t kInflightDescPerSlot = 128;
+constexpr int32_t kMaxInflightDesc = 42000000;
+
+inline bool IsValidMaxInflightDesc(int64_t value) {
+  return value == kMaxInflightDescDisabled ||
+         ((value >= kInflightDescPerSlot) && (value <= kMaxInflightDesc) && (value % kInflightDescPerSlot == 0));
+}
+
+// The depth leaves room for the descriptors of one batch and two more elements. A pooled final chunk that lands
+// on the batch boundary has up to max_transfer_count_per_batch descriptors and two remote-flag reads in flight,
+// which this depth holds.
 inline uint32_t CalculateTransportQueueDepth(uint32_t max_transfer_count_per_batch) {
   uint32_t depth = 1U;
   const uint32_t required = max_transfer_count_per_batch + 2U;

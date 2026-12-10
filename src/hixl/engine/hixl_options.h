@@ -43,6 +43,9 @@ constexpr const char *kGlobalResCfgProtocolDesc = "comm_resource_config.protocol
 constexpr const char *kGlobalResCfgNumWorkers = "comm_resource_config.multi_channel.num_workers";
 constexpr const char *kGlobalResCfgSplitBatchSize = "comm_resource_config.multi_channel.split_batch_size";
 constexpr const char *kGlobalResCfgTransferCount = "transfer_config.max_transfer_count_per_batch";
+// The maximum number of descriptors in flight on a device that the transfer pool of that device serves; see
+// kMaxInflightDescDisabled for the value that turns the pool off.
+constexpr const char *kGlobalResCfgMaxInflightDesc = "transfer_config.max_inflight_desc";
 constexpr const char *kGlobalResCfgMaxCapacity = "fabric_memory.max_capacity";
 constexpr const char *kGlobalResCfgStartAddress = "fabric_memory.start_address";
 constexpr const char *kGlobalResCfgTaskStreamNum = "fabric_memory.task_stream_num";
@@ -83,6 +86,9 @@ struct CommResourceConfigDesc {
 struct TransferConfig {
   uint32_t max_transfer_count_per_batch{kDefaultMaxTransferCountPerBatch};
   bool max_transfer_count_per_batch_configured{false};
+  // transfer_config.max_inflight_desc: the pool is off unless a limit is configured; a full pool reports
+  // RESOURCE_EXHAUSTED, and kMaxInflightDescDisabled turns the pool off explicitly.
+  std::optional<int32_t> max_inflight_desc;
 };
 
 struct GlobalResourceConfig {
@@ -154,6 +160,7 @@ class HixlOptions {
   Status ParseAutoConnectOptions(const std::map<AscendString, AscendString> &options);
   Status ParseGlobalResourceConfig(const std::map<AscendString, AscendString> &options);
   Status ParseGlobalResourceConfig(const std::string &config_str);
+  Status ParseMaxInflightDescOption(const std::map<AscendString, AscendString> &options);
   Status ResolveLocalCommResFromFile();
   Status ApplyUbMemEquivalence();
 };

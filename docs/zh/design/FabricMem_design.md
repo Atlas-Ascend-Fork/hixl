@@ -232,7 +232,7 @@ CS client 的 endpoint 始终是 Device。`HixlCSClient` 只调用 `Channel` 的
 
 1. `BuildUbMemTransferDescs` 把每条 op 拆成 AICPU 描述符。单条长度超过 4 GiB 时按 `uint32` 上限切开，一条描述符对应一条 SDMA SQE。
 2. 描述符拷到 Device 后，launch `HixlUbMemBatchRead` / `HixlUbMemBatchWrite`。内核参数是 `UbMemAicpuKernelParam`：已翻译的 VA、worker RTSQ、可选 Notify、超时，以及 `transfer_ctx_key`——它直接取 slot 的 `thread`，和 hcomm AICPU 算子一样，没有第二个字段。内核按 Host 下发的 `sqe_format` 选择 STARS SQE 布局：A2/A3 用 stars v1，A5 用 stars v2（传输长度在 word 12、目的流 id 在 word 7），两种布局都由内核直接写入 worker RTSQ。内核不碰通信 Channel 对象。
-3. 单个 kernel 最多 128 条描述符。`max_transfer_count_per_batch` 是逻辑批次和 Notify 边界，kernel 不跨批次。STARS 队列深度仍按 2K 模型预留：在途 1920 + NotifyRecord + 环空一位。
+3. 单个 kernel 最多 128 条描述符。`max_transfer_count_per_batch` 是逻辑批次和 Notify 边界，kernel 不跨批次。STARS 队列深度仍按 2K 模型预留：在途 1920 + NotifyRecord + 环空一位。Hcomm device 链路的传输队列深度不小于 N + 2：池化完成路径的 chunk 落在批次边界时，在途元素最多为 N + 2（N 个描述符加两次远端 flag 读取）。
 4. 同步传输 `aclrtSynchronizeStreamWithTimeout`。异步传输在 copy stream 上追加 host flag D2H，轮询 flag。传输失败（err flag 置位、超时或提交失败）时置位该 slot 的 err flag，并推迟到该 slot 最后一个在途请求释放时才 `TransferPool::Abort` 再回收，避免 abort 仍被其他 handle 共享的 slot；引擎本身不锁存失败，由 `Channel` 基类在状态查询或传输返回失败时统一 latch。
 
 **Memcpy 展开**

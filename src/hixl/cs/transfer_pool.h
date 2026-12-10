@@ -12,13 +12,16 @@
 
 #include <atomic>
 #include <cstdint>
-#include <deque>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include "acl/acl.h"
 #include "cs/hixl_cs.h"
+#include "cs/transfer_kernel_args_pool.h"
 #include "hcomm/hcomm_exception.h"
 #include "hcomm/hcomm_res_defs.h"
+#include "common/atomic_slot_bitmap.h"
 #include "common/hixl_utils.h"
 #include "load_kernel.h"
 #include "rt_external.h"
@@ -26,10 +29,12 @@
 namespace hixl {
 
 enum class SocType;
+class GlobalConfig;
 
 class TransferPool {
  public:
   static constexpr uint32_t kMaxPoolSize = 8192U;
+
   static TransferPool *GetInstance(int32_t device_id);
 
   struct SlotHandle {
@@ -57,11 +62,23 @@ class TransferPool {
   TransferPool(const TransferPool &) = delete;
   TransferPool &operator=(const TransferPool &) = delete;
 
-  Status Initialize(uint32_t pool_size);
+  // Initializes the slot resources and, on the first call, the shared kernel argument pool. config carries
+  // transfer_config.max_inflight_desc: the first configured limit registers the arena, so the
+  // server usually registers it ahead of its clients and a client only registers it when nobody did.
+  // Callers without a transfer configuration pass nullptr and leave the arena unregistered.
+  Status Initialize(uint32_t pool_size, const GlobalConfig *config = nullptr);
   void Finalize();
+  // Kernel argument pool shared by every server and client on this device; valid until the last Finalize.
+  TransferKernelArgsPool *GetKernelArgsPool() const {
+    return kernel_args_pool_.get();
+  }
   Status Acquire(SlotHandle *handle);
   void Release(const SlotHandle &handle);
   void Abort(const SlotHandle &handle);
+  // Stops the stream of an in-use slot without tearing the slot down, for a channel that has failed and
+  // must keep its kernels from running. Returns SUCCESS when the stream is stopped, which includes a slot
+  // that has no live stream; a failed abort leaves the slot unchanged so a later call can try again.
+  Status AbortSlotStream(const SlotHandle &handle);
   bool IsInitialized() const;
   bool IsHostExceptionEnabled() const;
   Status EnsureUbMemStream(SlotHandle &handle);
@@ -69,11 +86,27 @@ class TransferPool {
   void OnDeviceAbortPost();
 
  private:
-  // 设备 abort 后消费全局标志，全量重建空闲 slot 的 hcomm 线程（持 mu_）。
+  // 设备 abort 后消费全局标志，全量重建空闲 slot 的 hcomm 线程（持 mu_）。重建期间空闲 slot 在位图中被占住，
+  // 不会被分发。
   void EnsureThreadsRebuiltIfNeededLocked();
-  void DeleteStaleSlotContextsLocked();
-  std::vector<uint32_t> RebuildSlotThreadsLocked();
-  void AddRebuiltSlotContextsLocked(const std::vector<uint32_t> &rebuilt_idx);
+  Status DeleteStaleSlotContextsLocked(const std::vector<uint32_t> &slot_indices);
+  std::vector<uint32_t> RebuildSlotThreadsLocked(const std::vector<uint32_t> &slot_indices);
+  Status AddRebuiltSlotContextsLocked(const std::vector<uint32_t> &rebuilt_idx);
+  Status InitKernelArgsPoolLocked(const GlobalConfig *config);
+  // Undoes a failed Initialize while the caller still holds mu_.
+  void RollbackInitializeLocked();
+  Status ConfigureKernelArgsPoolLocked(const GlobalConfig *config);
+  // Acquire 和 Release 平时不拿 mu_，只进入“数据操作”窗口。会改写 slot 状态的慢路径（用户 abort、设备 abort 后的
+  // 线程重建、host 异常回调）先进入“排他窗口”：置位 cold_mode_ 并等在途的数据操作退出，期间新的数据操作
+  // 改为持有 mu_ 执行。这是 Dekker 式「各自先写后读对方标志」的握手，cold_mode_ 与 data_ops_ 在所有读写点都必须
+  // 使用 seq_cst，否则在 RCpc 目标上两侧可能同时读到对方标志为空而重叠。
+  bool TryEnterDataOp();
+  void LeaveDataOp();
+  void EnterExclusiveLocked();
+  void LeaveExclusive();
+  // Claims a slot inside a data operation, or under mu_ while an exclusive section is running.
+  int32_t ClaimSlot();
+  void ReleaseSlot(const SlotHandle &handle);
 
  public:
   Status GetAllSlots(std::vector<SlotHandle> &out) const;
@@ -86,7 +119,6 @@ class TransferPool {
 
  private:
   struct Slot {
-    bool in_use;
     aclrtContext ctx;
     aclrtStream stream;
     ThreadHandle thread;
@@ -101,10 +133,12 @@ class TransferPool {
     uint64_t launched_tasks{0};
     // 当前 stream 已成功 abort，后续清理跳过重复 abort；失败时保留 false 以便重试。
     bool cb_aborted{false};
+    // abort 后重新初始化失败的 slot 不再分发，直到 TransferPool 重新初始化。
+    bool broken{false};
     aclrtStream ubmem_stream{nullptr};
   };
 
-  void InitFreeListLocked();
+  void InitSlotBitmapLocked();
   void ResetSlotsLocked(uint32_t pool_size);
   Status InitializeResourcesLocked();
   Status InitOneSlotLocked(Slot &slot, uint32_t slot_index) const;
@@ -182,9 +216,15 @@ class TransferPool {
   std::atomic<bool> device_abort_post_{false};
   const int32_t device_id_;
   uint32_t ref_cnt_;
-  bool inited_;
+  // Acquire reads it without mu_: a client only acquires while it holds a reference, and the flag only drops
+  // when the last reference is gone.
+  std::atomic<bool> inited_{false};
   uint32_t pool_size_;
-  std::deque<uint32_t> free_list_;
+  // One bit per slot, set while a channel holds the slot. Claims and releases are atomic, so the data path
+  // takes no mutex.
+  AtomicSlotBitmap slot_bits_{};
+  std::atomic<bool> cold_mode_{false};
+  std::atomic<uint32_t> data_ops_{0U};
   std::vector<Slot> slots_;
   void *dev_const_one_{nullptr};
   void *err_flag_host_base_{nullptr};
@@ -193,6 +233,10 @@ class TransferPool {
   // Pool-level contiguous device flag memory: pool_size * sizeof(uint64_t), one 8-byte flag per slot.
   // Kept isolated from err_flag_* and dev_const_one_ so completion polling never aliases error signalling.
   void *flag_device_base_{nullptr};
+  // Kernel argument arena shared by the server and all clients of this device. The object exists for as long as
+  // the slot resources; kernel_args_max_inflight_desc_ records the descriptor limit once it is registered.
+  std::unique_ptr<TransferKernelArgsPool> kernel_args_pool_{};
+  std::optional<int32_t> kernel_args_max_inflight_desc_{};
   // 本 pool 是否成功启用 host 异常回调（进程级结果），用于下发 param.host_exception_enabled。
   bool host_exception_enabled_{false};
   // 本 pool 是否正持有进程级 host 异常回调注册的引用；保证每个 pool 只计数一次，且释放幂等。

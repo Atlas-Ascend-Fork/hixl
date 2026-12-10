@@ -220,6 +220,7 @@ options[hixl::OPTION_AUTO_CONNECT] = "1";
 | comm_resource_config.multi_channel.split_batch_size | 数字 | 可选 | 多通道并发传输的buffer拆分粒度，详见 [multi_channel](#grc_multi_channel)。 |
 | comm_resource_config.nic_topo_path | 字符串 | 可选 | 指定Host RoCE网卡与device设备的亲和关系，详见[nic_topo_path](#grc_nic_topo_path)。 |
 | transfer_config.max_transfer_count_per_batch | 数字或十进制数字字符串 | 可选 | 单个内部传输批次最多包含的buffer数量，详见 [max_transfer_count_per_batch](#grc_transfer_batch)。 |
+| transfer_config.max_inflight_desc | 数字或十进制数字字符串 | 可选 | 传输任务下发时允许同时在途的描述符总数上限，详见 [max_inflight_desc](#grc_max_inflight_desc)。 |
 | fabric_memory.max_capacity | 数字或数字字符串 | 可选 | 虚拟内存池大小，详见 [fabric_memory](#grc_fabric_memory)。 |
 | fabric_memory.start_address | 数字或数字字符串 | 可选 | 虚拟内存池起始地址，详见 [fabric_memory](#grc_fabric_memory)。 |
 | fabric_memory.task_stream_num | 数字或数字字符串 | 可选 | 单个任务使用的流数量，详见 [fabric_memory](#grc_fabric_memory)。 |
@@ -410,6 +411,30 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 ```sh
 {
     "transfer_config.max_transfer_count_per_batch": 1920 //可选，单个内部传输批次最多包含的buffer数量，默认1920，Host RoCE默认1022
+}
+```
+
+<a id="grc_max_inflight_desc"></a>
+
+- **max_inflight_desc**：传输任务下发时允许同时在途的描述符总数上限，同一 device 以首个生效的配置为准。默认关闭，配置后开启；取值必须为 [128, 42000000] 内 128 的整数倍，非整倍数时不做向上取整、按参数错误处理，`-1` 表示关闭。每 128 个描述符占用一个槽位（约 3.2 KB），每个在途传输至少占用一个槽位，传输完成后归还；例如取值 819200（约 20 MB）时约支持 6400 个单批次在途传输。开启后，在途描述符达到上限返回 `RESOURCE_EXHAUSTED`，链路保持连接，待在途传输完成后重试即可。开启后缓存池占用的内存来源因产品而异：
+
+<!-- npu="910b" id89 -->
+- Atlas A2系列产品：占用 device 内存。
+<!-- end id89 -->
+<!-- npu="A3" id90 -->
+- Atlas A3系列产品：占用 device 内存。
+<!-- end id90 -->
+<!-- npu="950" id91 -->
+- Ascend 950PR&950DT系列产品：PCIe 连接时占用 device 内存，其余情况占用 host 内存。
+<!-- end id91 -->
+
+其他机型占用 host 内存。
+
+使用示例：
+
+```text
+{
+    "transfer_config.max_inflight_desc": 819200 //可选，同 device 上允许同时在途的描述符总数上限，取值为 [128, 42000000] 内 128 的整数倍，-1 表示关闭，默认关闭
 }
 ```
 

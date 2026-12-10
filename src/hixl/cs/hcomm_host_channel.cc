@@ -195,10 +195,10 @@ Status HcommHostChannel::DoBatchTransferAsync(bool is_get, const HixlOneSideOpDe
   }
   int32_t flag_index = AcquireFlagIndex();
   if (flag_index == -1) {
-    HIXL_LOGE(RESOURCE_EXHAUSTED,
-              "There are a large number of transfer tasks with no query results, making it impossible to create new "
-              "transfer tasks. Please first call HixlCSClientQueryCompleteStatus to check whether the transfer tasks "
-              "that have been created are completed, and then create new transfer tasks.");
+    HIXL_EVENT(
+        "There are a large number of transfer tasks with no query results, making it impossible to create new "
+        "transfer tasks. Please first call HixlCSClientQueryCompleteStatus to check whether the transfer tasks "
+        "that have been created are completed, and then create new transfer tasks.");
     return RESOURCE_EXHAUSTED;
   }
   // 使用 scope_guard 自动管理 flag 资源的释放

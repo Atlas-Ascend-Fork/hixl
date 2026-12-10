@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
+#include <vector>
 #include "gtest/gtest.h"
 #include "cs/hixl_cs.h"
 #include "hixl/hixl_types.h"
@@ -30,6 +31,7 @@
 // Mock 控制变量
 static int32_t g_mock_batch_transfer_ret = 0;
 static uint32_t g_mock_batch_transfer_call_count = 0;
+static std::vector<HcommBatchTransferDesc> g_mock_batch_transfer_descs;
 static int32_t g_hal_esched_submit_ret = 0;
 static uint32_t g_hal_esched_submit_call_count = 0;
 
@@ -39,9 +41,8 @@ extern "C" int32_t HcommBatchTransferOnThread(ThreadHandle thread, ChannelHandle
                                               uint32_t transfer_desc_num) {
   (void)thread;
   (void)channel;
-  (void)transfer_descs;
-  (void)transfer_desc_num;
   g_mock_batch_transfer_call_count++;
+  g_mock_batch_transfer_descs.assign(transfer_descs, transfer_descs + transfer_desc_num);
   return g_mock_batch_transfer_ret;
 }
 
@@ -173,6 +174,50 @@ TEST_F(HixlKernelBasicTest, BatchGetSuccess) {
   EXPECT_EQ(ret, SUCCESS);
 }
 
+// A pooled final chunk below the batch boundary publishes completion through the host-visible flag only.
+TEST_F(HixlKernelBasicTest, BatchPutWritesRemoteFlagToHostFlagOnly) {
+  g_local_flag_buf = 0;
+  uint64_t host_flag = 0;
+  std::array<std::array<uint8_t, 8>, 1> local_addr{};
+  std::array<std::array<uint8_t, 8>, 1> remote_addr{};
+  std::array<uint64_t, 1> lens_storage{8};
+  uint64_t remote_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_remote_flag_buf));
+
+  auto args = CreateTestArgs<1>(local_addr, remote_addr, lens_storage, remote_flag_addr, 0U, kKernelTestThread);
+  args.param.host_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&host_flag));
+  SetReadCallRecording(true);
+  EXPECT_EQ(HixlBatchPut(&args.param), SUCCESS);
+  SetReadCallRecording(false);
+  ASSERT_EQ(GetReadCallCount(), 1U);
+  EXPECT_EQ(GetReadCallDst(0U), &host_flag);
+  EXPECT_EQ(host_flag, g_remote_flag_buf);
+  EXPECT_EQ(g_local_flag_buf, 0U);
+}
+
+// At the batch boundary the kernel also writes the slot flag, which the host fence waits on and resets. The slot
+// flag is written first: the fence does not wait for the read into the host flag that comes after it.
+TEST_F(HixlKernelBasicTest, BatchPutWritesRemoteFlagToSlotAndHostFlags) {
+  g_local_flag_buf = 0;
+  uint64_t host_flag = 0;
+  std::array<std::array<uint8_t, 8>, 1> local_addr{};
+  std::array<std::array<uint8_t, 8>, 1> remote_addr{};
+  std::array<uint64_t, 1> lens_storage{8};
+  uint64_t remote_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_remote_flag_buf));
+  uint64_t local_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_local_flag_buf));
+
+  auto args =
+      CreateTestArgs<1>(local_addr, remote_addr, lens_storage, remote_flag_addr, local_flag_addr, kKernelTestThread);
+  args.param.host_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&host_flag));
+  SetReadCallRecording(true);
+  EXPECT_EQ(HixlBatchPut(&args.param), SUCCESS);
+  SetReadCallRecording(false);
+  ASSERT_EQ(GetReadCallCount(), 2U);
+  EXPECT_EQ(GetReadCallDst(0U), &g_local_flag_buf);
+  EXPECT_EQ(GetReadCallDst(1U), &host_flag);
+  EXPECT_EQ(g_local_flag_buf, g_remote_flag_buf);
+  EXPECT_EQ(host_flag, g_remote_flag_buf);
+}
+
 TEST_F(HixlKernelBasicTest, BatchPutFailByMemSize) {
   std::array<std::array<uint8_t, 8>, 1> local_src{};
   std::array<std::array<uint8_t, 8>, 1> remote_addr{};
@@ -232,6 +277,7 @@ class HixlBatchTransferTest : public ::testing::Test {
   void SetUp() override {
     g_mock_batch_transfer_ret = 0;
     g_mock_batch_transfer_call_count = 0;
+    g_mock_batch_transfer_descs.clear();
     SetNextBatchModeStartFailure(HCCL_SUCCESS);
     SetNextBatchModeEndFailure(HCCL_SUCCESS);
     uint32_t state = TRANSFER_THREAD_STATE_DELETED;
@@ -244,6 +290,7 @@ class HixlBatchTransferTest : public ::testing::Test {
     (void)SyncContext(kKernelTestThread, TRANSFER_CONTEXT_OP_DELETE, &state);
     g_mock_batch_transfer_ret = 0;
     g_mock_batch_transfer_call_count = 0;
+    g_mock_batch_transfer_descs.clear();
     SetNextBatchModeStartFailure(HCCL_SUCCESS);
     SetNextBatchModeEndFailure(HCCL_SUCCESS);
   }
@@ -485,6 +532,78 @@ TEST_F(HixlBatchTransferTest, BatchGetFallbackToSingle) {
   uint32_t ret = HixlBatchGet(&args.param);
   EXPECT_EQ(ret, SUCCESS);
   EXPECT_EQ(g_mock_batch_transfer_call_count, 1u);
+}
+
+// The kernel copies host-mapped kernel args into local memory before use. The descriptors handed to hcomm must
+// keep their values on the batch path, on the single-call fallback, and above the per-launch chunk limit.
+TEST_F(HixlBatchTransferTest, HostMappedArgsBatchPutKeepsDescriptorValues) {
+  std::array<std::array<uint8_t, 8>, 3> local_bufs{};
+  std::array<std::array<uint8_t, 8>, 3> remote_bufs{};
+  std::array<uint64_t, 3> lens_storage{8, 16, 24};
+  auto args = CreateTestArgs<3>(local_bufs, remote_bufs, lens_storage, 0, 0, kKernelTestThread);
+  args.param.args_on_host = true;
+  g_mock_batch_transfer_ret = HCCL_SUCCESS;
+
+  EXPECT_EQ(HixlBatchPut(&args.param), SUCCESS);
+  ASSERT_EQ(g_mock_batch_transfer_descs.size(), 3U);
+  for (size_t i = 0; i < 3U; ++i) {
+    EXPECT_EQ(g_mock_batch_transfer_descs[i].transType, HCOMM_TRANSFER_TYPE_WRITE);
+    EXPECT_EQ(g_mock_batch_transfer_descs[i].transferInfo.write.dst, args.ops[i].remote_buf);
+    EXPECT_EQ(g_mock_batch_transfer_descs[i].transferInfo.write.src, args.ops[i].local_buf);
+    EXPECT_EQ(g_mock_batch_transfer_descs[i].transferInfo.write.len, lens_storage[i]);
+  }
+}
+
+TEST_F(HixlBatchTransferTest, HostMappedArgsBatchGetKeepsDescriptorValues) {
+  std::array<std::array<uint8_t, 8>, 3> local_bufs{};
+  std::array<std::array<uint8_t, 8>, 3> remote_bufs{};
+  std::array<uint64_t, 3> lens_storage{8, 16, 24};
+  auto args = CreateTestArgs<3>(local_bufs, remote_bufs, lens_storage, 0, 0, kKernelTestThread);
+  args.param.args_on_host = true;
+  g_mock_batch_transfer_ret = HCCL_SUCCESS;
+
+  EXPECT_EQ(HixlBatchGet(&args.param), SUCCESS);
+  ASSERT_EQ(g_mock_batch_transfer_descs.size(), 3U);
+  for (size_t i = 0; i < 3U; ++i) {
+    EXPECT_EQ(g_mock_batch_transfer_descs[i].transType, HCOMM_TRANSFER_TYPE_READ);
+    EXPECT_EQ(g_mock_batch_transfer_descs[i].transferInfo.read.dst, args.ops[i].local_buf);
+    EXPECT_EQ(g_mock_batch_transfer_descs[i].transferInfo.read.src, args.ops[i].remote_buf);
+    EXPECT_EQ(g_mock_batch_transfer_descs[i].transferInfo.read.len, lens_storage[i]);
+  }
+}
+
+TEST_F(HixlBatchTransferTest, HostMappedArgsSingleGetReadsCopiedDescriptors) {
+  std::array<std::array<uint8_t, 8>, 2> local_bufs{};
+  std::array<std::array<uint8_t, 8>, 2> remote_bufs{};
+  for (auto &buf : remote_bufs) {
+    buf.fill(0xAA);
+  }
+  std::array<uint64_t, 2> lens_storage{8, 8};
+  auto args = CreateTestArgs<2>(local_bufs, remote_bufs, lens_storage, 0, 0, kKernelTestThread);
+  args.param.args_on_host = true;
+  g_mock_batch_transfer_ret = HCCL_E_NOT_SUPPORT;
+
+  EXPECT_EQ(HixlBatchGet(&args.param), SUCCESS);
+  EXPECT_EQ(g_mock_batch_transfer_call_count, 1u);
+  // The single-call stub copies each descriptor, so every local buffer ends up holding its remote bytes.
+  for (size_t i = 0; i < 2U; ++i) {
+    EXPECT_EQ(local_bufs[i], remote_bufs[i]);
+  }
+}
+
+TEST_F(HixlBatchTransferTest, HostMappedArgsAboveDeviceChunkLimitAreCopiedWhole) {
+  constexpr size_t kDescNum = kMaxDeviceKernelDescNum + 1U;
+  std::array<std::array<uint8_t, 8>, kDescNum> local_bufs{};
+  std::array<std::array<uint8_t, 8>, kDescNum> remote_bufs{};
+  std::array<uint64_t, kDescNum> lens_storage{};
+  lens_storage.fill(8U);
+  auto args = CreateTestArgs<kDescNum>(local_bufs, remote_bufs, lens_storage, 0, 0, kKernelTestThread);
+  args.param.args_on_host = true;
+  g_mock_batch_transfer_ret = HCCL_SUCCESS;
+
+  EXPECT_EQ(HixlBatchPut(&args.param), SUCCESS);
+  ASSERT_EQ(g_mock_batch_transfer_descs.size(), kDescNum);
+  EXPECT_EQ(g_mock_batch_transfer_descs.back().transferInfo.write.dst, args.ops.back().remote_buf);
 }
 
 TEST_F(HixlBatchTransferTest, BatchPutFailsWhenContextMissing) {

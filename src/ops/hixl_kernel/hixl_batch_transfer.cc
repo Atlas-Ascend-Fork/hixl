@@ -102,17 +102,17 @@ Status HixlBatchTransferTask(bool is_read, const HixlOneSideOpParam *param) {
   return SUCCESS;
 }
 
-Status ReadRemoteFlag(const HixlOneSideOpParam *param) {
+Status ReadRemoteFlag(const HixlOneSideOpParam *param, uint64_t local_flag_addr, uint32_t flag_size) {
   HIXL_LOGD(
       "[HixlBatchPutAndGet] HcommReadOnThread start to read remote flag, flag_size=%u, "
       "local_flag=%lu, remote_flag=%lu",
-      param->flag_size, param->local_flag_addr, param->remote_flag_addr);
+      flag_size, local_flag_addr, param->remote_flag_addr);
   HIXL_CHK_HCCL_RET(
       static_cast<HcclResult>(HcommProxy::ReadOnThread(
-          param->thread, param->channel, reinterpret_cast<void *>(static_cast<uintptr_t>(param->local_flag_addr)),
-          reinterpret_cast<void *>(static_cast<uintptr_t>(param->remote_flag_addr)), param->flag_size)),
+          param->thread, param->channel, reinterpret_cast<void *>(static_cast<uintptr_t>(local_flag_addr)),
+          reinterpret_cast<void *>(static_cast<uintptr_t>(param->remote_flag_addr)), flag_size)),
       "thread:%" PRIu64 ", channel:%" PRIu64 ", dst_addr:%" PRIu64 ", src_addr:%" PRIu64 ", size:%u bytes",
-      param->thread, param->channel, param->local_flag_addr, param->remote_flag_addr, param->flag_size);
+      param->thread, param->channel, local_flag_addr, param->remote_flag_addr, flag_size);
   return SUCCESS;
 }
 
@@ -130,12 +130,41 @@ Status HandleRemoteFlag(const HixlOneSideOpParam *param) {
   if (param->remote_flag_addr == 0) {
     return SUCCESS;
   }
-  return param->use_notify_record == 0 ? ReadRemoteFlag(param) : RecordRemoteNotify(param);
+  // The slot primitive comes first: at the batch boundary the host fence waits for it, and the read into the
+  // host-visible flag below is what stays in the queue after that fence.
+  if (param->use_notify_record != 0U) {
+    HIXL_CHK_STATUS_RET(RecordRemoteNotify(param), "[HixlBatchPutAndGet] record remote notify failed");
+  } else if (param->local_flag_addr != 0U) {
+    HIXL_CHK_STATUS_RET(ReadRemoteFlag(param, param->local_flag_addr, param->flag_size),
+                        "[HixlBatchPutAndGet] read remote flag to local flag failed");
+  }
+  // A pooled final chunk publishes completion through the host-visible flag, which the host polls directly.
+  if (param->host_flag_addr != 0U) {
+    HIXL_CHK_STATUS_RET(ReadRemoteFlag(param, param->host_flag_addr, sizeof(uint64_t)),
+                        "[HixlBatchPutAndGet] read remote flag to host flag failed");
+  }
+  return SUCCESS;
+}
+
+// Kernel args backed by host-mapped memory are reached across the host-device link, so the param is read once
+// and the descriptors are pulled into local memory in one copy instead of one access per field.
+void LoadKernelArgsToLocal(const HixlOneSideOpParam *remote, HixlOneSideOpParam &local,
+                           std::vector<HixlOneSideOpDesc> &descs) {
+  local = *remote;
+  if (local.args_on_host) {
+    const auto *op_list = reinterpret_cast<const HixlOneSideOpDesc *>(static_cast<uintptr_t>(local.op_desc_list_addr));
+    descs.assign(op_list, op_list + local.list_num);
+    local.op_desc_list_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(descs.data()));
+  }
 }
 
 Status HixlBatchTransfer(bool is_read, const HixlOneSideOpParam *param) {
   HIXL_LOGD("[HixlBatchPutAndGet] HixlBatchTransfer %s start.", is_read ? "read" : "write");
   HIXL_CHK_STATUS_RET(ValidateBatchTransferParam(param), "[HixlBatchPutAndGet] validate param failed");
+  HixlOneSideOpParam local_param{};
+  std::vector<HixlOneSideOpDesc> local_descs;
+  LoadKernelArgsToLocal(param, local_param, local_descs);
+  param = &local_param;
   auto ctx = TransferContextManager::Instance().Get(param->thread);
   HIXL_CHK_BOOL_RET_STATUS(ctx != nullptr && ctx->GetState() == TRANSFER_THREAD_STATE_INITIALIZED, FAILED,
                            "[HixlBatchPutAndGet] transfer context unavailable, thread:%lu",

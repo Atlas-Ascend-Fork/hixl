@@ -26,7 +26,7 @@
 
 namespace hixl {
 namespace {
-constexpr int32_t kUbMemEndpointPoolDevId = 910270;
+constexpr int32_t kUbMemEndpointPoolDevId = 28;
 
 EndpointDesc MakeEndpoint(CommProtocol protocol, EndpointLocType loc_type) {
   EndpointDesc ep{};

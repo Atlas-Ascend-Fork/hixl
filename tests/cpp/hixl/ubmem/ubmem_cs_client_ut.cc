@@ -52,7 +52,7 @@ extern "C" void ResetThreadLifecycleStats();
 
 namespace hixl {
 namespace {
-constexpr int32_t kUbMemCsClientDevId = 910261;
+constexpr int32_t kUbMemCsClientDevId = 8;
 constexpr uint32_t kUbMemCsClientPort = 26661U;
 constexpr const char *kSingleSlotPoolConfig = R"({"comm_resource_config.max_active_channels":1})";
 constexpr const char *kUbMemMemcpyModeConfig =
@@ -61,6 +61,30 @@ constexpr const char *kUbMemMemcpyModeConfig =
 class UbMemCsAclStub : public endpoint_test::MockAclRuntimeStub {
  public:
   enum class SubmissionEvent { kDataCopy, kKernelLaunch, kNotifyRecord, kHostFlagCopy };
+
+  aclrtContext CurrentContext() {
+    aclrtContext context = nullptr;
+    (void)llm::AclRuntimeStub::aclrtGetCurrentContext(&context);
+    return context;
+  }
+
+  void ClearContextRecords() {
+    malloc_host_contexts_.clear();
+    malloc_contexts_.clear();
+    memcpy_contexts_.clear();
+    memcpy_async_contexts_.clear();
+    launch_contexts_.clear();
+  }
+
+  aclError aclrtMallocHost(void **host_ptr, size_t size) override {
+    malloc_host_contexts_.emplace_back(CurrentContext());
+    return llm::AclRuntimeStub::aclrtMallocHost(host_ptr, size);
+  }
+
+  aclError aclrtMemcpy(void *dst, size_t dest_max, const void *src, size_t count, aclrtMemcpyKind kind) override {
+    memcpy_contexts_.emplace_back(CurrentContext());
+    return llm::AclRuntimeStub::aclrtMemcpy(dst, dest_max, src, count, kind);
+  }
 
   aclError aclrtKernelArgsAppend(aclrtArgsHandle args_handle, void *data, size_t size,
                                  aclrtParamHandle *param_handle) override {
@@ -82,6 +106,7 @@ class UbMemCsAclStub : public endpoint_test::MockAclRuntimeStub {
 
   aclError aclrtMemcpyAsync(void *dst, size_t dest_max, const void *src, size_t src_count, aclrtMemcpyKind kind,
                             aclrtStream stream) override {
+    memcpy_async_contexts_.emplace_back(CurrentContext());
     ++memcpy_async_count_;
     if (kind == ACL_MEMCPY_DEVICE_TO_DEVICE) {
       submission_events_.emplace_back(SubmissionEvent::kDataCopy);
@@ -110,6 +135,7 @@ class UbMemCsAclStub : public endpoint_test::MockAclRuntimeStub {
   }
 
   aclError aclrtMalloc(void **dev_ptr, size_t size, aclrtMemMallocPolicy policy) override {
+    malloc_contexts_.emplace_back(CurrentContext());
     const aclError ret = llm::AclRuntimeStub::aclrtMalloc(dev_ptr, size, policy);
     if (ret == ACL_SUCCESS && dev_ptr != nullptr && *dev_ptr != nullptr) {
       ++malloc_count_;
@@ -142,6 +168,7 @@ class UbMemCsAclStub : public endpoint_test::MockAclRuntimeStub {
 
   aclError aclrtLaunchKernelWithConfig(aclrtFuncHandle function, uint32_t block_dim, aclrtStream stream,
                                        aclrtLaunchKernelCfg *config, aclrtArgsHandle args, void *reserved) override {
+    launch_contexts_.emplace_back(CurrentContext());
     ++kernel_launch_count_;
     submission_events_.emplace_back(SubmissionEvent::kKernelLaunch);
     if (fail_kernel_launch_on_call_ > 0U) {
@@ -215,6 +242,11 @@ class UbMemCsAclStub : public endpoint_test::MockAclRuntimeStub {
   uint32_t kernel_function_lookup_count_{0U};
   std::vector<UbMemAicpuKernelParam> kernel_params_;
   std::vector<SubmissionEvent> submission_events_;
+  std::vector<aclrtContext> malloc_host_contexts_;
+  std::vector<aclrtContext> malloc_contexts_;
+  std::vector<aclrtContext> memcpy_contexts_;
+  std::vector<aclrtContext> memcpy_async_contexts_;
+  std::vector<aclrtContext> launch_contexts_;
 };
 
 class UbMemCsSysApiStub : public hixl_test::SysApiHooks {
@@ -308,6 +340,89 @@ class UbMemCsClientUt : public ::testing::Test {
       *remote_addr = imported.addr;
     }
     return SUCCESS;
+  }
+
+  // Registers the memory of the transfer and returns the context of the TransferPool and the context of a slot,
+  // which must differ.
+  void PrepareTransferMemory(HixlOneSideOpDesc &desc, aclrtContext &pool_ctx, aclrtContext &slot_ctx) {
+    void *remote_addr = nullptr;
+    ASSERT_EQ(ImportOwnRemoteMem(dst_, sizeof(dst_), &remote_addr), SUCCESS);
+    desc.local_buf = src_;
+    desc.remote_buf = remote_addr;
+    desc.len = sizeof(src_);
+    ASSERT_EQ(cli_.mem_store_.RecordMemory(true, remote_addr, sizeof(dst_)), SUCCESS);
+    ASSERT_EQ(cli_.mem_store_.RecordMemory(false, src_, sizeof(src_)), SUCCESS);
+    auto *pool = TransferPool::GetInstance(kUbMemCsClientDevId);
+    ASSERT_NE(pool, nullptr);
+    pool_ctx = pool->GetContext();
+    ASSERT_NE(pool_ctx, nullptr);
+    TransferPool::SlotHandle slot{};
+    ASSERT_EQ(pool->Acquire(&slot), SUCCESS);
+    slot_ctx = slot.ctx;
+    pool->Release(slot);
+    ASSERT_NE(slot_ctx, nullptr);
+    EXPECT_NE(slot_ctx, pool_ctx);
+  }
+
+  // Submits one transfer while the context of the caller is current. An asynchronous transfer leaves a pending
+  // handle whose slot has the context that was passed in.
+  void SubmitTransfer(const HixlOneSideOpDesc &desc, bool async_call, aclrtContext slot_ctx) {
+    if (!async_call) {
+      ASSERT_EQ(cli_.BatchPutSync(&desc, 1U, 1000U), SUCCESS);
+      return;
+    }
+    void *query_handle = nullptr;
+    ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &query_handle), SUCCESS);
+    auto *handle = static_cast<UbMemEngine::UbMemCompleteHandle *>(query_handle);
+    ASSERT_NE(handle, nullptr);
+    ASSERT_NE(handle->slot, nullptr);
+    EXPECT_EQ(handle->slot->ctx, slot_ctx);
+  }
+
+  // The allocations and the synchronous copies of the transfer ran in the context of the pool; the kernel launches
+  // and the asynchronous copies on the slot stream ran in the context of the slot.
+  void CheckContextRecords(aclrtContext pool_ctx, aclrtContext slot_ctx) {
+    ASSERT_FALSE(acl_stub_->malloc_host_contexts_.empty());
+    for (const aclrtContext context : acl_stub_->malloc_host_contexts_) {
+      EXPECT_EQ(context, pool_ctx);
+    }
+    ASSERT_GE(acl_stub_->malloc_contexts_.size(), 2U);
+    for (const aclrtContext context : acl_stub_->malloc_contexts_) {
+      EXPECT_EQ(context, pool_ctx);
+    }
+    ASSERT_FALSE(acl_stub_->memcpy_contexts_.empty());
+    for (const aclrtContext context : acl_stub_->memcpy_contexts_) {
+      EXPECT_EQ(context, pool_ctx);
+    }
+    ASSERT_FALSE(acl_stub_->launch_contexts_.empty());
+    for (const aclrtContext context : acl_stub_->launch_contexts_) {
+      EXPECT_EQ(context, slot_ctx);
+    }
+    ASSERT_FALSE(acl_stub_->memcpy_async_contexts_.empty());
+    for (const aclrtContext context : acl_stub_->memcpy_async_contexts_) {
+      EXPECT_EQ(context, slot_ctx);
+    }
+  }
+
+  // Runs one AICPU transfer from a thread whose current context is neither the one of the TransferPool nor the
+  // one of the slot, and checks where each runtime call of the transfer ran. The caller gets its own context back.
+  void CheckTransferContexts(bool async_call) {
+    HixlOneSideOpDesc desc{};
+    aclrtContext pool_ctx = nullptr;
+    aclrtContext slot_ctx = nullptr;
+    ASSERT_NO_FATAL_FAILURE(PrepareTransferMemory(desc, pool_ctx, slot_ctx));
+
+    aclrtContext previous_ctx = nullptr;
+    ASSERT_EQ(aclrtGetCurrentContext(&previous_ctx), ACL_SUCCESS);
+    const aclrtContext caller_ctx = reinterpret_cast<aclrtContext>(0x1234U);
+    ASSERT_EQ(aclrtSetCurrentContext(caller_ctx), ACL_SUCCESS);
+    acl_stub_->ClearContextRecords();
+    ASSERT_NO_FATAL_FAILURE(SubmitTransfer(desc, async_call, slot_ctx));
+    aclrtContext current_ctx = nullptr;
+    ASSERT_EQ(aclrtGetCurrentContext(&current_ctx), ACL_SUCCESS);
+    EXPECT_EQ(current_ctx, caller_ctx);
+    ASSERT_EQ(aclrtSetCurrentContext(previous_ctx), ACL_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(CheckContextRecords(pool_ctx, slot_ctx));
   }
 
   HixlCSClient cli_;
@@ -659,6 +774,16 @@ TEST_F(UbMemCsClientUt, DeviceAicpuSyncReleasesHandleDeviceMemoryAndSlotOnSucces
   TransferPool::SlotHandle slot{};
   ASSERT_EQ(pool->Acquire(&slot), SUCCESS);
   pool->Release(slot);
+}
+
+TEST_F(UbMemCsClientUt, DeviceAicpuAsyncTransferRunsInPoolAndSlotContexts) {
+  ASSERT_EQ(CreateClient(ENDPOINT_LOC_TYPE_DEVICE), SUCCESS);
+  CheckTransferContexts(true);
+}
+
+TEST_F(UbMemCsClientUt, DeviceAicpuSyncTransferRunsInPoolAndSlotContexts) {
+  ASSERT_EQ(CreateClient(ENDPOINT_LOC_TYPE_DEVICE), SUCCESS);
+  CheckTransferContexts(false);
 }
 
 TEST_F(UbMemCsClientUt, DeviceFinalizeWithPendingHandleAbortsSlotOnce) {

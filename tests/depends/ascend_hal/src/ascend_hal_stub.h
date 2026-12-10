@@ -18,9 +18,12 @@ extern "C" {
 #endif
 
 void AscendHalStubSetHostRegisterRet(int32_t ret);
+void AscendHalStubSetHostRegisterFailBelowSize(uint64_t size);
 void AscendHalStubSetHostUnregisterRet(int32_t ret);
 void AscendHalStubSetMemRegUbSegmentRet(int32_t ret);
 void AscendHalStubSetMemUnRegUbSegmentRet(int32_t ret);
+// Number of successful halHostRegister calls with the given register flag since the last reset.
+uint64_t AscendHalStubGetHostRegisterCountByFlag(uint32_t flag);
 void AscendHalStubReset(void);
 
 #ifdef __cplusplus

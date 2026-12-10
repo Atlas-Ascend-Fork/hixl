@@ -305,6 +305,92 @@ TEST_F(HixlOptionsUTest, ParseGlobalResourceConfigTransferCountRejectsInvalidVal
   }
 }
 
+TEST_F(HixlOptionsUTest, ParseGlobalResourceConfigMaxInflightDescDefaultUnset) {
+  std::map<AscendString, AscendString> options;
+  options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({})";
+  HixlOptions result;
+  ASSERT_EQ(HixlOptions::Parse(options, result), SUCCESS);
+  EXPECT_FALSE(result.GlobalResourceCfg()->transfer_config.max_inflight_desc.has_value());
+}
+
+// The limit is -1 or a multiple of 128 within [128, kMaxInflightDesc]; a quoted decimal string is accepted too.
+TEST_F(HixlOptionsUTest, ParseGlobalResourceConfigMaxInflightDescAcceptsValidValues) {
+  const std::pair<const char *, int32_t> cases[] = {{"-1", kMaxInflightDescDisabled},
+                                                    {"\"819200\"", 819200},
+                                                    {"128", kInflightDescPerSlot},
+                                                    {"42000000", kMaxInflightDesc}};
+  for (const auto &value : cases) {
+    std::map<AscendString, AscendString> options;
+    const std::string config = std::string(R"({"transfer_config.max_inflight_desc":)") + value.first + "}";
+    options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = config.c_str();
+    HixlOptions result;
+    ASSERT_EQ(HixlOptions::Parse(options, result), SUCCESS) << value.first;
+    ASSERT_TRUE(result.GlobalResourceCfg()->transfer_config.max_inflight_desc.has_value()) << value.first;
+    EXPECT_EQ(*result.GlobalResourceCfg()->transfer_config.max_inflight_desc, value.second) << value.first;
+  }
+}
+
+TEST_F(HixlOptionsUTest, ParseGlobalResourceConfigMaxInflightDescRejectsInvalidValues) {
+  // Zero, a negative value other than -1, a value above the limit, and values that are not multiples of 128.
+  for (const char *value :
+       {"0", "-2", "42000001", "42000128", "100", "129", "819201", "1.5", "true", "null", "[]", "{}", "\"invalid\""}) {
+    std::map<AscendString, AscendString> options;
+    const std::string config = std::string(R"({"transfer_config.max_inflight_desc":)") + value + "}";
+    options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = config.c_str();
+    HixlOptions result;
+    EXPECT_EQ(HixlOptions::Parse(options, result), PARAM_INVALID) << value;
+  }
+}
+
+// The CS server and the CS client parse the key through GlobalConfig; both must reject the same invalid values.
+TEST_F(HixlOptionsUTest, GlobalConfigRejectsInvalidMaxInflightDescForServerAndClient) {
+  for (const GlobalConfig::ParseTarget target :
+       {GlobalConfig::ParseTarget::kServer, GlobalConfig::ParseTarget::kClient}) {
+    for (const char *value : {"0", "-2", "42000001", "100", "1.5", "\"invalid\""}) {
+      GlobalConfig config;
+      const std::string json = std::string(R"({"transfer_config.max_inflight_desc":)") + value + "}";
+      EXPECT_EQ(GlobalConfig::Parse(json.c_str(), config, target), PARAM_INVALID) << value;
+    }
+    GlobalConfig disabled;
+    ASSERT_EQ(GlobalConfig::Parse(R"({"transfer_config.max_inflight_desc":-1})", disabled, target), SUCCESS);
+    ASSERT_EQ(disabled.MaxInflightDesc(), std::optional<int32_t>(kMaxInflightDescDisabled));
+  }
+}
+
+TEST_F(HixlOptionsUTest, ParseMaxInflightDescTopLevelOptionReachesServerAndClientConfig) {
+  std::map<AscendString, AscendString> options;
+  options[kGlobalResCfgMaxInflightDesc] = "819200";
+  HixlOptions result;
+  ASSERT_EQ(HixlOptions::Parse(options, result), SUCCESS);
+  ASSERT_TRUE(result.GlobalResourceCfg()->transfer_config.max_inflight_desc.has_value());
+  EXPECT_EQ(*result.GlobalResourceCfg()->transfer_config.max_inflight_desc, 819200);
+  EXPECT_EQ(GetSupportedOptionKeys().count(kGlobalResCfgMaxInflightDesc), 1U);
+
+  // The CS server registers the shared arena ahead of its clients, so the server config carries and accepts the
+  // limit just like the client config.
+  const std::string server_json = SerializeGlobalResourceConfigForServer(*result.GlobalResourceCfg());
+  EXPECT_NE(server_json.find(kGlobalResCfgMaxInflightDesc), std::string::npos);
+  GlobalConfig server;
+  ASSERT_EQ(GlobalConfig::Parse(server_json.c_str(), server, GlobalConfig::ParseTarget::kServer), SUCCESS);
+  ASSERT_TRUE(server.MaxInflightDesc().has_value());
+  EXPECT_EQ(*server.MaxInflightDesc(), 819200);
+
+  const std::string client_json = SerializeGlobalResourceConfigForClient(*result.GlobalResourceCfg(), {}, {});
+  GlobalConfig client;
+  ASSERT_EQ(GlobalConfig::Parse(client_json.c_str(), client, GlobalConfig::ParseTarget::kClient), SUCCESS);
+  ASSERT_TRUE(client.MaxInflightDesc().has_value());
+  EXPECT_EQ(*client.MaxInflightDesc(), 819200);
+}
+
+TEST_F(HixlOptionsUTest, ParseMaxInflightDescTopLevelOptionRejectsInvalidValue) {
+  for (const char *value : {"0", "-2", "42000001", "100", "abc"}) {
+    std::map<AscendString, AscendString> options;
+    options[kGlobalResCfgMaxInflightDesc] = value;
+    HixlOptions result;
+    EXPECT_EQ(HixlOptions::Parse(options, result), PARAM_INVALID) << value;
+  }
+}
+
 TEST_F(HixlOptionsUTest, CalculateTransportQueueDepthHandlesBoundaries) {
   EXPECT_EQ(CalculateTransportQueueDepth(1U), 64U);
   EXPECT_EQ(CalculateTransportQueueDepth(62U), 64U);

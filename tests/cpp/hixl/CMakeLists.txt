@@ -12,6 +12,7 @@ set(HIXL_TEST_FILES
         proxy/aclrt_proxy_ut.cc
         proxy/ascend_hal_proxy_ut.cc
         common/thread_pool_ut.cc
+        common/atomic_slot_bitmap_ut.cc
         common/json_utils_ut.cc
         common/ctrl_msg_plugin_ut.cc
         common/tls/tls_context_ut.cc

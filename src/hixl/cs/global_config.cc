@@ -27,6 +27,7 @@ constexpr int64_t kMaxListenPort = 65535;
 constexpr int64_t kMinActiveChannels = 1;
 constexpr int64_t kMaxActiveChannels = 8192;
 constexpr const char *kMaxTransferCountPerBatchKey = "transfer_config.max_transfer_count_per_batch";
+constexpr const char *kMaxInflightDescKey = "transfer_config.max_inflight_desc";
 constexpr const char *kUbMemMaxCapacity = "fabric_memory.max_capacity";
 constexpr const char *kUbMemStartAddress = "fabric_memory.start_address";
 constexpr const char *kUbMemTaskStreamNum = "fabric_memory.task_stream_num";
@@ -114,25 +115,39 @@ Status ParseRoceConfig(const nlohmann::json &json, CommResourceConfig &config) {
 Status ParseTransferConfig(const nlohmann::json &json, TransferConfigDesc &config, GlobalConfig::ParseTarget target,
                            bool require_hcomm_configurable_transfer) {
   const auto it = json.find(kMaxTransferCountPerBatchKey);
-  if (it == json.end()) {
-    return SUCCESS;
+  if (it != json.end()) {
+    HIXL_CHK_BOOL_RET_STATUS(target != GlobalConfig::ParseTarget::kServer, PARAM_INVALID,
+                             "[GlobalConfig] %s is not supported for Server", kMaxTransferCountPerBatchKey);
+    HIXL_CHK_BOOL_RET_STATUS(!require_hcomm_configurable_transfer || IsHcommConfigurableTransferSupported(),
+                             PARAM_INVALID, "[GlobalConfig] %s requires Hcomm >= 9.2.0", kMaxTransferCountPerBatchKey);
+    HIXL_CHK_BOOL_RET_STATUS((it->is_number_integer() || it->is_number_unsigned()) || it->is_string(), PARAM_INVALID,
+                             "[GlobalConfig] %s must be an integer or decimal integer string",
+                             kMaxTransferCountPerBatchKey);
+    const auto val = JsonToNumber<int64_t>(*it);
+    if (val < 1 || val > static_cast<int64_t>(kMaxTransferCountPerBatch)) {
+      HIXL_LOGE(PARAM_INVALID, "[GlobalConfig] max_transfer_count_per_batch out of range: %ld, must be in [1, %u]", val,
+                kMaxTransferCountPerBatch);
+      return PARAM_INVALID;
+    }
+    config.max_transfer_count_per_batch = static_cast<uint32_t>(val);
+    config.max_transfer_count_per_batch_configured = true;
+    HIXL_LOGI("[GlobalConfig] max_transfer_count_per_batch=%u", config.max_transfer_count_per_batch);
   }
-  HIXL_CHK_BOOL_RET_STATUS(target != GlobalConfig::ParseTarget::kServer, PARAM_INVALID,
-                           "[GlobalConfig] %s is not supported for Server", kMaxTransferCountPerBatchKey);
-  HIXL_CHK_BOOL_RET_STATUS(!require_hcomm_configurable_transfer || IsHcommConfigurableTransferSupported(),
-                           PARAM_INVALID, "[GlobalConfig] %s requires Hcomm >= 9.2.0", kMaxTransferCountPerBatchKey);
-  HIXL_CHK_BOOL_RET_STATUS((it->is_number_integer() || it->is_number_unsigned()) || it->is_string(), PARAM_INVALID,
-                           "[GlobalConfig] %s must be an integer or decimal integer string",
-                           kMaxTransferCountPerBatchKey);
-  const auto val = JsonToNumber<int64_t>(*it);
-  if (val < 1 || val > static_cast<int64_t>(kMaxTransferCountPerBatch)) {
-    HIXL_LOGE(PARAM_INVALID, "[GlobalConfig] max_transfer_count_per_batch out of range: %ld, must be in [1, %u]", val,
-              kMaxTransferCountPerBatch);
-    return PARAM_INVALID;
+
+  // The server registers the shared kernel argument arena ahead of its clients, so both sides accept the key.
+  const auto desc_it = json.find(kMaxInflightDescKey);
+  if (desc_it != json.end()) {
+    HIXL_CHK_BOOL_RET_STATUS((desc_it->is_number_integer() || desc_it->is_number_unsigned()) || desc_it->is_string(),
+                             PARAM_INVALID, "[GlobalConfig] %s must be an integer or decimal integer string",
+                             kMaxInflightDescKey);
+    const auto size = JsonToNumber<int64_t>(*desc_it);
+    HIXL_CHK_BOOL_RET_STATUS(IsValidMaxInflightDesc(size), PARAM_INVALID,
+                             "[GlobalConfig] %s must be %d or a multiple of %d in [%d, %d], got %ld",
+                             kMaxInflightDescKey, kMaxInflightDescDisabled, kInflightDescPerSlot, kInflightDescPerSlot,
+                             kMaxInflightDesc, static_cast<long>(size));
+    config.max_inflight_desc = static_cast<int32_t>(size);
+    HIXL_LOGI("[GlobalConfig] max_inflight_desc=%d", *config.max_inflight_desc);
   }
-  config.max_transfer_count_per_batch = static_cast<uint32_t>(val);
-  config.max_transfer_count_per_batch_configured = true;
-  HIXL_LOGI("[GlobalConfig] max_transfer_count_per_batch=%u", config.max_transfer_count_per_batch);
   return SUCCESS;
 }
 
@@ -276,6 +291,10 @@ uint32_t GlobalConfig::MaxTransferCountPerBatch() const {
 
 bool GlobalConfig::HasMaxTransferCountPerBatch() const {
   return transfer_config_.max_transfer_count_per_batch_configured;
+}
+
+std::optional<int32_t> GlobalConfig::MaxInflightDesc() const {
+  return transfer_config_.max_inflight_desc;
 }
 
 void GlobalConfig::SetDefaultMaxTransferCountPerBatch(uint32_t count) {

@@ -198,7 +198,8 @@ Status HixlClient::TransferSync(const std::vector<TransferOpDesc> &op_descs, Tra
   HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient TransferSync rejected, client is finalized");
   HIXL_DISMISSABLE_GUARD(dump_guard, [this]() { client_handler_->Dump("transfer sync failed", DumpLogLevel::ERROR); });
   Status ret = client_handler_->TransferSync(op_descs, operation, timeout_ms);
-  if (ret == SUCCESS) {
+  if ((ret == SUCCESS) || (ret == RESOURCE_EXHAUSTED)) {
+    // A full pool is a result the caller handles by retrying; the link is fine and there is nothing to dump.
     HIXL_DISMISS_GUARD(dump_guard);
   } else {
     CheckAliveAndLog("transfer sync");
@@ -218,6 +219,11 @@ Status HixlClient::TransferAsync(const std::vector<TransferOpDesc> &op_descs, Tr
   TransferInfo transfer_info = {GetProfStart(prof_type), operation, AscendString()};
   Status ret = client_handler_->TransferAsync(op_descs, operation, req);
   if (ret != SUCCESS) {
+    if (ret == RESOURCE_EXHAUSTED) {
+      // The pool of the link is full and the caller retries once in-flight transfers complete; the link is fine.
+      HIXL_DISMISS_GUARD(dump_guard);
+      return ret;
+    }
     CheckAliveAndLog("transfer async");
   }
   HIXL_CHK_STATUS_RET(ret, "HixlClient TransferAsync failed");

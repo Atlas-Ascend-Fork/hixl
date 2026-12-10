@@ -29,8 +29,24 @@ struct HixlOneSideOpParam {
   uint64_t local_flag_addr;
   uint32_t notify_id;
   uint32_t use_notify_record;
-  uint32_t reserved[18] = {};
+  // Host-visible completion flag of a pooled final chunk. Besides local_flag_addr the kernel also reads the
+  // remote flag into it; 0 leaves it unused.
+  uint64_t host_flag_addr;
+  // 参数包及描述符位于 host 映射到 device 的内存时为 true，kernel 先整体拷贝到本地再访问，避免逐字段跨 host-device
+  // 链路访问。
+  bool args_on_host;
+  uint8_t reserved[63] = {};  // host_flag_addr (8 bytes) comes out of the reserved field.
 };
+
+// host 与 device kernel 之间的内部 ABI：sizeof 必须保持不变。
+static_assert(sizeof(HixlOneSideOpParam) == 128U, "HixlOneSideOpParam ABI must stay 128 bytes.");
+// The 8-byte host_flag_addr stays ahead of the 1-byte args_on_host; the other order leaves 7 bytes of padding.
+static_assert(offsetof(HixlOneSideOpParam, host_flag_addr) == 56U, "host_flag_addr must stay at offset 56.");
+static_assert(offsetof(HixlOneSideOpParam, args_on_host) == 64U, "args_on_host must stay at offset 64.");
+
+// Max descriptors one device kernel launch accepts; the host chunks transfers by it and sizes the pooled
+// argument sets from it.
+constexpr uint32_t kMaxDeviceKernelDescNum = 128U;
 
 enum HixlTransferThreadState : uint32_t {
   TRANSFER_THREAD_STATE_INITIALIZED = 0U,

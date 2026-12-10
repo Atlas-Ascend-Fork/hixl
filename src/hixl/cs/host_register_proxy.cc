@@ -16,48 +16,19 @@
 namespace hixl {
 
 namespace {
-std::map<int32_t, std::shared_ptr<HostRegisterProxy>> g_proxy_instances;
-std::mutex g_proxy_mutex;
+std::array<HostRegisterProxy, kMaxDevPhyId> g_proxies;
 }  // namespace
 
-std::shared_ptr<HostRegisterProxy> HostRegisterProxy::GetOrCreateInstance(uint32_t dev_phy_id) {
-  auto get_proxy = GetInstance(dev_phy_id);
-  if (get_proxy != nullptr) {
-    return get_proxy;
-  }
-  if (dev_phy_id > INT32_MAX) {
-    HIXL_LOGE(PARAM_INVALID, "dev_phy_id=%u is invalid.", dev_phy_id);
+HostRegisterProxy *HostRegisterProxy::GetInstance(uint32_t dev_phy_id) {
+  if (dev_phy_id >= kMaxDevPhyId) {
+    HIXL_LOGE(PARAM_INVALID, "dev_phy_id=%u is invalid, max=%u.", dev_phy_id, kMaxDevPhyId);
     return nullptr;
   }
-  auto dev_phy_id_int = static_cast<int32_t>(dev_phy_id);
-  std::lock_guard<std::mutex> lock(g_proxy_mutex);
-  auto &proxy = g_proxy_instances[dev_phy_id_int];
-  if (proxy != nullptr) {
-    return proxy;
-  }
-  proxy.reset(new (std::nothrow) HostRegisterProxy(dev_phy_id_int));
-  return proxy;
+  return &g_proxies[dev_phy_id];
 }
-
-std::shared_ptr<HostRegisterProxy> HostRegisterProxy::GetInstance(uint32_t dev_phy_id) {
-  if (dev_phy_id > INT32_MAX) {
-    HIXL_LOGE(PARAM_INVALID, "dev_phy_id=%u is invalid.", dev_phy_id);
-    return nullptr;
-  }
-
-  auto dev_phy_id_int = static_cast<int32_t>(dev_phy_id);
-  std::lock_guard<std::mutex> lock(g_proxy_mutex);
-  auto it = g_proxy_instances.find(dev_phy_id_int);
-  if (it != g_proxy_instances.end()) {
-    return it->second;
-  }
-  return nullptr;
-}
-
-HostRegisterProxy::HostRegisterProxy(int32_t dev_phy_id) : dev_phy_id_(dev_phy_id) {}
 
 HostRegisterProxy::~HostRegisterProxy() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::shared_mutex> lock(mutex_);
   for (auto &pair : registered_mems_) {
     void *host_addr = pair.first;
     HIXL_LOGI("host_addr has not been unregistered. host_addr=%p, ref_cnt=%d.", host_addr, pair.second.ref_cnt);
@@ -70,13 +41,13 @@ HostRegisterProxy::~HostRegisterProxy() {
 }
 
 Status HostRegisterProxy::RegisterByDev(uint32_t dev_phy_id, void *host_addr, uint64_t size, void *&device_addr) {
-  auto proxy = GetOrCreateInstance(dev_phy_id);
+  auto proxy = GetInstance(dev_phy_id);
   HIXL_CHECK_NOTNULL(proxy);
   return proxy->Register(host_addr, size, device_addr);
 }
 
 Status HostRegisterProxy::UnregisterByDev(uint32_t dev_phy_id, void *host_addr) {
-  auto proxy = GetOrCreateInstance(dev_phy_id);
+  auto proxy = GetInstance(dev_phy_id);
   HIXL_CHECK_NOTNULL(proxy);
   return proxy->Unregister(host_addr);
 }
@@ -88,7 +59,7 @@ Status HostRegisterProxy::GetRegisteredDeviceAddrByDev(uint32_t dev_phy_id, void
 }
 
 Status HostRegisterProxy::GetRegisteredDeviceAddr(void *host_addr, void *&device_addr) const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   auto it = registered_mems_.find(host_addr);
   if (it != registered_mems_.end()) {
     device_addr = it->second.device_addr;
@@ -100,7 +71,7 @@ Status HostRegisterProxy::GetRegisteredDeviceAddr(void *host_addr, void *&device
 Status HostRegisterProxy::Register(void *host_addr, uint64_t size, void *&device_addr) {
   HIXL_CHECK_NOTNULL(host_addr);
 
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::shared_mutex> lock(mutex_);
   auto it = registered_mems_.find(host_addr);
   if (it != registered_mems_.end()) {
     if (it->second.size != size) {
@@ -129,7 +100,7 @@ Status HostRegisterProxy::Register(void *host_addr, uint64_t size, void *&device
 Status HostRegisterProxy::Unregister(void *host_addr) {
   HIXL_CHECK_NOTNULL(host_addr);
 
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::shared_mutex> lock(mutex_);
   auto it = registered_mems_.find(host_addr);
   if (it == registered_mems_.end()) {
     HIXL_LOGI("Host memory not registered, returning success. host_addr=%p.", host_addr);

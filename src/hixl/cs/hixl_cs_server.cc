@@ -200,8 +200,11 @@ Status HixlCSServer::RegisterDeviceTransFinishedFlag(const std::vector<EndpointP
   hixl::TemporaryRtContext with_context(nullptr);
   auto *pool = TransferPool::GetInstance(dev_id);
   HIXL_CHECK_NOTNULL(pool);
-  HIXL_CHK_STATUS_RET(pool->Initialize(global_config_.MaxActiveChannels().value_or(kDefaultTransferPoolSize)),
-                      "Failed to init TransferPool for CS server, dev_id:%d", dev_id);
+  // The config carries transfer_config.max_inflight_desc, so the server registers the shared kernel argument arena
+  // ahead of its clients.
+  HIXL_CHK_STATUS_RET(
+      pool->Initialize(global_config_.MaxActiveChannels().value_or(kDefaultTransferPoolSize), &global_config_),
+      "Failed to init TransferPool for CS server, dev_id:%d", dev_id);
   HIXL_DISMISSABLE_GUARD(pool_rollback, ([dev_id]() {
                            auto *p = TransferPool::GetInstance(dev_id);
                            if (p != nullptr) {

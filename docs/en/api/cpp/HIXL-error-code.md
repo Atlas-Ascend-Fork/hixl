@@ -29,4 +29,4 @@ The error codes are described below.
 | NOTIFY_FAILED | Notification failed | No | Reserved error code; currently not returned. |
 | UNSUPPORTED | Unsupported parameter or API | Yes | Check the API return information to determine whether the current configuration or feature is supported. If unsupported, use supported parameters or APIs. |
 | FAILED | General failure | No | Preserve the environment, obtain the Host/Device logs, and back them up. |
-| RESOURCE_EXHAUSTED | Resources exhausted; currently includes only stream resources. | Yes | Retry after resources are released. |
+| RESOURCE_EXHAUSTED | Resources exhausted; currently includes stream resources and the transfer descriptor cache pool. | Yes | Retry after resources are released. |

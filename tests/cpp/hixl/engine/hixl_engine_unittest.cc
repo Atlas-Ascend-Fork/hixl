@@ -1509,6 +1509,17 @@ TEST_F(HixlEngineTest, TestInitializeAutoGenerateForV3FillsDeviceInfo) {
   engine.Finalize();
 }
 
+// Counts the ERROR level records of the run log, to check that an expected result is not reported as an error.
+class ErrorCountingSlogStub : public llm::SlogStub {
+ public:
+  void Log(int module_id, int level, const char *fmt, va_list args) override {
+    if (level == DLOG_ERROR) {
+      ++error_count_;
+    }
+  }
+  uint32_t error_count_{0U};
+};
+
 class MockClientHandler : public IClientHandler {
  public:
   Status Connect(uint32_t) override {
@@ -1523,11 +1534,16 @@ class MockClientHandler : public IClientHandler {
     return deregister_ret;
   }
   Status TransferAsync(const std::vector<TransferOpDesc> &, TransferOp, TransferReq &) override {
-    return SUCCESS;
+    ++transfer_async_calls;
+    return transfer_async_ret;
   }
+  Status transfer_async_ret = SUCCESS;
+  uint32_t transfer_async_calls = 0U;
   Status TransferSync(const std::vector<TransferOpDesc> &, TransferOp, uint32_t) override {
+    ++transfer_sync_calls;
     return SUCCESS;
   }
+  uint32_t transfer_sync_calls = 0U;
   Status GetTransferStatus(const TransferReq &req, TransferStatus &status) override {
     auto it = status_by_req.find(req);
     if (it == status_by_req.end()) {
@@ -2784,4 +2800,59 @@ TEST_F(HixlEngineTest, UbMemCrossSuperPodKeepsUbmemWhenRoceDeviceMissing) {
   engine.Finalize();
 }
 
+// A full pool comes back to the caller as RESOURCE_EXHAUSTED and nothing else happens: the link stays up and
+// nothing is logged as an error, so the caller retries once in-flight transfers complete.
+TEST_F(HixlEngineTest, TransferAsyncKeepsTheLinkWhenThePoolIsExhausted) {
+  HixlEngine engine("127.0.0.1");
+  CreateAndInitEngine(engine, options1);
+  auto handler = std::make_unique<MockClientHandler>();
+  handler->transfer_async_ret = RESOURCE_EXHAUSTED;
+  const ClientPtr link = CreateMockClient(std::move(handler));
+  engine.client_manager_.clients_["127.0.0.1:26300"] = link;
+  // With automatic connections a failed transfer tears its link down; an exhausted pool must not.
+  engine.auto_connect_ = true;
+  auto slog = std::make_shared<ErrorCountingSlogStub>();
+  llm::SlogStub::SetInstance(slog);
+
+  int32_t payload = 0;
+  const TransferOpDesc desc{reinterpret_cast<uintptr_t>(&payload), reinterpret_cast<uintptr_t>(&payload),
+                            sizeof(payload)};
+  const std::vector<TransferOpDesc> descs = {desc};
+  TransferReq req = nullptr;
+  EXPECT_EQ(engine.TransferAsync(AscendString("127.0.0.1:26300"), WRITE, descs, TransferArgs{}, req),
+            RESOURCE_EXHAUSTED);
+  EXPECT_EQ(slog->error_count_, 0U);
+  EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), link);
+
+  // Any other failure still tears the link down and is reported as an error.
+  static_cast<MockClientHandler *>(link->client_handler_.get())->transfer_async_ret = FAILED;
+  EXPECT_EQ(engine.TransferAsync(AscendString("127.0.0.1:26300"), WRITE, descs, TransferArgs{}, req), FAILED);
+  EXPECT_GE(slog->error_count_, 1U);
+  EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), nullptr);
+  llm::SlogStub::SetInstance(nullptr);
+  engine.Finalize();
+}
+// The engine does not switch context for a transfer on an existing link: the CS layer runs the transfer in the
+// context of its slot. Through a handler that never switches context, neither transfer interface switches.
+TEST_F(HixlEngineTest, TransferOnExistingLinkDoesNotSwitchContext) {
+  HixlEngine engine("127.0.0.1");
+  CreateAndInitEngine(engine, options1);
+  const ClientPtr link = CreateMockClient();
+  engine.client_manager_.clients_["127.0.0.1:26300"] = link;
+  auto *raw_handler = static_cast<MockClientHandler *>(link->client_handler_.get());
+  ASSERT_NE(raw_handler, nullptr);
+  int32_t payload = 0;
+  const TransferOpDesc desc{reinterpret_cast<uintptr_t>(&payload), reinterpret_cast<uintptr_t>(&payload),
+                            sizeof(payload)};
+  const std::vector<TransferOpDesc> descs = {desc};
+  TransferReq req = nullptr;
+  const int32_t set_calls_before = acl_stub_->set_current_context_calls_;
+  EXPECT_EQ(engine.TransferAsync(AscendString("127.0.0.1:26300"), WRITE, descs, TransferArgs{}, req), SUCCESS);
+  EXPECT_EQ(engine.TransferSync(AscendString("127.0.0.1:26300"), WRITE, descs, kTimeOut), SUCCESS);
+  // Both transfers reached the handler of the link; returning before it would keep the context untouched as well.
+  EXPECT_EQ(raw_handler->transfer_async_calls, 1U);
+  EXPECT_EQ(raw_handler->transfer_sync_calls, 1U);
+  EXPECT_EQ(acl_stub_->set_current_context_calls_, set_calls_before);
+  engine.Finalize();
+}
 }  // namespace hixl

@@ -13,7 +13,10 @@
 #include <cstdint>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <securec.h>
@@ -27,7 +30,9 @@
 #include "depends/sys_api/src/sys_api_wrap.h"
 #include "depends/runtime/src/runtime_stub.h"
 #include "engine/test_mmpa_utils.h"
+#include "cs/global_config.h"
 #include "cs/hcomm_channel.h"
+#include "cs/transfer_kernel_args_pool.h"
 #include "cs/transfer_pool.cc"  // Keep access to process-local callback state inside the UT translation unit.
 #include "cs/ubmem/ubmem_channel.h"
 #include "gtest/gtest.h"
@@ -40,10 +45,11 @@ extern "C" void ResetThreadLifecycleStats();
 namespace hixl {
 namespace {
 
-// Use distinctive device IDs so the process-wide pool is not shared with unrelated tests.
-constexpr int32_t kTransferPoolUtDevId = 910246;
-constexpr int32_t kTransferPoolKernelDevId = 910247;
-constexpr int32_t kTransferPoolNotifyDevId = 910248;
+// Distinctive device IDs keep the process-wide pools of these tests apart from each other. TransferPool::GetInstance
+// only accepts IDs below 32; IDs 0 to 7 are left to the tests that run on the default device of the ACL stub.
+constexpr int32_t kTransferPoolUtDevId = 8;
+constexpr int32_t kTransferPoolKernelDevId = 9;
+constexpr int32_t kTransferPoolNotifyDevId = 10;
 
 class CountingAclRuntimeStub : public llm::AclRuntimeStub {
  public:
@@ -74,10 +80,22 @@ class CountingAclRuntimeStub : public llm::AclRuntimeStub {
     return llm::AclRuntimeStub::aclrtMemcpy(dst, dest_max, src, count, kind);
   }
 
+  aclError aclrtMalloc(void **dev_ptr, size_t size, aclrtMemMallocPolicy policy) override {
+    ++malloc_count_;
+    return llm::AclRuntimeStub::aclrtMalloc(dev_ptr, size, policy);
+  }
+
+  aclError aclrtFree(void *dev_ptr) override {
+    ++free_count_;
+    return llm::AclRuntimeStub::aclrtFree(dev_ptr);
+  }
+
   uint32_t load_count_{0U};
   uint32_t unload_count_{0U};
   uint32_t sync_entry_h2d_count_{0U};
   uint32_t sync_state_d2h_count_{0U};
+  uint32_t malloc_count_{0U};
+  uint32_t free_count_{0U};
   std::vector<std::string> func_names_{};
 };
 
@@ -91,6 +109,38 @@ class SocNameAclRuntimeStub : public llm::AclRuntimeStub {
 
  private:
   std::string soc_name_;
+};
+
+// The shared-memory mapping side of a kDefault SoC follows the host-device link, which tests select per
+// device this way instead of relying on the SoC name. The SoC name is still settable because the host
+// exception route keeps deriving from it. A negative connect type makes the stub fail the query, the way
+// drivers without the attribute do.
+class ConnectTypeAclRuntimeStub : public llm::AclRuntimeStub {
+ public:
+  explicit ConnectTypeAclRuntimeStub(int64_t connect_type, const char *soc_name = "Ascend950A")
+      : connect_type_(connect_type), soc_name_(soc_name) {}
+
+  const char *aclrtGetSocName() override {
+    return soc_name_;
+  }
+
+  aclError aclrtGetDeviceInfo(uint32_t deviceId, aclrtDevAttr attr, int64_t *value) override {
+    if (attr == ACL_DEV_ATTR_HD_CONNECT_TYPE) {
+      ++link_query_count_;
+      if (connect_type_ < 0) {
+        return ACL_ERROR_INVALID_PARAM;
+      }
+      *value = connect_type_;
+      return ACL_SUCCESS;
+    }
+    return llm::AclRuntimeStub::aclrtGetDeviceInfo(deviceId, attr, value);
+  }
+
+  uint32_t link_query_count_{0U};
+
+ private:
+  int64_t connect_type_;
+  const char *soc_name_;
 };
 
 class SyncEntryCaptureAclRuntimeStub : public llm::AclRuntimeStub {
@@ -131,16 +181,64 @@ class SyncParamCaptureAclRuntimeStub : public llm::AclRuntimeStub {
   const char *soc_name_{"Ascend950A"};
 };
 
-constexpr int32_t kTransferPoolA2DevId = 910250;
-constexpr int32_t kTransferPoolA5DevId = 910251;
-constexpr int32_t kTransferPoolSyncEntryDevId = 910252;
-constexpr int32_t kTransferPoolHostRegFailDevId = 910253;
-constexpr int32_t kTransferPoolInitFailDevId = 910254;
-constexpr int32_t kTransferPoolSkipHcommDevId = 910255;
-constexpr int32_t kTransferPoolHostExcDevId = 910256;
-constexpr int32_t kTransferPoolHostExcBDevId = 910257;
-constexpr int32_t kTransferPoolFlagLifecycleDevId = 910259;
-constexpr int32_t kTransferPoolSyncParamDevId = 910261;
+// Fails one launch of the transfer context sync kernel, which is how a failed batch DELETE or ADD of the slot
+// contexts is injected into a thread rebuild.
+class SyncLaunchFailureAclRuntimeStub : public llm::AclRuntimeStub {
+ public:
+  aclError aclrtLaunchKernelWithConfig(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
+                                       aclrtLaunchKernelCfg *config, aclrtArgsHandle argsHandle,
+                                       void *reserved) override {
+    ++launch_count_;
+    if (launch_count_ == fail_on_launch_) {
+      return ACL_ERROR_FAILURE;
+    }
+    return llm::AclRuntimeStub::aclrtLaunchKernelWithConfig(funcHandle, blockDim, stream, config, argsHandle, reserved);
+  }
+
+  uint32_t fail_on_launch_{0U};
+  uint32_t launch_count_{0U};
+};
+
+constexpr int32_t kTransferPoolA2DevId = 11;
+constexpr int32_t kTransferPoolA5DevId = 12;
+constexpr int32_t kTransferPoolA5PcieDevId = 19;
+constexpr int32_t kTransferPoolSyncEntryDevId = 13;
+constexpr int32_t kTransferPoolHostRegFailDevId = 14;
+constexpr int32_t kTransferPoolInitFailDevId = 15;
+constexpr int32_t kTransferPoolSkipHcommDevId = 16;
+constexpr int32_t kTransferPoolHostExcDevId = 17;
+constexpr int32_t kTransferPoolHostExcBDevId = 18;
+constexpr int32_t kTransferPoolFlagLifecycleDevId = 20;
+constexpr int32_t kTransferPoolSyncParamDevId = 21;
+constexpr int32_t kTransferPoolLaunchBufferDevId = 22;
+constexpr int32_t kTransferPoolKernelArgsDevId = 23;
+constexpr int32_t kTransferPoolKernelArgsDisabledDevId = 24;
+constexpr int32_t kTransferPoolKernelArgsFirstSizeDevId = 25;
+constexpr int32_t kTransferPoolKernelArgsInitFailDevId = 26;
+constexpr int32_t kTransferPoolKernelArgsRegFailDevId = 27;
+constexpr int32_t kTransferPoolConcurrentCreateDevId = 29;
+constexpr int32_t kTransferPoolLockFreeDevId = 30;
+constexpr int32_t kTransferPoolHostExcConcurrentDevId = 31;
+
+// One kernel argument slot holds a param plus kMaxDeviceKernelDescNum descriptors, which is how the arenas of
+// the tests below are divided.
+constexpr uint32_t kSlotBytes = sizeof(HixlOneSideOpParam) + kMaxDeviceKernelDescNum * sizeof(HixlOneSideOpDesc);
+// A small explicit arena of 327 slots, the size the earlier 1 MB configuration produced.
+constexpr int32_t kSmallArenaDesc = 327U * kInflightDescPerSlot;
+constexpr uint32_t kSmallArenaSlotCount = static_cast<uint32_t>(kSmallArenaDesc / kInflightDescPerSlot);
+// A large arena (6400 slots) for the cases that only need a registered pool.
+constexpr int32_t kLargeArenaDesc = 819200;
+
+// A client configuration whose transfer_config.max_inflight_desc is the given value, or absent for std::nullopt.
+GlobalConfig MakeInflightDescConfig(std::optional<int32_t> max_inflight_desc) {
+  GlobalConfig config;
+  if (max_inflight_desc.has_value()) {
+    const std::string json =
+        std::string(R"({"transfer_config.max_inflight_desc":)") + std::to_string(*max_inflight_desc) + "}";
+    EXPECT_EQ(GlobalConfig::Parse(json.c_str(), config, GlobalConfig::ParseTarget::kClient), SUCCESS);
+  }
+  return config;
+}
 
 class HostExcAbortCountingAclRuntimeStub : public llm::AclRuntimeStub {
  public:
@@ -246,11 +344,29 @@ class TransferPoolTest : public ::testing::Test {
 
   static void FinalizePools() {
     SetUnregisterHostExceptionResult(0);
-    for (const int32_t device_id :
-         {kTransferPoolUtDevId, kTransferPoolKernelDevId, kTransferPoolNotifyDevId, kTransferPoolA2DevId,
-          kTransferPoolA5DevId, kTransferPoolSyncEntryDevId, kTransferPoolHostRegFailDevId, kTransferPoolInitFailDevId,
-          kTransferPoolSkipHcommDevId, kTransferPoolHostExcDevId, kTransferPoolHostExcBDevId,
-          kTransferPoolFlagLifecycleDevId, kTransferPoolSyncParamDevId}) {
+    for (const int32_t device_id : {kTransferPoolUtDevId,
+                                    kTransferPoolKernelDevId,
+                                    kTransferPoolNotifyDevId,
+                                    kTransferPoolA2DevId,
+                                    kTransferPoolA5DevId,
+                                    kTransferPoolA5PcieDevId,
+                                    kTransferPoolSyncEntryDevId,
+                                    kTransferPoolHostRegFailDevId,
+                                    kTransferPoolInitFailDevId,
+                                    kTransferPoolSkipHcommDevId,
+                                    kTransferPoolHostExcDevId,
+                                    kTransferPoolHostExcBDevId,
+                                    kTransferPoolFlagLifecycleDevId,
+                                    kTransferPoolSyncParamDevId,
+                                    kTransferPoolLaunchBufferDevId,
+                                    kTransferPoolKernelArgsDevId,
+                                    kTransferPoolKernelArgsDisabledDevId,
+                                    kTransferPoolKernelArgsFirstSizeDevId,
+                                    kTransferPoolKernelArgsInitFailDevId,
+                                    kTransferPoolKernelArgsRegFailDevId,
+                                    kTransferPoolConcurrentCreateDevId,
+                                    kTransferPoolLockFreeDevId,
+                                    kTransferPoolHostExcConcurrentDevId}) {
       auto *pool = TransferPool::GetInstance(device_id);
       if (pool != nullptr) {
         pool->Finalize();
@@ -266,6 +382,47 @@ class TransferPoolTest : public ::testing::Test {
   bool saved_host_registered_{false};
   uint32_t saved_host_ref_cnt_{0U};
 };
+
+TEST_F(TransferPoolTest, GetInstanceRejectsDeviceIdOutsideSupportedRange) {
+  // One server has at most 32 devices; any other ID is a configuration error and gets no pool.
+  EXPECT_EQ(TransferPool::GetInstance(-1), nullptr);
+  EXPECT_EQ(TransferPool::GetInstance(32), nullptr);
+  EXPECT_EQ(TransferPool::GetInstance(910250), nullptr);
+
+  // Valid IDs resolve to one pool per device that stays the same across calls.
+  auto *first = TransferPool::GetInstance(kTransferPoolUtDevId);
+  auto *second = TransferPool::GetInstance(kTransferPoolKernelDevId);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(TransferPool::GetInstance(kTransferPoolUtDevId), first);
+  EXPECT_NE(first, second);
+}
+
+// The pool of a device is created without any lock: concurrent first callers race for the slot and must all end
+// up with the one instance that won.
+TEST_F(TransferPoolTest, GetInstanceCreatesOnePoolPerDeviceUnderConcurrentFirstAccess) {
+  constexpr uint32_t kThreads = 8U;
+  std::atomic<bool> start{false};
+  std::vector<TransferPool *> results(kThreads, nullptr);
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (uint32_t t = 0U; t < kThreads; ++t) {
+    threads.emplace_back([&start, &results, t]() {
+      while (!start.load(std::memory_order_acquire)) {
+      }
+      results[t] = TransferPool::GetInstance(kTransferPoolConcurrentCreateDevId);
+    });
+  }
+  start.store(true, std::memory_order_release);
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  ASSERT_NE(results.front(), nullptr);
+  for (const TransferPool *pool : results) {
+    EXPECT_EQ(pool, results.front());
+  }
+  EXPECT_EQ(TransferPool::GetInstance(kTransferPoolConcurrentCreateDevId), results.front());
+}
 
 TEST_F(TransferPoolTest, InitializeRejectsZeroAndOverMaxPoolSize) {
   auto *pool = TransferPool::GetInstance(kTransferPoolUtDevId);
@@ -770,8 +927,14 @@ TEST_F(TransferPoolTest, ErrFlagClearedAcrossAbort) {
   pool->Finalize();
 }
 
-TEST_F(TransferPoolTest, ErrFlagOnA5UsesHostMappedPath) {
-  llm::AclRuntimeStub::SetInstance(std::make_shared<SocNameAclRuntimeStub>("Ascend950A"));
+// Register flags of halHostRegister: 2 = DEV_SVM_MAP_HOST (block owned by the device), 3 =
+// HOST_MEM_MAP_DEV_PCIE_TH (block owned by the host).
+constexpr uint32_t kRegFlagDevSvmMapHost = 2U;
+constexpr uint32_t kRegFlagHostMemMapDevPcieTh = 3U;
+
+TEST_F(TransferPoolTest, ErrFlagOnUbAttachedA5UsesHostMappedPath) {
+  llm::AclRuntimeStub::SetInstance(
+      std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_UB, "Ascend950A"));
   auto *pool = TransferPool::GetInstance(kTransferPoolA5DevId);
   ASSERT_NE(pool, nullptr);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
@@ -782,11 +945,15 @@ TEST_F(TransferPoolTest, ErrFlagOnA5UsesHostMappedPath) {
     EXPECT_NE(slot.err_flag_host_addr, nullptr);
     EXPECT_NE(slot.err_flag_dev_addr, 0U);
   }
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
   pool->Finalize();
 }
 
-TEST_F(TransferPoolTest, ErrFlagOnA2UsesDeviceMappedPath) {
-  llm::AclRuntimeStub::SetInstance(std::make_shared<SocNameAclRuntimeStub>("Ascend910B1"));
+// A2/A3 drivers reject the link type query, so Gen1/Gen2 must decide from the SoC alone and never ask.
+TEST_F(TransferPoolTest, ErrFlagOnA2UsesDeviceMappedPathWithoutLinkQuery) {
+  auto acl_stub = std::make_shared<ConnectTypeAclRuntimeStub>(-1, "Ascend910B1");
+  llm::AclRuntimeStub::SetInstance(acl_stub);
   auto *pool = TransferPool::GetInstance(kTransferPoolA2DevId);
   ASSERT_NE(pool, nullptr);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
@@ -800,6 +967,49 @@ TEST_F(TransferPoolTest, ErrFlagOnA2UsesDeviceMappedPath) {
   // Host VA comes from DEV_SVM_MAP_HOST mapping; writable from host side.
   *slots[0].err_flag_host_addr = 1U;
   EXPECT_EQ(*slots[0].err_flag_host_addr, 1U);
+  EXPECT_EQ(acl_stub->link_query_count_, 0U);
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  pool->Finalize();
+}
+
+// Within kDefault only a positive PCIe report moves the block to the device: a PCIe-attached A5 board
+// behaves like A2/A3.
+TEST_F(TransferPoolTest, ErrFlagOnPcieAttachedA5UsesDeviceMappedPath) {
+  llm::AclRuntimeStub::SetInstance(
+      std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_PCIE, "Ascend950A"));
+  auto *pool = TransferPool::GetInstance(kTransferPoolA5PcieDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(2U), SUCCESS);
+  std::vector<TransferPool::SlotHandle> slots;
+  ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
+  ASSERT_EQ(slots.size(), 2U);
+  for (const auto &slot : slots) {
+    EXPECT_NE(slot.err_flag_host_addr, nullptr);
+    EXPECT_NE(slot.err_flag_dev_addr, 0U);
+  }
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  pool->Finalize();
+}
+
+// A kDefault SoC whose driver cannot report the link keeps the host-mapped block instead of failing.
+TEST_F(TransferPoolTest, ErrFlagOnA5WithoutLinkReportUsesHostMappedPath) {
+  auto acl_stub = std::make_shared<ConnectTypeAclRuntimeStub>(-1, "Ascend950A");
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolA5DevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(2U), SUCCESS);
+  std::vector<TransferPool::SlotHandle> slots;
+  ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
+  ASSERT_EQ(slots.size(), 2U);
+  for (const auto &slot : slots) {
+    EXPECT_NE(slot.err_flag_host_addr, nullptr);
+    EXPECT_NE(slot.err_flag_dev_addr, 0U);
+  }
+  EXPECT_EQ(acl_stub->link_query_count_, 1U);
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
   pool->Finalize();
 }
 
@@ -888,10 +1098,13 @@ TEST_F(TransferPoolTest, SyncParamDisablesHostExceptionWhenUnsupported) {
 
 TEST_F(TransferPoolTest, ErrFlagHostRegisterFailStillInitializes) {
   llm::AclRuntimeStub::SetInstance(std::make_shared<SocNameAclRuntimeStub>("Ascend950A"));
-  AscendHalStubSetHostRegisterRet(-1);
+  const GlobalConfig limit_config = MakeInflightDescConfig(819200);
+  // Fail only the small err-flag mapping; the kernel argument arena is much larger and must still register.
+  AscendHalStubSetHostRegisterFailBelowSize(1024U * 1024U);
   auto *pool = TransferPool::GetInstance(kTransferPoolHostRegFailDevId);
   ASSERT_NE(pool, nullptr);
-  ASSERT_EQ(pool->Initialize(2U), SUCCESS);
+  ASSERT_EQ(pool->Initialize(2U, &limit_config), SUCCESS);
+  EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
 
   std::vector<TransferPool::SlotHandle> slots;
   ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
@@ -1092,6 +1305,700 @@ TEST_F(TransferPoolTest, HostExceptionCallbackRegistrationIsReentrancySafe) {
   EXPECT_NE(GetRegisteredHostExceptionCallback(), nullptr);
 
   ClearRegisterHostExceptionReentrantInfo();
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolAcquireRelease) {
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  ASSERT_EQ(pool.Initialize(kLargeArenaDesc), SUCCESS);
+
+  HixlOneSideOpDesc descs[2]{};
+  descs[0].len = 8U;
+  descs[1].len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 2U;
+
+  TransferKernelArgsBuffer first{};
+  void *first_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(descs, 2U, param, first, first_dev), SUCCESS);
+  ASSERT_NE(first_dev, nullptr);
+  pool.Release(first);
+  // A released buffer is empty, so handing it back again must not return its slot to the free list twice.
+  EXPECT_NO_THROW(pool.Release(first));
+
+  TransferKernelArgsBuffer second{};
+  void *second_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(descs, 2U, param, second, second_dev), SUCCESS);
+  EXPECT_EQ(second_dev, first_dev);
+  // The doubly released slot must not be handed out again while second still owns it.
+  TransferKernelArgsBuffer third{};
+  void *third_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(descs, 2U, param, third, third_dev), SUCCESS);
+  EXPECT_NE(third_dev, second_dev);
+  pool.Release(second);
+  pool.Release(third);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolMovedFromPooledBufferStaysBorrowed) {
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  ASSERT_EQ(pool.Initialize(kLargeArenaDesc), SUCCESS);
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  TransferKernelArgsBuffer source{};
+  void *source_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(&desc, 1U, param, source, source_dev), SUCCESS);
+  TransferKernelArgsBuffer owner = std::move(source);
+  // A moved-from buffer is empty, so releasing it must not hand the slot back while owner still holds it.
+  pool.Release(source);
+  TransferKernelArgsBuffer other{};
+  void *other_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(&desc, 1U, param, other, other_dev), SUCCESS);
+  EXPECT_NE(other_dev, source_dev);
+  pool.Release(owner);
+  pool.Release(other);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolMovedFromTemporaryBufferIsReleasedOnce) {
+  auto acl_stub = std::make_shared<CountingAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  // An arena disabled by transfer_config.max_inflight_desc takes the runtime path for every borrow.
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  ASSERT_EQ(pool.Initialize(kMaxInflightDescDisabled), SUCCESS);
+  ASSERT_FALSE(pool.Enabled());
+  const uint32_t free_count_before = acl_stub->free_count_;
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  TransferKernelArgsBuffer source{};
+  void *source_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(&desc, 1U, param, source, source_dev), SUCCESS);
+  TransferKernelArgsBuffer moved = std::move(source);
+  pool.Release(source);
+  pool.Release(moved);
+
+  TransferKernelArgsBuffer assign_source{};
+  void *assign_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(&desc, 1U, param, assign_source, assign_dev), SUCCESS);
+  TransferKernelArgsBuffer assigned;
+  assigned = std::move(assign_source);
+  pool.Release(assign_source);
+  pool.Release(assigned);
+  // Each temporary buffer is freed exactly once; the moved-from buffers release nothing.
+  EXPECT_EQ(acl_stub->free_count_ - free_count_before, 2U);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolRejectsOversizedDescriptorBatch) {
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  ASSERT_EQ(pool.Initialize(kLargeArenaDesc), SUCCESS);
+
+  HixlOneSideOpDesc descs[kMaxDeviceKernelDescNum]{};
+  HixlOneSideOpParam param{};
+  param.list_num = kMaxDeviceKernelDescNum + 1U;
+  TransferKernelArgsBuffer buffer{};
+  void *param_dev = nullptr;
+  // The count is validated before any descriptor is read, so the array is never indexed past its end.
+  EXPECT_EQ(pool.Acquire(descs, kMaxDeviceKernelDescNum + 1U, param, buffer, param_dev), PARAM_INVALID);
+  EXPECT_EQ(param_dev, nullptr);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolRuntimePathWhenArenaDisabled) {
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  ASSERT_EQ(pool.Initialize(kMaxInflightDescDisabled), SUCCESS);
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  TransferKernelArgsBuffer buffer{};
+  void *param_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(&desc, 1U, param, buffer, param_dev), SUCCESS);
+  ASSERT_NE(param_dev, nullptr);
+  // The temporary buffer is device memory, so the kernel must read it in place.
+  EXPECT_FALSE(static_cast<const HixlOneSideOpParam *>(param_dev)->args_on_host);
+  pool.Release(buffer);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolExhaustedReturnsResourceExhausted) {
+  auto acl_stub = std::make_shared<CountingAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  // An explicitly sized 1 MB arena is strict: every slot can be borrowed, but nothing beyond that.
+  ASSERT_EQ(pool.Initialize(kSmallArenaDesc), SUCCESS);
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  const uint32_t malloc_count_before = acl_stub->malloc_count_;
+  std::vector<TransferKernelArgsBuffer> buffers(kSmallArenaSlotCount);
+  for (auto &buffer : buffers) {
+    void *param_dev = nullptr;
+    ASSERT_EQ(pool.Acquire(&desc, 1U, param, buffer, param_dev), SUCCESS);
+    ASSERT_NE(param_dev, nullptr);
+  }
+  // The explicitly sized pool must not silently spill to the runtime memcpy path when it runs dry.
+  TransferKernelArgsBuffer overflow{};
+  void *overflow_dev = nullptr;
+  EXPECT_EQ(pool.Acquire(&desc, 1U, param, overflow, overflow_dev), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(overflow_dev, nullptr);
+  EXPECT_EQ(acl_stub->malloc_count_, malloc_count_before);
+
+  // Releasing a slot lets the next borrow stay on the pooled path without touching the runtime allocator.
+  pool.Release(buffers.front());
+  TransferKernelArgsBuffer reused{};
+  void *reused_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(&desc, 1U, param, reused, reused_dev), SUCCESS);
+  EXPECT_EQ(acl_stub->malloc_count_, malloc_count_before);
+  pool.Release(buffers.back());
+  pool.Release(reused);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolDisabledUsesRuntimePath) {
+  auto acl_stub = std::make_shared<CountingAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  ASSERT_EQ(pool.Initialize(kMaxInflightDescDisabled), SUCCESS);
+  ASSERT_FALSE(pool.Enabled());
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  const uint32_t malloc_count_before = acl_stub->malloc_count_;
+  TransferKernelArgsBuffer buffer{};
+  void *param_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(&desc, 1U, param, buffer, param_dev), SUCCESS);
+  ASSERT_NE(param_dev, nullptr);
+  // A disabled pool always takes the runtime memcpy path and can never report exhaustion.
+  EXPECT_EQ(acl_stub->malloc_count_, malloc_count_before + 1U);
+  pool.Release(buffer);
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolRejectsInvalidMaxInflightDesc) {
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  EXPECT_EQ(pool.Initialize(0), PARAM_INVALID);
+  EXPECT_EQ(pool.Initialize(-2), PARAM_INVALID);
+  EXPECT_EQ(pool.Initialize(kMaxInflightDesc + 1), PARAM_INVALID);
+  // A value that is not a multiple of the descriptor capacity of one launch is rejected as well.
+  EXPECT_EQ(pool.Initialize(kInflightDescPerSlot + 1), PARAM_INVALID);
+  // A rejected size leaves the pool untouched, so the object can still be configured.
+  EXPECT_EQ(pool.Initialize(kMaxInflightDescDisabled), SUCCESS);
+  EXPECT_FALSE(pool.Enabled());
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolConcurrentAcquireRelease) {
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  // A strict 1 MB arena makes a leaked borrow visible: every slot must be free again after the threads join.
+  ASSERT_EQ(pool.Initialize(kSmallArenaDesc), SUCCESS);
+  constexpr uint32_t kThreads = 8U;
+  constexpr uint32_t kIterations = 2000U;
+  std::atomic<uint32_t> failures{0U};
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (uint32_t t = 0U; t < kThreads; ++t) {
+    threads.emplace_back([&pool, &failures]() {
+      HixlOneSideOpDesc desc{};
+      desc.len = 8U;
+      HixlOneSideOpParam param{};
+      param.list_num = 1U;
+      for (uint32_t i = 0U; i < kIterations; ++i) {
+        TransferKernelArgsBuffer buffer{};
+        void *param_dev = nullptr;
+        if (pool.Acquire(&desc, 1U, param, buffer, param_dev) != SUCCESS) {
+          ++failures;
+          continue;
+        }
+        if (param_dev == nullptr) {
+          ++failures;
+        }
+        pool.Release(buffer);
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(failures.load(), 0U);
+
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  std::vector<TransferKernelArgsBuffer> buffers;
+  for (uint32_t i = 0U; i < kSmallArenaSlotCount; ++i) {
+    TransferKernelArgsBuffer buffer{};
+    void *param_dev = nullptr;
+    ASSERT_EQ(pool.Acquire(&desc, 1U, param, buffer, param_dev), SUCCESS) << i;
+    buffers.push_back(std::move(buffer));
+  }
+  TransferKernelArgsBuffer overflow{};
+  void *overflow_dev = nullptr;
+  EXPECT_EQ(pool.Acquire(&desc, 1U, param, overflow, overflow_dev), RESOURCE_EXHAUSTED);
+  for (auto &buffer : buffers) {
+    pool.Release(buffer);
+  }
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolInitializeFailsWhenRegistrationFails) {
+  AscendHalStubSetHostRegisterRet(-1);
+  TransferKernelArgsPool pool(kTransferPoolLaunchBufferDevId);
+  // An explicitly sized arena is a hard requirement, so a failed registration is reported to the caller.
+  EXPECT_NE(pool.Initialize(819200), SUCCESS);
+  EXPECT_FALSE(pool.Enabled());
+  // A failed registration leaves no arena behind, so a retry succeeds once the mapping works again.
+  AscendHalStubReset();
+  EXPECT_EQ(pool.Initialize(819200), SUCCESS);
+  EXPECT_TRUE(pool.Enabled());
+}
+
+// Borrows one launch buffer and returns the args_on_host flag written into its param. The halHostRegister stub
+// maps the arena onto itself, so the launch address is also the host view of the argument package.
+bool AcquiredArgsOnHost(TransferKernelArgsPool &pool) {
+  HixlOneSideOpDesc desc{};
+  desc.len = 8U;
+  HixlOneSideOpParam param{};
+  param.list_num = 1U;
+  TransferKernelArgsBuffer buffer{};
+  void *param_dev = nullptr;
+  EXPECT_EQ(pool.Acquire(&desc, 1U, param, buffer, param_dev), SUCCESS);
+  const auto *written = static_cast<const HixlOneSideOpParam *>(param_dev);
+  const bool args_on_host = (written != nullptr) && written->args_on_host;
+  pool.Release(buffer);
+  return args_on_host;
+}
+
+// Registration counts of the halHostRegister stub, so a case only reasons about the calls it caused itself.
+struct HostRegisterCounts {
+  uint64_t host_mapped;
+  uint64_t device_mapped;
+};
+
+HostRegisterCounts ReadHostRegisterCounts() {
+  return {AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh),
+          AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost)};
+}
+
+void ExpectArenaMapping(const HostRegisterCounts &before, bool host_mapped) {
+  const HostRegisterCounts after = ReadHostRegisterCounts();
+  EXPECT_EQ(after.host_mapped - before.host_mapped, host_mapped ? 1U : 0U);
+  EXPECT_EQ(after.device_mapped - before.device_mapped, host_mapped ? 0U : 1U);
+}
+
+// The arena follows the same host-device link rule as the error-flag block: only a device that does not own the
+// shared memory gets host memory mapped to the device. The AICPU kernels of the other SoCs, A2 and A3 included,
+// fail when their arguments live in host memory.
+TEST_F(TransferPoolTest, TransferKernelArgsPoolOnUbAttachedA5UsesHostMappedPath) {
+  llm::AclRuntimeStub::SetInstance(
+      std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_UB, "Ascend950A"));
+  const HostRegisterCounts before = ReadHostRegisterCounts();
+  TransferKernelArgsPool pool(kTransferPoolA5DevId);
+  ASSERT_EQ(pool.Initialize(kLargeArenaDesc), SUCCESS);
+  ExpectArenaMapping(before, true);
+  // A host-mapped arena is reached across the host-device link, so the kernel has to copy the args first.
+  EXPECT_TRUE(AcquiredArgsOnHost(pool));
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolOnPcieAttachedA5UsesDeviceMappedPath) {
+  llm::AclRuntimeStub::SetInstance(
+      std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_PCIE, "Ascend950A"));
+  const HostRegisterCounts before = ReadHostRegisterCounts();
+  TransferKernelArgsPool pool(kTransferPoolA5PcieDevId);
+  ASSERT_EQ(pool.Initialize(kLargeArenaDesc), SUCCESS);
+  ExpectArenaMapping(before, false);
+  EXPECT_FALSE(AcquiredArgsOnHost(pool));
+}
+
+// A kDefault SoC whose driver cannot report the link keeps the arena on the host-mapped path.
+TEST_F(TransferPoolTest, TransferKernelArgsPoolOnA5WithoutLinkReportUsesHostMappedPath) {
+  auto acl_stub = std::make_shared<ConnectTypeAclRuntimeStub>(-1, "Ascend950A");
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  const HostRegisterCounts before = ReadHostRegisterCounts();
+  TransferKernelArgsPool pool(kTransferPoolA5DevId);
+  ASSERT_EQ(pool.Initialize(kLargeArenaDesc), SUCCESS);
+  ExpectArenaMapping(before, true);
+  EXPECT_EQ(acl_stub->link_query_count_, 1U);
+  EXPECT_TRUE(AcquiredArgsOnHost(pool));
+}
+
+// A2/A3 boards decide from the SoC alone and need the arena in device memory: the link type query, which their
+// drivers reject, is never issued.
+TEST_F(TransferPoolTest, TransferKernelArgsPoolOnA2UsesDeviceMappedPathWithoutLinkQuery) {
+  auto acl_stub = std::make_shared<ConnectTypeAclRuntimeStub>(-1, "Ascend910B1");
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  const HostRegisterCounts before = ReadHostRegisterCounts();
+  TransferKernelArgsPool pool(kTransferPoolA2DevId);
+  ASSERT_EQ(pool.Initialize(kLargeArenaDesc), SUCCESS);
+  ExpectArenaMapping(before, false);
+  EXPECT_EQ(acl_stub->link_query_count_, 0U);
+  EXPECT_FALSE(AcquiredArgsOnHost(pool));
+}
+
+TEST_F(TransferPoolTest, KernelArgsPoolIsCreatedWithTransferPoolAndRegisteredByConfiguredLimit) {
+  llm::AclRuntimeStub::SetInstance(std::make_shared<CountingAclRuntimeStub>());
+  auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsDevId);
+  ASSERT_NE(pool, nullptr);
+  // Without a transfer configuration the pool object exists but no arena is registered.
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_NE(pool->GetKernelArgsPool(), nullptr);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
+  // A configuration without the limit leaves the pool off as well.
+  const GlobalConfig unset_config = MakeInflightDescConfig(std::nullopt);
+  ASSERT_EQ(pool->Initialize(1U, &unset_config), SUCCESS);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
+
+  const GlobalConfig limit_config = MakeInflightDescConfig(819200);
+  const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
+  // The first caller that configures a limit registers the arena, the next one reuses it.
+  ASSERT_EQ(pool->Initialize(1U, &limit_config), SUCCESS);
+  ASSERT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 1U);
+  ASSERT_EQ(pool->Initialize(1U, &limit_config), SUCCESS);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 1U);
+
+  // The last reference releases the arena together with the slot resources, and a new initialize starts over.
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  pool->Finalize();
+  EXPECT_NE(pool->GetKernelArgsPool(), nullptr);
+  pool->Finalize();
+  pool->Finalize();
+  pool->Finalize();
+  pool->Finalize();
+  EXPECT_EQ(pool->GetKernelArgsPool(), nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  ASSERT_NE(pool->GetKernelArgsPool(), nullptr);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, KernelArgsPoolKeepsDisabledModeUntilASizeArrives) {
+  llm::AclRuntimeStub::SetInstance(std::make_shared<CountingAclRuntimeStub>());
+  auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsDisabledDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  const GlobalConfig disabled_config = MakeInflightDescConfig(kMaxInflightDescDisabled);
+  const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
+  ASSERT_EQ(pool->Initialize(1U, &disabled_config), SUCCESS);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), host_mapped_before);
+
+  // A later client that configures a limit may still register the arena.
+  const GlobalConfig limit_config = MakeInflightDescConfig(819200);
+  ASSERT_EQ(pool->Initialize(1U, &limit_config), SUCCESS);
+  EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 1U);
+  pool->Finalize();
+  pool->Finalize();
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, KernelArgsPoolKeepsFirstRegisteredSize) {
+  llm::AclRuntimeStub::SetInstance(std::make_shared<CountingAclRuntimeStub>());
+  auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsFirstSizeDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  const GlobalConfig explicit_config = MakeInflightDescConfig(819200);
+  const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
+  ASSERT_EQ(pool->Initialize(1U, &explicit_config), SUCCESS);
+  ASSERT_TRUE(pool->GetKernelArgsPool()->Enabled());
+
+  // A different limit, or -1, from a later caller neither re-registers nor disables the arena.
+  const GlobalConfig other_config = MakeInflightDescConfig(16384);
+  ASSERT_EQ(pool->Initialize(1U, &other_config), SUCCESS);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 1U);
+  EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  const GlobalConfig disabled_config = MakeInflightDescConfig(kMaxInflightDescDisabled);
+  ASSERT_EQ(pool->Initialize(1U, &disabled_config), SUCCESS);
+  EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  pool->Finalize();
+  pool->Finalize();
+  pool->Finalize();
+  pool->Finalize();
+}
+
+// On an A2 SoC the arena is device memory, and its allocation is the only device allocation larger than 1 MB
+// of a transfer pool initialize. Failing exactly that allocation exercises the arena failure branch.
+class ArenaAllocFailureAclRuntimeStub : public ConnectTypeAclRuntimeStub {
+ public:
+  ArenaAllocFailureAclRuntimeStub() : ConnectTypeAclRuntimeStub(-1, "Ascend910B1") {}
+
+  aclError aclrtMalloc(void **ptr, size_t size, aclrtMemMallocPolicy policy) override {
+    if ((size > (1U << 20U)) && !failure_injected_) {
+      failure_injected_ = true;
+      return ACL_ERROR_FAILURE;
+    }
+    return llm::AclRuntimeStub::aclrtMalloc(ptr, size, policy);
+  }
+
+  bool failure_injected_{false};
+};
+
+TEST_F(TransferPoolTest, KernelArgsPoolAllocationFailureRollsBackFirstInitialize) {
+  auto acl_stub = std::make_shared<ArenaAllocFailureAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsInitFailDevId);
+  ASSERT_NE(pool, nullptr);
+  // An explicit size turns an allocation failure into a hard error, which exercises the rollback path.
+  const GlobalConfig explicit_config = MakeInflightDescConfig(819200);
+  EXPECT_NE(pool->Initialize(1U, &explicit_config), SUCCESS);
+  EXPECT_TRUE(acl_stub->failure_injected_);
+  // The failed initialize rolled back the slot resources and the kernel argument pool together.
+  EXPECT_FALSE(pool->IsInitialized());
+  EXPECT_EQ(pool->GetKernelArgsPool(), nullptr);
+
+  EXPECT_EQ(pool->Initialize(1U, &explicit_config), SUCCESS);
+  EXPECT_NE(pool->GetKernelArgsPool(), nullptr);
+  EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, KernelArgsPoolRegistrationFailureKeepsExistingReferences) {
+  llm::AclRuntimeStub::SetInstance(std::make_shared<CountingAclRuntimeStub>());
+  auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsRegFailDevId);
+  ASSERT_NE(pool, nullptr);
+  // An explicit size makes a registration failure a hard error, so the failing caller takes no reference.
+  const GlobalConfig explicit_config = MakeInflightDescConfig(819200);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+
+  // A caller whose arena registration fails takes no reference, so a single Finalize still releases the pool.
+  AscendHalStubSetHostRegisterRet(-1);
+  EXPECT_NE(pool->Initialize(1U, &explicit_config), SUCCESS);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
+  AscendHalStubReset();
+  pool->Finalize();
+  EXPECT_FALSE(pool->IsInitialized());
+
+  // Once the mapping works again the arena registers normally.
+  ASSERT_EQ(pool->Initialize(1U, &explicit_config), SUCCESS);
+  EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  pool->Finalize();
+}
+
+// Acquire and Release take no pool lock. Whatever the interleaving, a slot belongs to at most one caller and is
+// back in circulation once it is released.
+TEST_F(TransferPoolTest, ConcurrentAcquireAndReleaseHandOutEachSlotOnce) {
+  constexpr uint32_t kPoolSize = 8U;
+  auto *pool = TransferPool::GetInstance(kTransferPoolLockFreeDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(kPoolSize), SUCCESS);
+  std::atomic<int32_t> owner[kPoolSize];
+  for (auto &slot_owner : owner) {
+    slot_owner.store(-1);
+  }
+  std::atomic<uint32_t> double_claims{0U};
+  std::atomic<uint32_t> failures{0U};
+  std::vector<std::thread> threads;
+  for (int32_t t = 0; t < 8; ++t) {
+    threads.emplace_back([&pool, &owner, &double_claims, &failures, t]() {
+      for (uint32_t i = 0U; i < 2000U; ++i) {
+        TransferPool::SlotHandle handle{};
+        const Status ret = pool->Acquire(&handle);
+        if (ret == RESOURCE_EXHAUSTED) {
+          continue;
+        }
+        if (ret != SUCCESS) {
+          ++failures;
+          continue;
+        }
+        if (owner[handle.slot_index].exchange(t) >= 0) {
+          ++double_claims;
+        }
+        // The owner is cleared before the release, so the next claim of the slot is not mistaken for a double one.
+        owner[handle.slot_index].store(-1);
+        pool->Release(handle);
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(failures.load(), 0U);
+  EXPECT_EQ(double_claims.load(), 0U);
+
+  // Every slot is free again: the whole pool can be borrowed, and nothing beyond it.
+  std::vector<TransferPool::SlotHandle> held;
+  for (uint32_t i = 0U; i < kPoolSize; ++i) {
+    TransferPool::SlotHandle handle{};
+    ASSERT_EQ(pool->Acquire(&handle), SUCCESS) << i;
+    held.push_back(handle);
+  }
+  TransferPool::SlotHandle overflow{};
+  EXPECT_EQ(pool->Acquire(&overflow), RESOURCE_EXHAUSTED);
+  for (const auto &handle : held) {
+    pool->Release(handle);
+  }
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, DataOperationsTakeThePoolLockWhileAnExclusiveSectionRuns) {
+  auto *pool = TransferPool::GetInstance(kTransferPoolLockFreeDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(2U), SUCCESS);
+  // Stands in for an exclusive section that another thread is running while holding mu_.
+  pool->cold_mode_.store(true);
+
+  TransferPool::SlotHandle first{};
+  TransferPool::SlotHandle second{};
+  ASSERT_EQ(pool->Acquire(&first), SUCCESS);
+  ASSERT_EQ(pool->Acquire(&second), SUCCESS);
+  TransferPool::SlotHandle overflow{};
+  EXPECT_EQ(pool->Acquire(&overflow), RESOURCE_EXHAUSTED);
+  ASSERT_NE(first.slot_index, second.slot_index);
+  pool->Release(first);
+  EXPECT_FALSE(pool->slot_bits_.IsTaken(first.slot_index));
+  // Releasing a slot that is already free is reported and changes nothing.
+  pool->Release(first);
+  EXPECT_FALSE(pool->slot_bits_.IsTaken(first.slot_index));
+
+  pool->cold_mode_.store(false);
+  pool->Release(second);
+  std::vector<TransferPool::SlotHandle> held;
+  for (uint32_t i = 0U; i < 2U; ++i) {
+    TransferPool::SlotHandle handle{};
+    ASSERT_EQ(pool->Acquire(&handle), SUCCESS) << i;
+    held.push_back(handle);
+  }
+  for (const auto &handle : held) {
+    pool->Release(handle);
+  }
+  pool->Finalize();
+}
+
+// After a device abort the first Acquire rebuilds the threads of the free slots and then hands a slot out
+// through the lock-free path.
+TEST_F(TransferPoolTest, AcquireAfterDeviceAbortRebuildsFreeSlotsAndStillHandsOutSlots) {
+  constexpr uint32_t kPoolSize = 3U;
+  auto *pool = TransferPool::GetInstance(kTransferPoolLockFreeDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(kPoolSize), SUCCESS);
+  TransferPool::SlotHandle held{};
+  ASSERT_EQ(pool->Acquire(&held), SUCCESS);
+
+  ResetThreadLifecycleStats();
+  pool->OnDeviceAbortPost();
+  TransferPool::SlotHandle rebuilt{};
+  ASSERT_EQ(pool->Acquire(&rebuilt), SUCCESS);
+  // The two slots that were free got a new thread; the slot that was in use keeps its own.
+  EXPECT_EQ(GetThreadAllocCallCount(), kPoolSize - 1U);
+  EXPECT_FALSE(pool->device_abort_post_.load());
+  ASSERT_NE(rebuilt.slot_index, held.slot_index);
+
+  TransferPool::SlotHandle last{};
+  ASSERT_EQ(pool->Acquire(&last), SUCCESS);
+  TransferPool::SlotHandle overflow{};
+  EXPECT_EQ(pool->Acquire(&overflow), RESOURCE_EXHAUSTED);
+  pool->Release(rebuilt);
+  pool->Release(last);
+  pool->Release(held);
+  pool->Finalize();
+}
+
+// When the stale contexts of a device abort cannot be deleted, nothing is rebuilt on top of them: the rebuild flag
+// stays set so that the next Acquire retries, and no thread is freed or allocated.
+TEST_F(TransferPoolTest, ThreadRebuildIsRetriedWhenTheStaleContextsCannotBeDeleted) {
+  constexpr uint32_t kPoolSize = 2U;
+  auto *pool = TransferPool::GetInstance(kTransferPoolLockFreeDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(kPoolSize), SUCCESS);
+  TransferPool::SlotHandle held{};
+  ASSERT_EQ(pool->Acquire(&held), SUCCESS);
+  auto acl_stub = std::make_shared<SyncLaunchFailureAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  acl_stub->fail_on_launch_ = 1U;  // the DELETE of the stale contexts
+  ResetThreadLifecycleStats();
+  pool->OnDeviceAbortPost();
+
+  TransferPool::SlotHandle stale{};
+  // The slot is handed out as it was before the rebuild; the rebuild itself is what waits for a later Acquire.
+  ASSERT_EQ(pool->Acquire(&stale), SUCCESS);
+  EXPECT_EQ(GetThreadAllocCallCount(), 0U);
+  EXPECT_TRUE(pool->device_abort_post_.load());
+  llm::AclRuntimeStub::SetInstance(std::make_shared<llm::AclRuntimeStub>());
+  pool->Release(stale);
+  pool->Release(held);
+  pool->Finalize();
+}
+
+// A rebuilt thread whose transfer context cannot be added on the device is unusable: its slot is marked broken and
+// stays out of circulation instead of being handed out without a context.
+TEST_F(TransferPoolTest, ThreadRebuildMarksSlotsBrokenWhenTheirContextsCannotBeAdded) {
+  constexpr uint32_t kPoolSize = 2U;
+  auto *pool = TransferPool::GetInstance(kTransferPoolLockFreeDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(kPoolSize), SUCCESS);
+  TransferPool::SlotHandle held{};
+  ASSERT_EQ(pool->Acquire(&held), SUCCESS);
+  const uint32_t free_index = (held.slot_index == 0U) ? 1U : 0U;
+  auto acl_stub = std::make_shared<SyncLaunchFailureAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  acl_stub->fail_on_launch_ = 2U;  // the ADD of the rebuilt contexts, after their DELETE succeeded
+  ResetThreadLifecycleStats();
+  pool->OnDeviceAbortPost();
+
+  TransferPool::SlotHandle none{};
+  EXPECT_EQ(pool->Acquire(&none), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(GetThreadAllocCallCount(), 1U);
+  EXPECT_TRUE(pool->slots_[free_index].broken);
+  EXPECT_FALSE(pool->device_abort_post_.load());
+  llm::AclRuntimeStub::SetInstance(std::make_shared<llm::AclRuntimeStub>());
+  pool->Release(held);
+  pool->Finalize();
+}
+
+// The host exception callback runs on another thread and rewrites the slot it matches. Data operations of
+// other threads stay serialized with it, and the pool is intact afterwards.
+TEST_F(TransferPoolTest, HostExceptionCallbackDoesNotOverlapConcurrentDataOperations) {
+  auto acl_stub = std::make_shared<HostExcAbortCountingAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolHostExcConcurrentDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(4U), SUCCESS);
+  TransferPool::SlotHandle held{};
+  ASSERT_EQ(pool->Acquire(&held), SUCCESS);
+
+  std::atomic<bool> stop{false};
+  std::atomic<uint32_t> failures{0U};
+  std::vector<std::thread> threads;
+  for (uint32_t t = 0U; t < 4U; ++t) {
+    threads.emplace_back([&pool, &stop, &failures]() {
+      while (!stop.load()) {
+        TransferPool::SlotHandle handle{};
+        const Status ret = pool->Acquire(&handle);
+        if (ret == SUCCESS) {
+          pool->Release(handle);
+        } else if (ret != RESOURCE_EXHAUSTED) {
+          ++failures;
+        }
+      }
+    });
+  }
+  for (uint32_t i = 0U; i < 200U; ++i) {
+    ASSERT_TRUE(InvokeHostExceptionCallback(kTransferPoolHostExcConcurrentDevId, held.thread));
+  }
+  stop.store(true);
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(failures.load(), 0U);
+  // Only the first callback aborts the stream; the later ones see the slot as already aborted.
+  EXPECT_EQ(acl_stub->abort_count_.load(), 1U);
+  EXPECT_FALSE(pool->cold_mode_.load());
+  EXPECT_EQ(pool->data_ops_.load(), 0U);
+
+  pool->Release(held);
+  std::vector<TransferPool::SlotHandle> borrowed;
+  for (uint32_t i = 0U; i < 4U; ++i) {
+    TransferPool::SlotHandle handle{};
+    ASSERT_EQ(pool->Acquire(&handle), SUCCESS) << i;
+    borrowed.push_back(handle);
+  }
+  for (const auto &handle : borrowed) {
+    pool->Release(handle);
+  }
   pool->Finalize();
 }
 

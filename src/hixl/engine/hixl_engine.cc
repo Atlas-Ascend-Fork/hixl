@@ -214,7 +214,6 @@ Status HixlEngine::TransferSync(const AscendString &remote_engine, TransferOp op
                                 const std::vector<TransferOpDesc> &op_descs, int32_t timeout_in_millis) {
   HIXL_LOGI("[HixlEngine] Synchronous transmission started, local_engine:%s, remote_engine:%s, timeout:%d ms",
             local_engine_.c_str(), remote_engine.GetString(), timeout_in_millis);
-  auto with_context = aclrt_context_.GetContextGuard();
   ClientPtr client_ptr;
   bool transfer_use = false;
   const TransferUseGuard release{&transfer_use, &client_ptr};
@@ -224,6 +223,10 @@ Status HixlEngine::TransferSync(const AscendString &remote_engine, TransferOp op
   HixlProfType type = (operation == READ ? HixlProfType::HixlOpBatchRead : HixlProfType::HixlOpBatchWrite);
   HIXL_API_PROFILING(type);
   Status ret = client_ptr->TransferSync(op_descs, operation, timeout_in_millis);
+  if (ret == RESOURCE_EXHAUSTED) {
+    // The pool of the link is full and the caller may retry; the link stays up.
+    return ret;
+  }
   if (ret != SUCCESS) {
     HIXL_LOGE(ret, "[HixlEngine] Failed to TransferSync, local_engine:%s, remote_engine:%s, timeout:%d ms",
               local_engine_.c_str(), remote_engine.GetString(), timeout_in_millis);
@@ -241,7 +244,6 @@ Status HixlEngine::TransferAsync(const AscendString &remote_engine, TransferOp o
                                  TransferReq &req) {
   HIXL_LOGI("[HixlEngine] Asynchronous transmission started, local_engine:%s, remote_engine:%s", local_engine_.c_str(),
             remote_engine.GetString());
-  auto with_context = aclrt_context_.GetContextGuard();
   ClientPtr client_ptr;
   bool transfer_use = false;
   const TransferUseGuard release{&transfer_use, &client_ptr};
@@ -249,6 +251,10 @@ Status HixlEngine::TransferAsync(const AscendString &remote_engine, TransferOp o
                       "[HixlEngine] Failed to auto connect before TransferAsync, local_engine:%s, remote_engine:%s",
                       local_engine_.c_str(), remote_engine.GetString());
   Status trans_status = client_ptr->TransferAsync(op_descs, operation, optional_args, req);
+  if (trans_status == RESOURCE_EXHAUSTED) {
+    // The pool of the link is full and the caller retries once in-flight transfers complete; the link stays up.
+    return trans_status;
+  }
   if (trans_status != SUCCESS) {
     HIXL_LOGE(trans_status, "[HixlEngine] Failed to TransferAsync, local_engine:%s, remote_engine:%s",
               local_engine_.c_str(), remote_engine.GetString());
@@ -431,6 +437,9 @@ Status HixlEngine::AutoConnect(const AscendString &remote_engine, int32_t timeou
   }
   HIXL_LOGI("[HixlEngine] Auto connect started, local_engine:%s, remote_engine:%s, timeout:%d ms.",
             local_engine_.c_str(), remote_engine.GetString(), timeout_in_millis);
+  // Creating the link needs the engine context. The transfer itself runs in the context of the CS slot, so the
+  // callers of AutoConnect do not hold the engine context for the transfer.
+  auto with_context = aclrt_context_.GetContextGuard();
   ClientConfig config{};
   BuildClientConfig(remote_engine, config, timeout_in_millis, true);
   std::vector<MemHandleInfo> mem_info_list;

@@ -278,20 +278,38 @@ Status ParseCommResourceConfig(const nlohmann::json &json, CommResourceConfigDes
   return SUCCESS;
 }
 
+Status ParseMaxInflightDescValue(const nlohmann::json &value, int32_t &out) {
+  HIXL_CHK_BOOL_RET_STATUS((value.is_number_integer() || value.is_number_unsigned()) || value.is_string(),
+                           PARAM_INVALID, "%s must be an integer or decimal integer string",
+                           kGlobalResCfgMaxInflightDesc);
+  const int64_t size = JsonToNumber<int64_t>(value);
+  HIXL_CHK_BOOL_RET_STATUS(IsValidMaxInflightDesc(size), PARAM_INVALID,
+                           "%s must be %d or a multiple of %d in [%d, %d], got %lld", kGlobalResCfgMaxInflightDesc,
+                           kMaxInflightDescDisabled, kInflightDescPerSlot, kInflightDescPerSlot, kMaxInflightDesc,
+                           static_cast<long long>(size));
+  out = static_cast<int32_t>(size);
+  return SUCCESS;
+}
+
 Status ParseTransferConfig(const nlohmann::json &json, TransferConfig &cfg) {
   constexpr const char *kMaxTransferCountKey = kGlobalResCfgTransferCount;
-  if (!json.contains(kMaxTransferCountKey)) {
-    return SUCCESS;
+  if (json.contains(kMaxTransferCountKey)) {
+    const auto &value = json.at(kMaxTransferCountKey);
+    HIXL_CHK_BOOL_RET_STATUS((value.is_number_integer() || value.is_number_unsigned()) || value.is_string(),
+                             PARAM_INVALID, "%s must be an integer or decimal integer string", kMaxTransferCountKey);
+    const int64_t count = JsonToNumber<int64_t>(value);
+    HIXL_CHK_BOOL_RET_STATUS(count >= 1 && count <= static_cast<int64_t>(kMaxTransferCountPerBatch), PARAM_INVALID,
+                             "%s must be in [1, %u], got %lld", kMaxTransferCountKey, kMaxTransferCountPerBatch,
+                             static_cast<long long>(count));
+    cfg.max_transfer_count_per_batch = static_cast<uint32_t>(count);
+    cfg.max_transfer_count_per_batch_configured = true;
   }
-  const auto &value = json.at(kMaxTransferCountKey);
-  HIXL_CHK_BOOL_RET_STATUS((value.is_number_integer() || value.is_number_unsigned()) || value.is_string(),
-                           PARAM_INVALID, "%s must be an integer or decimal integer string", kMaxTransferCountKey);
-  const int64_t count = JsonToNumber<int64_t>(value);
-  HIXL_CHK_BOOL_RET_STATUS(count >= 1 && count <= static_cast<int64_t>(kMaxTransferCountPerBatch), PARAM_INVALID,
-                           "%s must be in [1, %u], got %lld", kMaxTransferCountKey, kMaxTransferCountPerBatch,
-                           static_cast<long long>(count));
-  cfg.max_transfer_count_per_batch = static_cast<uint32_t>(count);
-  cfg.max_transfer_count_per_batch_configured = true;
+  if (json.contains(kGlobalResCfgMaxInflightDesc)) {
+    int32_t max_inflight_desc = 0;
+    HIXL_CHK_STATUS_RET(ParseMaxInflightDescValue(json.at(kGlobalResCfgMaxInflightDesc), max_inflight_desc),
+                        "Failed to parse %s", kGlobalResCfgMaxInflightDesc);
+    cfg.max_inflight_desc = max_inflight_desc;
+  }
   return SUCCESS;
 }
 
@@ -442,6 +460,7 @@ Status HixlOptions::Parse(const std::map<AscendString, AscendString> &options, H
   HIXL_CHK_STATUS_RET(result.ParseUbMemOptions(options), "Failed to parse UbMem options.");
   HIXL_CHK_STATUS_RET(result.ParseAutoConnectOptions(options), "Failed to parse AutoConnect options.");
   HIXL_CHK_STATUS_RET(result.ParseGlobalResourceConfig(options), "Failed to parse GlobalResourceConfig.");
+  HIXL_CHK_STATUS_RET(result.ParseMaxInflightDescOption(options), "Failed to parse %s", kGlobalResCfgMaxInflightDesc);
   HIXL_CHK_STATUS_RET(result.ApplyUbMemEquivalence(), "Failed to apply ubmem protocol equivalence.");
   HIXL_CHK_STATUS_RET(result.ResolveLocalCommResFromFile(), "Failed to resolve LocalCommRes from file.");
   HIXL_CHK_STATUS_RET(MaybeValidateTopoFilePath(result), "Failed to validate topo_file_path");
@@ -669,6 +688,29 @@ Status HixlOptions::ParseGlobalResourceConfig(const std::map<AscendString, Ascen
   return ParseGlobalResourceConfig(config_str);
 }
 
+Status HixlOptions::ParseMaxInflightDescOption(const std::map<AscendString, AscendString> &options) {
+  const auto &it = options.find(kGlobalResCfgMaxInflightDesc);
+  if (it == options.end()) {
+    return SUCCESS;
+  }
+  const std::string value_str = it->second.GetString();
+  HIXL_CHK_BOOL_RET_STATUS(!value_str.empty(), PARAM_INVALID, "%s value is empty", kGlobalResCfgMaxInflightDesc);
+  int64_t max_inflight_desc = 0;
+  HIXL_CHK_STATUS_RET(ToNumber(value_str, max_inflight_desc), "%s is invalid, value = %s", kGlobalResCfgMaxInflightDesc,
+                      value_str.c_str());
+  HIXL_CHK_BOOL_RET_STATUS(IsValidMaxInflightDesc(max_inflight_desc), PARAM_INVALID,
+                           "%s must be %d or a multiple of %d in [%d, %d], got %lld", kGlobalResCfgMaxInflightDesc,
+                           kMaxInflightDescDisabled, kInflightDescPerSlot, kInflightDescPerSlot, kMaxInflightDesc,
+                           static_cast<long long>(max_inflight_desc));
+  if (!global_resource_config_.has_value()) {
+    global_resource_config_ = GlobalResourceConfig{};
+  }
+  global_resource_config_->transfer_config.max_inflight_desc = static_cast<int32_t>(max_inflight_desc);
+  HIXL_EVENT("ParseMaxInflightDescOption success: %s=%lld", kGlobalResCfgMaxInflightDesc,
+             static_cast<long long>(max_inflight_desc));
+  return SUCCESS;
+}
+
 Status HixlOptions::ResolveLocalCommResFromFile() {
   if (!global_resource_config_.has_value() || !global_resource_config_->local_comm_res_path.has_value()) {
     return SUCCESS;
@@ -696,7 +738,8 @@ const std::unordered_set<std::string> &GetSupportedOptionKeys() {
       adxl::OPTION_RDMA_SERVICE_LEVEL, OPTION_LOCAL_COMM_RES,
       adxl::OPTION_LOCAL_COMM_RES,     OPTION_BUFFER_POOL,
       adxl::OPTION_BUFFER_POOL,        OPTION_AUTO_CONNECT,
-      adxl::OPTION_AUTO_CONNECT,       OPTION_GLOBAL_RESOURCE_CONFIG};
+      adxl::OPTION_AUTO_CONNECT,       OPTION_GLOBAL_RESOURCE_CONFIG,
+      kGlobalResCfgMaxInflightDesc};
   return kSupportedOptions;
 }
 
@@ -717,6 +760,10 @@ std::string SerializeGlobalResourceConfigForServer(const GlobalResourceConfig &c
   }
   if (comm.roce_timeout.has_value()) {
     json[kGlobalResCfgRoceTimeout] = comm.roce_timeout.value();
+  }
+  // The CS server registers the shared kernel argument arena ahead of its clients, so it needs the size too.
+  if (config.transfer_config.max_inflight_desc.has_value()) {
+    json[kGlobalResCfgMaxInflightDesc] = config.transfer_config.max_inflight_desc.value();
   }
   AppendFabricMemoryJson(json, config.fabric_memory);
   return DumpGlobalResourceConfig(json);
@@ -746,6 +793,9 @@ std::string SerializeGlobalResourceConfigForClient(const GlobalResourceConfig &c
   AppendFabricMemoryJson(json, config.fabric_memory);
   if (config.transfer_config.max_transfer_count_per_batch_configured) {
     json[kGlobalResCfgTransferCount] = config.transfer_config.max_transfer_count_per_batch;
+  }
+  if (config.transfer_config.max_inflight_desc.has_value()) {
+    json[kGlobalResCfgMaxInflightDesc] = config.transfer_config.max_inflight_desc.value();
   }
   return DumpGlobalResourceConfig(json);
 }
