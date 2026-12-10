@@ -34,6 +34,10 @@ class LlmDatadistTimer {
   ~LlmDatadistTimer();
   void Init();
   void Finalize();
+  // Blocks until the running batch of timer callbacks has finished. The timer thread keeps running, so a user
+  // sharing this process-wide timer can make sure no callback still touches it after its teardown.
+  // Must not be called from a timer callback.
+  void WaitCallbacksDone();
   void *CreateTimer(const TimerCallback &callback);
   ge::Status DeleteTimer(const void *handle);
   ge::Status StartTimer(void *handle, uint32_t period, bool one_shot);
@@ -46,6 +50,7 @@ class LlmDatadistTimer {
 
   std::mutex lifecycle_mutex_;
   std::mutex mutex_;
+  std::mutex callback_mutex_;
   std::thread time_thread_;
   std::atomic<bool> running_{false};
   bool is_init_{false};

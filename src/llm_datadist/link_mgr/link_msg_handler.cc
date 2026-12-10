@@ -1079,10 +1079,10 @@ ge::Status LinkMsgHandler::LinkCluster(const ClusterInfo &cluster, int32_t timeo
 
   peer_exchange_info.comm_name =
       "llm_datadist_" + std::to_string(cluster_id_) + "_" + std::to_string(peer_exchange_info.cluster_id);
-  // 使用 exchange_info.force_link 而非硬编码 false：自连接场景下，服务端 daemon 线程可能先于
-  // 客户端完成 AddEntity，导致客户端 ExchangeInfoProcess 命中 ALREADY_LINK。传 true 可在本地
-  // 已存在 entity 时先 destroy 再重建，规避竞态；首次建链本地无 entity 时 DestroyEntity
-  // 返回 SUCCESS，行为不变。
+  // exchange_info.force_link 在 BuildExchangeInfo 中计算，含义是"发送时本地没有该 peer 的 entity"，
+  // 用于请求对端替换其侧残留的旧 entity（是否接受由对端校验决定）。ExchangeInfoProcess 只在该标志
+  // 为 true 时先 DestroyEntity 再重建；本地已有 entity 且标志为 false 时返回 LLM_ALREADY_LINK，
+  // 即重复建链。该标志不表示"本地已有 entity"，不要据此把重复建链改成先销毁再重建。
   auto ret = ExchangeInfoProcess(peer_exchange_info, timeout, exchange_info.force_link, "", mem_info_ptr);
   LLMLinkStatus status{};
   LLM_CHK_STATUS_RET(RecvMsg(connection, LinkMsgType::kStatus, status, timeout), "Failed to recv status msg");

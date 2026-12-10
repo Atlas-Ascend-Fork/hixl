@@ -11,7 +11,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <future>
+#include <memory>
 #include <mutex>
+#include <utility>
 #include <set>
 #include <thread>
 #include <vector>
@@ -22,6 +25,7 @@ namespace {
 constexpr int32_t kCreateTimerThreads = 8;
 constexpr int32_t kTimersPerThread = 32;
 constexpr int32_t kTimerLoopWaitMs = 10;
+constexpr int32_t kCallbackWaitSec = 5;
 
 void CreateTimersOnThread(llm::LlmDatadistTimer &timer, std::mutex &mu, std::set<uint32_t> &ids,
                           std::vector<void *> &handles, std::atomic<int32_t> &null_handles) {
@@ -67,5 +71,91 @@ TEST(LlmDatadistTimerUt, InitFinalizeStopsTimerThread) {
   timer.Init();
   std::this_thread::sleep_for(std::chrono::milliseconds(kTimerLoopWaitMs));
   timer.Finalize();
+  timer.Finalize();
+}
+
+namespace {
+// Releases a blocking callback and removes its timer on every exit path, so an early ASSERT return never
+// leaves the process-wide timer thread running a callback which refers to destroyed test state.
+class TimerGuard {
+ public:
+  TimerGuard(llm::LlmDatadistTimer &timer, void *handle, std::shared_ptr<std::promise<void>> release_callback)
+      : timer_(timer), handle_(handle), release_callback_(std::move(release_callback)) {}
+
+  ~TimerGuard() {
+    Release();
+    RemoveTimer();
+  }
+
+  void Release() {
+    if (!released_.exchange(true)) {
+      release_callback_->set_value();
+    }
+  }
+
+  // Stops and deletes the timer, then waits for a possibly running invocation of its callback.
+  void RemoveTimer() {
+    if (handle_ != nullptr) {
+      (void)timer_.StopTimer(handle_);
+      (void)timer_.DeleteTimer(handle_);
+      handle_ = nullptr;
+    }
+    timer_.WaitCallbacksDone();
+  }
+
+ private:
+  llm::LlmDatadistTimer &timer_;
+  void *handle_;
+  std::shared_ptr<std::promise<void>> release_callback_;
+  std::atomic<bool> released_{false};
+};
+}  // namespace
+
+TEST(LlmDatadistTimerUt, WaitCallbacksDoneBlocksUntilRunningCallbackFinishes) {
+  auto &timer = llm::LlmDatadistTimer::Instance();
+  timer.Init();
+  auto callback_entered = std::make_shared<std::promise<void>>();
+  auto release_callback = std::make_shared<std::promise<void>>();
+  const std::shared_future<void> release_future = release_callback->get_future();
+  void *handle = timer.CreateTimer([callback_entered, release_future]() {
+    callback_entered->set_value();
+    release_future.wait();
+  });
+  TimerGuard guard(timer, handle, release_callback);
+  ASSERT_EQ(timer.StartTimer(handle, 1U, true), ge::SUCCESS);
+  auto entered_future = callback_entered->get_future();
+  ASSERT_EQ(entered_future.wait_for(std::chrono::seconds(kCallbackWaitSec)), std::future_status::ready);
+  std::promise<void> waiter_entered;
+  auto waiter_entered_future = waiter_entered.get_future();
+  std::promise<void> wait_returned;
+  auto wait_returned_future = wait_returned.get_future();
+  std::thread waiter([&timer, &waiter_entered, &wait_returned]() {
+    waiter_entered.set_value();
+    timer.WaitCallbacksDone();
+    wait_returned.set_value();
+  });
+  // The waiter thread runs while the callback is still blocked, so WaitCallbacksDone() must not have returned.
+  auto wait_timeout = std::chrono::milliseconds(kTimerLoopWaitMs * 10);
+  EXPECT_EQ(waiter_entered_future.wait_for(std::chrono::seconds(kCallbackWaitSec)), std::future_status::ready);
+  EXPECT_EQ(wait_returned_future.wait_for(wait_timeout), std::future_status::timeout);
+  guard.Release();
+  EXPECT_EQ(wait_returned_future.wait_for(std::chrono::seconds(kCallbackWaitSec)), std::future_status::ready);
+  waiter.join();
+  timer.Finalize();
+}
+
+TEST(LlmDatadistTimerUt, DeletedTimerIsNotInvokedAfterWaitCallbacksDone) {
+  auto &timer = llm::LlmDatadistTimer::Instance();
+  timer.Init();
+  auto callback_times = std::make_shared<std::atomic<int32_t>>(0);
+  void *handle = timer.CreateTimer([callback_times]() { callback_times->fetch_add(1); });
+  TimerGuard guard(timer, handle, std::make_shared<std::promise<void>>());
+  ASSERT_EQ(timer.StartTimer(handle, 1U, false), ge::SUCCESS);
+  std::this_thread::sleep_for(std::chrono::milliseconds(kTimerLoopWaitMs * 5));
+  guard.RemoveTimer();
+  const int32_t times_after_wait = callback_times->load();
+  std::this_thread::sleep_for(std::chrono::milliseconds(kTimerLoopWaitMs * 5));
+  EXPECT_GT(times_after_wait, 0);
+  EXPECT_EQ(callback_times->load(), times_after_wait);
   timer.Finalize();
 }

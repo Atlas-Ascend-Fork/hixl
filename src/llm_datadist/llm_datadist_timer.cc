@@ -56,6 +56,10 @@ void LlmDatadistTimer::Finalize() {
   is_init_ = false;
 }
 
+void LlmDatadistTimer::WaitCallbacksDone() {
+  std::lock_guard<std::mutex> lk(callback_mutex_);
+}
+
 void *LlmDatadistTimer::CreateTimer(const TimerCallback &callback) {
   static uint32_t timer_cnt = 0U;
   LLM_ASSERT_NOTNULL(callback, "timer callback is nullptr");
@@ -114,6 +118,9 @@ ge::Status LlmDatadistTimer::StopTimer(void *handle) {
 
 void LlmDatadistTimer::ProcessTimerInContext() {
   std::vector<TimerCallback> inner_callback_list;
+  // Collecting and invoking are guarded as a whole, so a callback deleted before WaitCallbacksDone() returns
+  // is never invoked afterwards.
+  std::lock_guard<std::mutex> callback_lk(callback_mutex_);
   {
     std::unique_lock<std::mutex> lk(mutex_);
     const uint64_t current_time = GetCurrentTimeStamp();

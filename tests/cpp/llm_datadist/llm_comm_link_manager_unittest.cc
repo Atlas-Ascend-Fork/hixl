@@ -20,6 +20,8 @@
 #include <gtest/gtest.h>
 
 #include "llm_datadist_v2.h"
+#include "llm_datadist_timer.h"
+#include "comm_statistic_manager.h"
 #include "link_mgr/comm_link_manager.h"
 #include "depends/mmpa/src/mmpa_stub.h"
 #include "depends/sys_api/src/sys_api_wrap.h"
@@ -194,6 +196,10 @@ class MockMmpaPrepareMemUnlinkRace : public MockMmpaBase {
 
 // 用于长时间注册场景的 Mock（与 MockMmpa 使用相同的函数映射）
 class MockMmpaLongTimeRegister : public MockMmpaBase {};
+// 统计线程仍在运行时，定时器应在这个上限内触发；轮询等待避免依赖调度时序。
+constexpr uint32_t kTimerFireWaitMs = 2000U;
+// 统计线程已停止时，用固定窗口观察定时器未被触发。
+constexpr uint32_t kTimerStoppedObserveMs = 50U;
 }  // namespace
 class LLMCommLinkManagerUTest : public ::testing::Test {
  protected:
@@ -244,6 +250,22 @@ class LLMCommLinkManagerUTest : public ::testing::Test {
     uint64_t comm_id;
     EXPECT_EQ(datadist.Link(name, cluster2rank, rank_table, comm_id), ge::SUCCESS);
     return comm_id;
+  }
+
+  // 注册一个一次性定时器，在 wait_limit 内轮询等待它触发，用于判断统计线程是否仍在运行。
+  // 线程仍在运行时会在上限内触发；线程已停止时等满上限后返回 false。
+  static bool OneShotTimerFires(LlmDatadistTimer &timer, std::chrono::milliseconds wait_limit) {
+    auto fired = std::make_shared<std::atomic<bool>>(false);
+    void *handle = timer.CreateTimer([fired]() { fired->store(true); });
+    const ge::Status start_ret = timer.StartTimer(handle, 1U, true);
+    const auto deadline = std::chrono::steady_clock::now() + wait_limit;
+    while (!fired->load() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    (void)timer.StopTimer(handle);
+    (void)timer.DeleteTimer(handle);
+    timer.WaitCallbacksDone();
+    return start_ret == ge::SUCCESS && fired->load();
   }
 };
 
@@ -471,5 +493,27 @@ TEST_F(LLMCommLinkManagerUTest, RemapRegisteredMemoryRejectsEmptyInput) {
   std::vector<LLMMemInfo> empty_mem_infos{};
   EXPECT_NE(llm_datadist.RemapRegisteredMemory(empty_mem_infos), ge::SUCCESS);
   llm_datadist.LLMDataDistFinalize();
+}
+
+TEST_F(LLMCommLinkManagerUTest, StatisticTimerStopsOnlyAfterLastInstanceFinalized) {
+  hixl_test::InstallSysApiHooks(std::make_shared<MockMmpa>());
+  LLMDataDistV2 first_instance(1U);
+  LLMDataDistV2 second_instance(2U);
+  InitDecoder(first_instance);
+  InitDecoder(second_instance);
+  auto &timer = LlmDatadistTimer::Instance();
+  auto &register_func_times = CommStatisticManager::GetInstance().GetFuncStatisticInfo().register_func_times;
+  RegisterTestCache(second_instance);
+  ASSERT_GT(register_func_times.load(), 0U);
+
+  // 另一个实例仍然存活，共享的统计线程必须继续运行，共享的累计统计必须保留。
+  first_instance.LLMDataDistFinalize();
+  EXPECT_TRUE(OneShotTimerFires(timer, std::chrono::milliseconds(kTimerFireWaitMs)));
+  EXPECT_GT(register_func_times.load(), 0U);
+
+  // 最后一个实例也退出后，共享的统计线程被停止、累计统计被清零，新注册的定时器不再触发。
+  second_instance.LLMDataDistFinalize();
+  EXPECT_FALSE(OneShotTimerFires(timer, std::chrono::milliseconds(kTimerStoppedObserveMs)));
+  EXPECT_EQ(register_func_times.load(), 0U);
 }
 }  // namespace llm

@@ -17,8 +17,18 @@
 #include "common/llm_scope_guard.h"
 #include "llm_datadist/llm_engine_types.h"
 #include "common/hixl_utils.h"
+#include <cstdint>
+#include <mutex>
 
 namespace llm {
+namespace {
+// LLMDataDistV2 instances alive in this process. They share the process-wide statistic timer and
+// CommStatisticManager. The count and the start/stop of the timer thread are guarded by the same mutex, so an
+// instance never keeps a stopped timer thread just because another instance was finalizing concurrently.
+std::mutex g_llm_datadist_v2_live_instances_mutex;
+uint32_t g_llm_datadist_v2_live_instances = 0U;
+}  // namespace
+
 ge::Status LLMDataDistV2::DoInnerInitialize(int32_t device_id, bool remote_cache_accessible,
                                             const std::map<ge::AscendString, ge::AscendString> &options) {
   LLM_CHK_ACL_RET(aclrtSetDevice(device_id));
@@ -45,7 +55,11 @@ ge::Status LLMDataDistV2::DoInnerInitialize(int32_t device_id, bool remote_cache
   LLM_CHK_STATUS_RET(comm_entity_manager_->Initialize(!remote_cache_accessible),
                      "CommEntityManager initialize failed.");
 
-  LlmDatadistTimer::Instance().Init();
+  {
+    std::lock_guard<std::mutex> live_instances_lk(g_llm_datadist_v2_live_instances_mutex);
+    ++g_llm_datadist_v2_live_instances;
+    LlmDatadistTimer::Instance().Init();
+  }
   statistic_timer_handle_ = LlmDatadistTimer::Instance().CreateTimer([this]() {
     CommStatisticManager::GetInstance().Dump();
     comm_entity_manager_->Dump();
@@ -108,14 +122,24 @@ void LLMDataDistV2::DoInnerFinalize() {
     GlobalMemManager::GetInstance().Finalize();
     transfer_engine_->Finalize();
 
+    // The statistic timer and CommStatisticManager are shared by all instances; only the last one tears them
+    // down. Any other instance only makes sure no in-flight callback still touches it.
+    std::lock_guard<std::mutex> live_instances_lk(g_llm_datadist_v2_live_instances_mutex);
+    const bool is_last_instance = --g_llm_datadist_v2_live_instances == 0U;
     CommStatisticManager::GetInstance().Dump();
-    CommStatisticManager::GetInstance().Reset();
+    if (is_last_instance) {
+      CommStatisticManager::GetInstance().Reset();
+    }
     if (statistic_timer_handle_ != nullptr) {
       (void)LlmDatadistTimer::Instance().StopTimer(statistic_timer_handle_);
       (void)LlmDatadistTimer::Instance().DeleteTimer(statistic_timer_handle_);
       statistic_timer_handle_ = nullptr;
     }
-    LlmDatadistTimer::Instance().Finalize();
+    if (is_last_instance) {
+      LlmDatadistTimer::Instance().Finalize();
+    } else {
+      LlmDatadistTimer::Instance().WaitCallbacksDone();
+    }
   }
   if (aclrt_context_ != nullptr) {
     (void)aclrtDestroyContext(aclrt_context_);
