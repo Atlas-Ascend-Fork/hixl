@@ -20,7 +20,7 @@ This project provides C++ and Python usage examples. Developers can refer to the
 |---|---|---|
 | [cppSamples](cpp) | C++ samples| C++ |
 | [pythonSamples](python) | Python samples| Python |
-| [thirdPartiesSamples](third_parties) | HIXL integration samples with other communities| C++/Python |
+| [thirdPartiesSamples](third_parties) | HIXL integration samples with other communities| Python |
 
 # Environment Requirements
 

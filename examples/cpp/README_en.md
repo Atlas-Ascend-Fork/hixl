@@ -44,7 +44,7 @@ Function: Implements KV Cache transmission functionality in disaggregated deploy
 
 ## Program Build
 
-1. Refer to the **Compile and Execute** section in [Build](../../docs/en/build.md) and use `bash build.sh --examples` to compile.
+1. Refer to the **Source Code Compilation** section in [Build](../../docs/en/build.md) and use `bash build.sh --examples` to compile.
 
 2. After compilation, multiple executable files are generated in the **build/examples/cpp** directory.
 
