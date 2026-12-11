@@ -20,7 +20,9 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,6 +52,10 @@ class KvProcessSpec:
     key_counts: str
 
 
+def is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
 def find_bench_bin() -> str:
     """Auto-detect hixl_kv_bench binary from build directory."""
     candidates = [
@@ -62,7 +68,7 @@ def find_bench_bin() -> str:
         Path("./hixl_kv_bench"),
     ]
     for p in candidates:
-        if p.exists():
+        if is_executable_file(p):
             return str(p)
     return "./hixl_kv_bench"
 
@@ -75,7 +81,7 @@ def find_model_config() -> str:
         Path("benchmarks/kv_benchmark/config/models.json"),
     ]
     for p in candidates:
-        if p.exists():
+        if p.is_file():
             return str(p)
     return "kv_benchmark/config/models.json"
 
@@ -150,17 +156,53 @@ def parse_args():
 def parse_device_ids(value: str) -> list[int]:
     parts = [part.strip() for part in value.split(",")]
     if any(not part.isascii() or not part.isdecimal() for part in parts):
-        raise ValueError("device IDs must be a comma-separated list of nonnegative integers")
+        raise ValueError(
+            "device IDs must be a comma-separated list of nonnegative integers"
+        )
     return [int(part) for part in parts]
 
 
-def prepare_output_dir(output_dir: str) -> None:
-    out_dir = Path(output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+def _benchmark_outputs(out_dir: Path):
     for pattern in ("kv_result_rank*.csv", "kv_result_rank*.json", "kv_result_all.csv"):
         for path in out_dir.glob(pattern):
-            path.unlink()
-    shutil.rmtree(out_dir / ".kv_sync", ignore_errors=True)
+            if not path.is_dir() or path.is_symlink():
+                yield path
+    sync = out_dir / ".kv_sync"
+    if sync.is_dir() and not sync.is_symlink():
+        yield sync
+
+
+def _restore_previous_outputs(out_dir: Path, backup: Path) -> None:
+    for item in backup.iterdir():
+        item.replace(out_dir / item.name)
+    backup.rmdir()
+
+
+@contextmanager
+def prepare_output_dir(output_dir: str):
+    """Keep the preceding results available if the launcher cannot start."""
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix=".kv-previous-", dir=out_dir))
+    try:
+        for path in _benchmark_outputs(out_dir):
+            path.replace(backup / path.name)
+    except OSError:
+        _restore_previous_outputs(out_dir, backup)
+        raise
+
+    try:
+        yield
+    except (OSError, KeyboardInterrupt):
+        for path in _benchmark_outputs(out_dir):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        _restore_previous_outputs(out_dir, backup)
+        raise
+    else:
+        shutil.rmtree(backup)
 
 
 def combine_results(output_dir: str, num_processes: int) -> Path | None:
@@ -277,27 +319,37 @@ def _run_kv_processes(args, bench_bin, devices, model_config, run_id, key_counts
                 )
             )
             log.info("[INFO] %s", " ".join(cmd))
-            procs.append(subprocess.Popen(cmd))
+            try:
+                procs.append(subprocess.Popen(cmd))
+            except OSError as exc:
+                raise OSError(
+                    exc.errno,
+                    f"subprocess.Popen failed for rank {rank}: {exc.strerror or exc}",
+                    bench_bin,
+                ) from exc
         return max((proc.wait() for proc in procs), key=abs)
     finally:
         for proc in procs:
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except OSError:
-                    # ProcessLookupError and permission races must not mask the
-                    # exception (or KeyboardInterrupt) already in flight.
-                    pass
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
+            if proc.poll() is not None:
+                continue
+            try:
+                proc.kill()
+            except OSError:
+                # ProcessLookupError and permission races must not mask the
+                # exception (or KeyboardInterrupt) already in flight.
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def main():
     args = parse_args()
     if args.num_processes is not None and args.num_processes <= 0:
-        log.error("[ERROR] --num_processes must be positive, got %s", args.num_processes)
+        log.error(
+            "[ERROR] --num_processes must be positive, got %s", args.num_processes
+        )
         return 1
     user_devs = None
     if args.devices is not None:
@@ -322,14 +374,27 @@ def main():
     if args.devices is None:
         args.devices = ",".join((str(i) for i in range(target_processes)))
         user_devs = parse_device_ids(args.devices)
-    bench_bin = args.bench_bin or find_bench_bin()
-    if not Path(bench_bin).exists():
-        log.error(f"[ERROR] bench binary not found: {bench_bin}")
+    bench_bin = args.bench_bin if args.bench_bin is not None else find_bench_bin()
+    if not is_executable_file(Path(bench_bin)):
+        source = (
+            "--bench_bin"
+            if args.bench_bin is not None
+            else "Auto-detected benchmark binary"
+        )
+        log.error("[ERROR] %s must refer to an executable file: %s", source, bench_bin)
         log.error("[ERROR] Build with: bash build.sh --examples")
         return 1
-    model_config = args.model_config or find_model_config()
-    if not Path(model_config).exists():
-        log.error(f"[ERROR] model config not found: {model_config}")
+    bench_bin = str(Path(bench_bin).absolute())
+    model_config = (
+        args.model_config if args.model_config is not None else find_model_config()
+    )
+    if not Path(model_config).is_file():
+        source = (
+            "--model_config"
+            if args.model_config is not None
+            else "Auto-detected model config"
+        )
+        log.error("[ERROR] %s must refer to a file: %s", source, model_config)
         return 1
     resolved = resolve_kv_devices(platform_id, user_devs, target_processes)
     devices = [str(d) for d in resolved]
@@ -346,9 +411,15 @@ def main():
     except ValueError as exc:
         log.error("[ERROR] Invalid --base_port: %s", exc)
         return 1
-    prepare_output_dir(args.output_dir)
     _log_run_config(args, platform_id, devices, model_config, key_counts)
-    ret = _run_kv_processes(args, bench_bin, devices, model_config, run_id, key_counts)
+    try:
+        with prepare_output_dir(args.output_dir):
+            ret = _run_kv_processes(
+                args, bench_bin, devices, model_config, run_id, key_counts
+            )
+    except OSError as exc:
+        log.error("[ERROR] %s", exc)
+        return 1
     combined = combine_results(args.output_dir, args.num_processes)
     if combined is not None:
         log.info(f"[INFO] wrote {combined}")
