@@ -30,7 +30,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 | `--direction` | 传输方向：`D2rD`/`rD2D`/`D2rH`/`rH2D`/`H2rH`/`rH2H`/`H2rD`/`rD2H` | `D2rD` |
 | `--transport` | 传输路径：参数简写 `hccs`/`uboe`/`ub_rtp`（后面会自动补齐 `:device`）；完整参数 `hccs:device`/`roce:device`/`roce:host`/`uboe:device`/`ub_rtp:device`/`ub_ctp`/`ub_ctp:device`/`ub_ctp:host`/`ub_mem`；不指定则由 hixl 默认选路 | 不指定（显示为 `default`） |
 | `--block_sizes` | block 大小列表 `4K,64K,1M` 或 2 的幂范围 `16K:2M` | `16K:2M` |
-| `--transfer_size` | 每个 block 步的传输总量，同时作为 buffer 分配/注册大小；需被 block 大小整除 | `128M` |
+| `--transfer_size` | 每个 block 步的传输总量，同时作为 buffer 分配/注册大小（`ub_mem` 下 Host 侧 buffer 按 1G 页申请时向上取整到 1 GiB，见[备注](#备注)）；需被 block 大小整除 | `128M` |
 | `--loops` | 每个 block 步正式计时的循环轮数；正式计时前每步另有 5 轮预热，不计入统计 | `1000` |
 | `--listen` | 服务端模式标志，端口可省略 | 不指定；仅 `--listen` 时端口默认 `16000` |
 | `--remote` | 客户端模式标志，`[IP][:PORT]` 均可省略（省略 IP 时默认 127.0.0.1，即同机） | 不指定 |
@@ -140,7 +140,7 @@ ASCEND_LOCAL_COMM_RES='{"version":"1.2","net_instance_id":"pod_0"}' python3 hixl
 | Local/Remote engine | Remote engine 为 target 端引擎地址（握手后回填）；Local engine 为 initiator 引擎的初始化地址串（恒为 `127.0.0.1:0`，实际监听地址由 hixl 引擎内部推导） |
 | block_size | 单条传输消息大小；每个 loop 将传输总量拆成 `transfer_size/block_size` 条该大小的消息 |
 | loops | 正式计时的循环轮数，不含每步前的 5 轮预热 |
-| transfer_size_per_loop | 每个 loop 传输的总字节数（等于 `transfer_size`，即 buffer 分配/注册大小） |
+| transfer_size_per_loop | 每个 loop 传输的总字节数（等于 `transfer_size`） |
 | BW peak/average[GB/sec] | 各 loop 吞吐的最大值/算术平均；单步吞吐按十进制 GB/s（10⁹ 字节）计算 |
 
 计时区间只含 `transfer_sync` 调用本身，描述符构建、精度校验与打印不计入。
@@ -155,4 +155,5 @@ ASCEND_LOCAL_COMM_RES='{"version":"1.2","net_instance_id":"pod_0"}' python3 hixl
 
 - 与 `hixl_comm_bench` 的关系：轻量补充，不是替代。CSV/JSON 结果输出等复杂场景仍由 C++ benchmark 承担，参见[通信 Benchmark](../comm_benchmark/README.md)
 - `ub_mem` 仅 A3 平台支持（HDK > 25.5）
+- `ub_mem` 下 Host 侧 buffer 优先按 1G 页申请内存，此时申请、映射与注册的长度向上取整到 1 GiB，每个 loop 的传输量仍为 `--transfer_size`；1G 页不可用时回退到 2M 页，长度不做取整
 - 带宽口径与 `hixl_comm_bench` 一致：十进制 GB/s；参数中的尺寸单位按二进制 1024 解析

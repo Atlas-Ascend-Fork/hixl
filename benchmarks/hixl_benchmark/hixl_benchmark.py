@@ -62,6 +62,7 @@ from acl_compat import (
 import acl_compat
 from bench_lib import (
     BYTES_PER_MIB,
+    BYTES_PER_GIB,
     DEFAULT_ENGINE_PORT,
     WARMUP_ROUNDS,
     CoordClient,
@@ -124,10 +125,12 @@ def load_mmpa():
 
 class BenchBuffer:
     def __init__(
-        self, addr, size, is_host, use_fabric, fabric_handle=None, host_mmpa=None
+        self, addr, size, is_host, use_fabric, fabric_handle=None, host_mmpa=None,
+        map_size=None,
     ):
         self.addr = addr
         self.size = size
+        self.map_size = size if map_size is None else map_size
         self.is_host = is_host
         self.use_fabric = use_fabric
         self.fabric_handle = fabric_handle
@@ -179,11 +182,23 @@ def _physical_mem_prop(mem_attr, location_type, location_id):
     }
 
 
+def _physical_alloc_size(size, mem_attr):
+    """Return the size to request for one physical memory attempt.
+
+    1G pages are mapped in whole 1 GiB units only: the driver rejects a 1G-page
+    mapping whose length is not a multiple of 1 GiB, so round the request up.
+    """
+    if mem_attr == ACL_MEM_P2P_HUGE1G:
+        return (size + BYTES_PER_GIB - 1) // BYTES_PER_GIB * BYTES_PER_GIB
+    return size
+
+
 def alloc_fabric_buffer(size, is_host):
     """Allocate fabric memory: physical memory plus virtual address mapping."""
     device, ret = acl.rt.get_device()
     if ret != ACL_SUCCESS:
         fail(f"Call api:acl.rt.get_device failed, ret:{ret}, param:none")
+    alloc_size = size
     if not is_host:
         prop = _physical_mem_prop(
             ACL_HBM_MEM_HUGE, ACL_MEM_LOCATION_TYPE_DEVICE, device
@@ -210,8 +225,9 @@ def alloc_fabric_buffer(size, is_host):
         handle = None
         ret = -1
         for mem_attr, location_type, location_id in attempts:
+            alloc_size = _physical_alloc_size(size, mem_attr)
             prop = _physical_mem_prop(mem_attr, location_type, location_id)
-            handle, ret = acl.rt.malloc_physical(size, prop, 0)
+            handle, ret = acl.rt.malloc_physical(alloc_size, prop, 0)
             if ret == ACL_SUCCESS:
                 break
         if ret != ACL_SUCCESS:
@@ -227,29 +243,30 @@ def alloc_fabric_buffer(size, is_host):
         and soc_name.startswith("Ascend910_93")
     )
     if prefer_no_uc:
-        virtual_address, ret = acl.rt.reserve_mem_address_no_uc(size)
+        virtual_address, ret = acl.rt.reserve_mem_address_no_uc(alloc_size)
         if ret != ACL_SUCCESS:
             LOG.warning(
                 "Call api:acl.rt.reserve_mem_address_no_uc failed, ret:%d, "
                 "param:size:%d bytes, fall back to acl.rt.reserve_mem_address",
                 ret,
-                size,
+                alloc_size,
             )
             virtual_address = None
     if virtual_address is None or virtual_address == 0:
         virtual_address, ret = acl.rt.reserve_mem_address(
-            size, 0, 0, ACL_RESERVE_FLAG_HUGE_PAGE
+            alloc_size, 0, 0, ACL_RESERVE_FLAG_HUGE_PAGE
         )
         if ret != ACL_SUCCESS:
             fail(
                 f"Call api:acl.rt.reserve_mem_address failed, "
-                f"ret:{ret}, param:size:{size} bytes"
+                f"ret:{ret}, param:size:{alloc_size} bytes"
             )
-    ret = acl.rt.map_mem(virtual_address, size, 0, handle, 0)
+    ret = acl.rt.map_mem(virtual_address, alloc_size, 0, handle, 0)
     if ret != ACL_SUCCESS:
         fail(
             f"Call api:acl.rt.map_mem failed, ret:{ret}, "
-            f"param:va:0x{virtual_address:X}, size:{size} bytes"
+            f"param:va:0x{virtual_address:X}, size:{alloc_size} bytes, "
+            f"transfer_size:{size} bytes"
         )
     if is_host:
         access_device = device
@@ -261,14 +278,23 @@ def alloc_fabric_buffer(size, is_host):
                     f"ret:{ret}, param:device:{device}"
                 )
         ret = acl.rt.mem_set_access(
-            virtual_address, size, ACL_MEM_LOCATION_TYPE_DEVICE, access_device
+            virtual_address, alloc_size, ACL_MEM_LOCATION_TYPE_DEVICE, access_device
         )
         if ret != ACL_SUCCESS:
             fail(
                 f"Call api:acl.rt.mem_set_access failed, ret:{ret}, "
-                f"param:va:0x{virtual_address:X}, size:{size} bytes"
+                f"param:va:0x{virtual_address:X}, size:{alloc_size} bytes"
             )
-    return BenchBuffer(virtual_address, size, is_host, True, fabric_handle=handle)
+    if alloc_size != size:
+        LOG.info(
+            "Host fabric buffer allocated with 1G pages, mapped size:%d bytes, "
+            "transfer size:%d bytes",
+            alloc_size,
+            size,
+        )
+    return BenchBuffer(
+        virtual_address, size, is_host, True, fabric_handle=handle, map_size=alloc_size
+    )
 
 
 def free_buffer(buffer):
@@ -447,7 +473,7 @@ class EngineSession:
         # raw addresses directly (mirrors ShouldRegisterInitiatorMem in hixl_comm_bench).
         if not self.target_side and self.use_fabric and not self.buffer.is_host:
             return
-        mem_desc = self.hixl.MemDesc(self.buffer.addr, self.buffer.size)
+        mem_desc = self.hixl.MemDesc(self.buffer.addr, self.buffer.map_size)
         mem_type = (
             self.hixl.MemType.MEM_HOST
             if self.buffer.is_host
@@ -457,7 +483,7 @@ class EngineSession:
         if ret != self.hixl.SUCCESS:
             fail(
                 f"Call api:Hixl.register_mem failed, ret:{ret}, "
-                f"param:addr:0x{self.buffer.addr:X}, size:{self.buffer.size} bytes"
+                f"param:addr:0x{self.buffer.addr:X}, size:{self.buffer.map_size} bytes"
             )
         self.mem_handle = mem_handle
 
