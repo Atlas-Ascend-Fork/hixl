@@ -10,6 +10,7 @@
 
 #include "cs/host_roce/host_roce_verbs.h"
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cinttypes>
 #include <climits>
@@ -25,10 +26,11 @@
 
 #if defined(__linux__)
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <fstream>
 #include <infiniband/verbs.h>
 #include <iterator>
-#include <sys/random.h>
+#include <unistd.h>
 #include "cs/host_roce/host_roce_verbs_loader.h"
 #include "cs/host_roce/ibv_extend_compat.h"
 #include "proxy/ascend_hal_proxy.h"
@@ -130,6 +132,7 @@ struct Qp final : HostRoceQp {
   std::shared_ptr<Device> device;
   ibv_qp *qp{nullptr};
   ibv_cq *cq{nullptr};
+  ibv_qp_state state{IBV_QPS_RESET};
   std::vector<ibv_sge> sge_scratch;
   std::vector<ibv_send_wr> wr_scratch;
   ~Qp() override {
@@ -141,11 +144,55 @@ struct Qp final : HostRoceQp {
     }
   }
 };
+bool ReadRandomBytesFromUrandom(uint8_t *buffer, size_t size, int &error_out) {
+  errno = 0;
+  const int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    error_out = errno;
+    return false;
+  }
+  ScopeGuard close_guard([fd] { (void)close(fd); });
+  size_t total = 0U;
+  while (total < size) {
+    errno = 0;
+    const ssize_t n = read(fd, buffer + total, size - total);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      error_out = errno;
+      return false;
+    }
+    if (n == 0) {
+      error_out = EIO;
+      return false;
+    }
+    total += static_cast<size_t>(n);
+  }
+  return true;
+}
+Status GenerateRandomPsn(uint32_t &psn) {
+  uint8_t bytes[sizeof(uint32_t)] = {};
+  int urandom_errno = 0;
+  if (!ReadRandomBytesFromUrandom(bytes, sizeof(bytes), urandom_errno)) {
+    HIXL_LOGE(FAILED, "[HostRoce] Generate random PSN from /dev/urandom failed, errno=%d", urandom_errno);
+    return FAILED;
+  }
+  uint32_t raw = 0U;
+  const errno_t rc = memcpy_s(&raw, sizeof(raw), bytes, sizeof(bytes));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "[HostRoce] Call api:memcpy_s failed, ret=%d, size=%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(bytes));
+  psn = raw & kPsnMask;
+  return SUCCESS;
+}
 Status StopNativeQp(Qp &q) {
   if (q.qp != nullptr) {
-    ibv_qp_attr attr{};
-    attr.qp_state = IBV_QPS_ERR;
-    (void)VerbsError(q.device->api->modify_qp(q.qp, &attr, IBV_QP_STATE), "ibv_modify_qp ERR");
+    if (q.state != IBV_QPS_RESET && q.state != IBV_QPS_ERR) {
+      ibv_qp_attr attr{};
+      attr.qp_state = IBV_QPS_ERR;
+      (void)VerbsError(q.device->api->modify_qp(q.qp, &attr, IBV_QP_STATE), "ibv_modify_qp ERR");
+      q.state = IBV_QPS_ERR;
+    }
     HIXL_CHK_STATUS_RET(VerbsError(q.device->api->destroy_qp(q.qp), "ibv_destroy_qp"));
     q.qp = nullptr;
   }
@@ -554,14 +601,7 @@ Status NativeVerbs::CreateQp(const std::shared_ptr<HostRoceDevice> &device, cons
   return InitializeQp(qp, config);
 }
 Status NativeVerbs::InitializeQp(Qp &qp, const HostRoceConfig &config) const {
-  uint32_t psn = 0;
-  ssize_t random_bytes = -1;
-  do {
-    random_bytes = getrandom(&psn, sizeof(psn), 0);
-  } while (random_bytes < 0 && errno == EINTR);
-  HIXL_CHK_BOOL_RET_STATUS(random_bytes == static_cast<ssize_t>(sizeof(psn)), FAILED,
-                           "[HostRoce] getrandom PSN failed");
-  qp.local.psn = psn & kPsnMask;
+  HIXL_CHK_STATUS_RET(GenerateRandomPsn(qp.local.psn));
   ibv_qp_attr attr{};
   attr.qp_state = IBV_QPS_INIT;
   attr.port_num = qp.device->port;
@@ -571,6 +611,7 @@ Status NativeVerbs::InitializeQp(Qp &qp, const HostRoceConfig &config) const {
   HIXL_CHK_STATUS_RET(
       VerbsError(api_->modify_qp(qp.qp, &attr, IBV_QP_STATE | IBV_QP_PORT | IBV_QP_PKEY_INDEX | IBV_QP_ACCESS_FLAGS),
                  "ibv_modify_qp INIT"));
+  qp.state = IBV_QPS_INIT;
   if (qp.device->extended != nullptr) {
     HostRoceHyperFeature feature{};
     const int feat_ret = api_->query_feature(qp.device->extended, qp.qp, config.sl, config.tc, &feature);
@@ -697,6 +738,7 @@ Status NativeVerbs::Connect(HostRoceQp &qp, const HostRocePeer &peer, const Host
   uint32_t path_mtu = 0U;
   uint8_t sgid_index = 0U;
   HIXL_CHK_STATUS_RET(ToRtr(q, peer, config, path_mtu, sgid_index));
+  q.state = IBV_QPS_RTR;
   ibv_qp_attr attr{};
   attr.qp_state = IBV_QPS_RTS;
   attr.sq_psn = q.local.psn;
@@ -708,6 +750,7 @@ Status NativeVerbs::Connect(HostRoceQp &qp, const HostRocePeer &peer, const Host
                                                  IBV_QP_STATE | IBV_QP_SQ_PSN | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT |
                                                      IBV_QP_RNR_RETRY | IBV_QP_MAX_QP_RD_ATOMIC),
                                  "ibv_modify_qp RTS"));
+  q.state = IBV_QPS_RTS;
   if (q.local.plane_count != 0) {
     HIXL_CHK_BOOL_RET_STATUS(q.local.plane < q.local.plane_count && api_->set_plane != nullptr, PARAM_INVALID,
                              "[HostRoce] Invalid HRN plane=%u, plane_count=%u", q.local.plane, q.local.plane_count);
