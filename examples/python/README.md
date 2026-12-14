@@ -63,13 +63,6 @@ source ${HOME}/Ascend/cann/set_env.sh
 ```
 `${HOME}/Ascend`请替换相关软件包的实际安装路径。
 
-- 更改样例中的device信息
-  - 将PROMPT_IP_LIST中的device_ip修改为Prompt主机的各device_ip。
-  - 将PROMPT_HOST_IP修改为Prompt主机的host_ip。
-  - 将DECODER_IP_LIST中的device_ip修改为Decoder主机的各device_ip。
-  - 将DECODER_HOST_IP修改为Decoder主机的host_ip。
-  - 两台机器脚本保持一致。
-
 - 下面个别用例支持在A5环境使用RDMA链路执行，并且需要在双机上执行。在A5环境中未手动配置local_comm_res时默认使用UB协议；如果需要使用RDMA链路，需要手动配置local_comm_res，配置方法参考[**表 2** options（Ascend 950PR/Ascend 950DT）](../../docs/zh/api/cpp/HIXL-interface.md#initialize)。可通过以下操作获取 host 网卡的 ip 信息：
   ```shell
   # 查询RoCE设备和网口的对应关系，查看状态为Up的网口名
@@ -82,60 +75,60 @@ source ${HOME}/Ascend/cann/set_env.sh
 ## 样例运行
 - 执行pull cache样例程序，此样例程序展示了配置内存池场景下，使用allocate_cache，双向建链，并从远端pull_cache
   - 说明：
-    本示例支持双机和单机执行。双机执行时，参考[样例配置说明](#样例配置说明)配置两台主机的device信息。
+    本示例支持双机和单机执行，通过`link_clusters`单边建链，`--device_id`可为本机任意可用的device_id。A3环境同卡双die之间不互通（如device-0和device-1），请确保两个进程的device id满足连通要求。
 
-  双机执行时，分别在Prompt主机与Decoder主机执行样例程序，其中device_id为要使用的device_id，cluster_id为集群ID且在所有参与建链的范围内需要确保唯一：
+  双机执行时，分别在Prompt主机与Decoder主机执行样例程序，其中device_id为要使用的device_id，cluster_id为集群ID且在所有参与建链的范围内需要确保唯一，host_ip为本机host_ip，remote_host_ip为对端host_ip：
     ```
     # Prompt主机:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 1 --host_ip 10.10.10.0 --remote_host_ip 10.10.10.1
     # Decoder主机:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 2
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 2 --host_ip 10.10.10.1 --remote_host_ip 10.10.10.0
     ```
 
-  单机执行时，需要在同一台主机上同时执行Prompt与Decoder进程。其中host_ip为本机host_ip：
+  单机执行时，需要在同一台主机上同时执行Prompt与Decoder进程，两个进程使用不同的device_id。其中host_ip为本机host_ip，remote_host_ip默认与host_ip相同：
     ```
     # Prompt进程:
     HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 1 --is_single true --host_ip 10.10.10.1
     # Decoder进程:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 1 --cluster_id 2 --is_single true --host_ip 10.10.10.1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 4 --cluster_id 2 --is_single true --host_ip 10.10.10.1
     ```
 - 执行pull blocks样例程序，此样例程序使用torch自行申请内存，双向建链，并从远端pull blocks
   - 说明：
-    本示例支持双机和单机执行。双机执行时，参考[样例配置说明](#样例配置说明)。
+    本示例支持双机和单机执行，建链方式与device_id要求同pull cache样例。
 
-  双机执行时，分别在Prompt主机与Decoder主机执行样例程序，其中device_id为要使用的device_id，cluster_id为集群ID且在所有参与建链的范围内需要确保唯一：
+  双机执行时，分别在Prompt主机与Decoder主机执行样例程序，其中device_id为要使用的device_id，cluster_id为集群ID且在所有参与建链的范围内需要确保唯一，host_ip为本机host_ip，remote_host_ip为对端host_ip：
     ```
     # Prompt主机:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 1 --host_ip 10.10.10.0 --remote_host_ip 10.10.10.1
     # Decoder主机:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 2
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 2 --host_ip 10.10.10.1 --remote_host_ip 10.10.10.0
     ```
 
-  单机执行时，需要在同一台主机上同时执行Prompt与Decoder进程。其中host_ip为本机host_ip：
+  单机执行时，需要在同一台主机上同时执行Prompt与Decoder进程，两个进程使用不同的device_id。其中host_ip为本机host_ip，remote_host_ip默认与host_ip相同：
     ```
     # Prompt进程:
     HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 1 --is_single true --host_ip 10.10.10.1
     # Decoder进程:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 1 --cluster_id 2 --is_single true --host_ip 10.10.10.1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 4 --cluster_id 2 --is_single true --host_ip 10.10.10.1
     ```
 - 执行pull_from_cache_to_blocks样例程序：
   - 说明：
-    本示例支持双机和单机执行。双机执行时，参考[样例配置说明](#样例配置说明)。
+    本示例支持双机和单机执行，建链方式与device_id要求同pull cache样例。
 
-  双机执行时，分别在Prompt主机与Decoder主机执行样例程序，其中device_id为要使用的device_id，cluster_id为集群ID且在所有参与建链的范围内需要确保唯一：
+  双机执行时，分别在Prompt主机与Decoder主机执行样例程序，其中device_id为要使用的device_id，cluster_id为集群ID且在所有参与建链的范围内需要确保唯一，host_ip为本机host_ip，remote_host_ip为对端host_ip：
     ```
     # Prompt主机:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 1 --host_ip 10.10.10.0 --remote_host_ip 10.10.10.1
     # Decoder主机:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 2
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 2 --host_ip 10.10.10.1 --remote_host_ip 10.10.10.0
     ```
 
-  单机执行时，需要在同一台主机上同时执行Prompt与Decoder进程。其中host_ip为本机host_ip：
+  单机执行时，需要在同一台主机上同时执行Prompt与Decoder进程，两个进程使用不同的device_id。其中host_ip为本机host_ip，remote_host_ip默认与host_ip相同：
     ```
     # Prompt进程:
     HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 1 --is_single true --host_ip 10.10.10.1
     # Decoder进程:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 1 --cluster_id 2 --is_single true --host_ip 10.10.10.1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 4 --cluster_id 2 --is_single true --host_ip 10.10.10.1
     ```
 - 执行push_blocks样例程序，此样例程序使用单侧建链方式，申请内存并注册blocks,  decoder发起建链并push blocks
   分别在Prompt主机与Decoder主机，执行样例程序，其中device_id为要使用的device_id，role为集群角色，local_host_ip为本地host的ip，remote_host_ip为对端host的ip。默认走通信域传输后端，可通过`--transfer_backend hixl`切换为hixl cs后端：

@@ -66,13 +66,6 @@ source ${HOME}/Ascend/cann/set_env.sh
 
 Replace `${HOME}/Ascend` with the actual software installation path.
 
-- Modify the device information in the sample:
-  - Change `device_ip` in `PROMPT_IP_LIST` to the device IP addresses of the Prompt host.
-  - Change `PROMPT_HOST_IP` to the host IP address of the Prompt host.
-  - Change `device_ip` in `DECODER_IP_LIST` to the device IP addresses of the Decoder host.
-  - Change `DECODER_HOST_IP` to the host IP address of the Decoder host.
-  - Ensure that the scripts are identical on both hosts.
-
 - Some samples support RDMA links in A5 environments and must be executed on dual hosts. In A5 environments, if `local_comm_res` is not manually configured, the UB protocol is used by default; to use RDMA links, you need to manually configure `local_comm_res`. For configuration details, refer to [**Table 2** options (Ascend 950PR/Ascend 950DT)](../../docs/en/api/cpp/HIXL-interface.md#initialize). You can obtain the host NIC IP information using the following commands:
 
   ```sh
@@ -87,68 +80,68 @@ Replace `${HOME}/Ascend` with the actual software installation path.
 
 - Run the `pull_cache` sample. This sample demonstrates how to allocate cache memory, establish bidirectional connections, and pull cache from a remote node in a configured memory pool scenario.
   - Note:
-    This example supports both dual-host and single-host execution. For dual-host execution, see [Sample Configuration](#sample-configuration) to configure the device information for both hosts.
+    This example supports both dual-host and single-host execution. Connections are established unilaterally through `link_clusters`, and `--device_id` can be any available device ID on the local host. In A3 environments (one card with two dies), the two dies on the same card cannot communicate with each other (for example, device-0 and device-1); make sure the device IDs of the two processes meet the connectivity requirements.
 
-  For dual-host execution, run the sample program on the Prompt and Decoder hosts respectively. `device_id` specifies the device ID to use, and `cluster_id` specifies the cluster ID which must be unique across all nodes involved in connection establishment:
+  For dual-host execution, run the sample program on the Prompt and Decoder hosts respectively. `device_id` specifies the device ID to use, `cluster_id` specifies the cluster ID which must be unique across all nodes involved in connection establishment, `host_ip` specifies the IP address of the local host, and `remote_host_ip` specifies the IP address of the peer host:
 
     ```sh
     # Prompt host:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 1 --host_ip 10.10.10.0 --remote_host_ip 10.10.10.1
     # Decoder host:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 2
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 2 --host_ip 10.10.10.1 --remote_host_ip 10.10.10.0
     ```
 
-  For single-host execution, run the Prompt and Decoder processes concurrently on the same host. `host_ip` specifies the IP address of the local host:
+  For single-host execution, run the Prompt and Decoder processes concurrently on the same host with different device IDs. `host_ip` specifies the IP address of the local host, and `remote_host_ip` defaults to `host_ip`:
 
     ```sh
     # Prompt process:
     HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 0 --cluster_id 1 --is_single true --host_ip 10.10.10.1
     # Decoder process:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 1 --cluster_id 2 --is_single true --host_ip 10.10.10.1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 4 --cluster_id 2 --is_single true --host_ip 10.10.10.1
     ```
 
 - Run the `pull_blocks` sample. This sample uses Torch to allocate memory, establishes bidirectional connections, and pulls blocks from a remote node.
   - Note:
-    This example supports both dual-host and single-host execution. For dual-host execution, see [Sample Configuration](#sample-configuration).
+    This example supports both dual-host and single-host execution. The connection method and device ID requirements are the same as those of the `pull_cache` sample.
 
-  For dual-host execution, run the sample program on the Prompt and Decoder hosts respectively. `device_id` specifies the device ID to use, and `cluster_id` specifies the cluster ID which must be unique across all nodes involved in connection establishment:
+  For dual-host execution, run the sample program on the Prompt and Decoder hosts respectively. `device_id` specifies the device ID to use, `cluster_id` specifies the cluster ID which must be unique across all nodes involved in connection establishment, `host_ip` specifies the IP address of the local host, and `remote_host_ip` specifies the IP address of the peer host:
 
     ```sh
     # Prompt host:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 1 --host_ip 10.10.10.0 --remote_host_ip 10.10.10.1
     # Decoder host:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 2
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 2 --host_ip 10.10.10.1 --remote_host_ip 10.10.10.0
     ```
 
-  For single-host execution, run the Prompt and Decoder processes concurrently on the same host. `host_ip` specifies the IP address of the local host:
+  For single-host execution, run the Prompt and Decoder processes concurrently on the same host with different device IDs. `host_ip` specifies the IP address of the local host, and `remote_host_ip` defaults to `host_ip`:
 
     ```sh
     # Prompt process:
     HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 0 --cluster_id 1 --is_single true --host_ip 10.10.10.1
     # Decoder process:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 1 --cluster_id 2 --is_single true --host_ip 10.10.10.1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_sample.py --device_id 4 --cluster_id 2 --is_single true --host_ip 10.10.10.1
     ```
 
 - Run the `pull_from_cache_to_blocks` sample:
   - Note:
-    This example supports both dual-host and single-host execution. For dual-host execution, see [Sample Configuration](#sample-configuration).
+    This example supports both dual-host and single-host execution. The connection method and device ID requirements are the same as those of the `pull_cache` sample.
 
-  For dual-host execution, run the sample program on the Prompt and Decoder hosts respectively. `device_id` specifies the device ID to use, and `cluster_id` specifies the cluster ID which must be unique across all nodes involved in connection establishment:
+  For dual-host execution, run the sample program on the Prompt and Decoder hosts respectively. `device_id` specifies the device ID to use, `cluster_id` specifies the cluster ID which must be unique across all nodes involved in connection establishment, `host_ip` specifies the IP address of the local host, and `remote_host_ip` specifies the IP address of the peer host:
 
     ```sh
     # Prompt host:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 1 --host_ip 10.10.10.0 --remote_host_ip 10.10.10.1
     # Decoder host:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 2
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 2 --host_ip 10.10.10.1 --remote_host_ip 10.10.10.0
     ```
 
-  For single-host execution, run the Prompt and Decoder processes concurrently on the same host. `host_ip` specifies the IP address of the local host:
+  For single-host execution, run the Prompt and Decoder processes concurrently on the same host with different device IDs. `host_ip` specifies the IP address of the local host, and `remote_host_ip` defaults to `host_ip`:
 
     ```sh
     # Prompt process:
     HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 0 --cluster_id 1 --is_single true --host_ip 10.10.10.1
     # Decoder process:
-    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 1 --cluster_id 2 --is_single true --host_ip 10.10.10.1
+    HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_from_cache_to_blocks.py --device_id 4 --cluster_id 2 --is_single true --host_ip 10.10.10.1
     ```
 
 - Run the `push_blocks` sample. This sample uses a single-side connection method to allocate memory, register blocks, and have the decoder initiate the connection to push blocks.
