@@ -19,7 +19,7 @@
 |---|---|---|
 | [cppSamples](cpp) | C++样例 | C++ |
 | [pythonSamples](python) | Python样例 | Python |
-| [thirdPartiesSamples](third_parties) | Hixl对接其他社区样例 | C++/Python |
+| [thirdPartiesSamples](third_parties) | HIXL对接其他社区样例 | Python |
 
 # 环境要求
 
@@ -83,4 +83,4 @@ TLS使能的设备和TLS不使能的设备无法建链，建议使用如下命�
 for i in {0..7}; do hccn_tool -i $i -tls -s enable 0; done
 ```
 
-**注意：** 如果执行上述命令出现`hccn_tool is busy, please try again`，请确保没有其他进行并发执行该命令，然后重试。
+**注意：** 如果执行上述命令出现`hccn_tool is busy, please try again`，请确保没有其他进程并发执行该命令，然后重试。

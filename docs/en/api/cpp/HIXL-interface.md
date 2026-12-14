@@ -377,7 +377,7 @@ Example:
 
 - **nic_topo_path** (`comm_resource_config.nic_topo_path`): Specifies the affinity between Host RoCE NICs and Devices as a path to a Host NIC topology JSON file. An empty string is treated as unconfigured. This field applies only when LocalCommRes is not specified. If local communication resources have been provided through `LocalCommRes` or `local_comm_res_path`, this field is not read, and its path is not validated.
   - If a nonempty path is configured, the JSON file specifies the affinity. The target must be a regular file with a size in [1 byte, 1MiB]. **Initialize** fails if the file does not exist, is not a regular file, is empty, exceeds the size limit, or cannot be opened. The JSON content is validated when Host RoCE endpoints are generated. Invalid content causes endpoint generation to fail.
-  - If this field is omitted or empty, the DCMI API is used to attempt to detect NIC affinity. The hixl engine automatically selects a Host RoCE NIC based on DCMI detection results only for server and pod product forms with HDK `26.2.RC1.B082` or later and 1825 `SP560 1.0.1.1.B031` or later. Generation fails if DCMI is unsupported or no usable IPv4 NIC can be selected.
+  - If this field is omitted or empty, the DCMI API is used to attempt to detect NIC affinity. The hixl engine automatically selects a Host RoCE NIC based on DCMI detection results only for server and pod product forms with HDK `26.2.RC1.B082` or later and 1825 `30.1.2.72` or later. Query the 1825 version with `hinicadm5 version -i hinic0`. Generation fails if DCMI is unsupported or no usable IPv4 NIC can be selected.
   - The JSON file contains an object whose members each describe the NIC affinity for one NPU.
 
 | Field | Meaning | Constraints |

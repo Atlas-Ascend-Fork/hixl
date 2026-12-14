@@ -374,7 +374,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 
 - **nic_topo_path**（`comm_resource_config.nic_topo_path`）：指定Host RoCE网卡与device设备的亲和关系，取值为主机网卡拓扑JSON文件路径。空串视为未配置。本字段仅未指定LocalCommRes时生效；已通过`LocalCommRes`或`local_comm_res_path`指定本地通信资源时，不会读取本字段，也不校验该路径。
   - 配置非空路径时，使用该JSON文件指定亲和关系。目标文件必须是大小在[1字节,1MiB]范围内的普通文件。文件不存在、不是普通文件、为空、超出大小或无法打开时，Initialize失败。JSON内容在生成Host RoCE端点时校验，内容不合法则生成失败。
-  - 不配置或配置为空串时，会尝试使用DCMI接口探测网卡亲和性。仅server、pod产品形态且HDK版本不低于`26.2.RC1.B082`、1825版本不低于`SP560 1.0.1.1.B031`时，hixl engine按DCMI探测结果自动选择Host RoCE网卡。如果DCMI不支持或选不出可用IPv4网卡时，生成失败。
+  - 不配置或配置为空串时，会尝试使用DCMI接口探测网卡亲和性。仅server、pod产品形态且HDK版本不低于`26.2.RC1.B082`、1825版本不低于`30.1.2.72`时，hixl engine按DCMI探测结果自动选择Host RoCE网卡。可通过`hinicadm5 version -i hinic0`查询1825版本。如果DCMI不支持或选不出可用IPv4网卡时，生成失败。
   - JSON文件为对象，每个成员描述一张NPU对应的网卡亲和关系。
 
 | 字段 | 含义 | 约束 |

@@ -269,6 +269,20 @@ TEST_F(HostRoceEndpointGeneratorUTest, StrictRoceHostFailsWhenDcmiNotSupport) {
   EXPECT_TRUE(endpoint_list.empty());
 }
 
+TEST_F(HostRoceEndpointGeneratorUTest, DcmiNotSupportNicIsSkipped) {
+  ScopedAclRuntimeStub acl_stub(std::make_shared<LogicIdAclStub>(0));
+  IbverbsStubAddIpv4Device("abc0", 10, 0, 0, 1);
+  IbverbsStubAddIpv4Device("zed0", 10, 0, 0, 2);
+  DcmiStubSetNicTopo(0, 8);
+  DcmiStubSetNicTopoForName("abc0", -8255, 0);
+  DcmiStubSetSuperPodId(1, 0);
+  HixlOptions options = ParseGlobalConfig(R"({"comm_resource_config.protocol_desc":["roce:host"]})");
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_EQ(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list), SUCCESS);
+  ASSERT_EQ(endpoint_list.size(), 1U);
+  EXPECT_EQ(endpoint_list[0].comm_id, "10.0.0.2");
+}
+
 TEST_F(HostRoceEndpointGeneratorUTest, DcmiAffinityQueriesLogicId) {
   ScopedAclRuntimeStub acl_stub(std::make_shared<OffsetLogicIdAclStub>());
   IbverbsStubAddIpv4Device("mlx0", 10, 0, 0, 1);

@@ -45,7 +45,7 @@
 ## 程序编译
 
 
-1. 参考[构建](../../docs/zh/build.md)里的**编译执行**章节，利用 `bash build.sh --examples` 进行编译。
+1. 参考[构建](../../docs/zh/build.md)里的**源码编译**章节，利用 `bash build.sh --examples` 进行编译。
 
 2. 编译结束后，在**build/examples/cpp**目录下生成多个可执行文件。
 
@@ -136,7 +136,7 @@
     | `--remote-engine=<ip:port>` | hixl_example_d2rd_multiproc | 可选 | client=127.0.0.1:16001、server=127.0.0.1:16000 | 指定对端进程的engine地址。 |
 
   - 配置环境变量
-    - 若运行环境上安装的”Ascend-cann-toolkit”包，环境变量设置如下：
+    - 若运行环境上安装的“Ascend-cann-toolkit”包，环境变量设置如下：
 
         ```
         source ${HOME}/Ascend/cann/set_env.sh
@@ -144,7 +144,7 @@
 
         “${HOME}/Ascend”请替换相关软件包的实际安装路径。
 
-    - 若运行环境上安装的”CANN-XXX.run”包，环境变量设置如下：
+    - 若运行环境上安装的“CANN-XXX.run”包，环境变量设置如下：
 
         ```
         source ${HOME}/Ascend/latest/bin/setenv.bash

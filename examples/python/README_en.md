@@ -107,7 +107,7 @@ Replace `${HOME}/Ascend` with the actual software installation path.
     HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 1 --cluster_id 2 --is_single true --host_ip 10.10.10.1
     ```
 
-- Run the `pull_blocks` sample. This sample uses Torch to allocate memory, establishes bidirectional connections, and pulls cache from a remote node.
+- Run the `pull_blocks` sample. This sample uses Torch to allocate memory, establishes bidirectional connections, and pulls blocks from a remote node.
   - Note:
     This example supports both dual-host and single-host execution. For dual-host execution, see [Sample Configuration](#sample-configuration).
 

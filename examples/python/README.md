@@ -99,7 +99,7 @@ source ${HOME}/Ascend/cann/set_env.sh
     # Decoder进程:
     HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_cache_sample.py --device_id 1 --cluster_id 2 --is_single true --host_ip 10.10.10.1
     ```
-- 执行pull blocks样例程序，此样例程序使用torch自行申请内存，双向建链，并从远端pull_cache
+- 执行pull blocks样例程序，此样例程序使用torch自行申请内存，双向建链，并从远端pull blocks
   - 说明：
     本示例支持双机和单机执行。双机执行时，参考[样例配置说明](#样例配置说明)。
 
@@ -177,7 +177,7 @@ source ${HOME}/Ascend/cann/set_env.sh
     ```
 - 执行pull_blocks_xpyd样例程序：此样例程序支持xPyD测试场景，使用单侧建链方式，每个进程申请内存并注册blocks, 每个decoder和所有的prompt发起建链, 并pull blocks到本地，local_ip_port指定本地host ip和端口
   - 说明：
-    此用例可在任意个主机上执行，无论prompt侧拉起多少个进程，decoder侧结尾的prompt_ip_list由prompt侧的所有\${local_ip:port}组成
+    此用例可在任意个主机上执行，无论prompt侧拉起多少个进程，decoder侧命令末尾的`prompt_ip_list`由prompt侧所有`${local_ip:port}`组成
   ```
   #prompt侧：
   GLOO_SOCKET_IFNAME=enp67s0f5 HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_xpyd_sample.py --device_id 0 --role p --local_ip_port ${local_ip_0:port_0}
@@ -188,7 +188,7 @@ source ${HOME}/Ascend/cann/set_env.sh
   GLOO_SOCKET_IFNAME=enp67s0f5 HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_xpyd_sample.py --device_id n + 2 --role d --local_ip_port ${local_ip_n+2:port_n+2} --remote_ip_port ${prompt_ip_list}
   ```
 
-  其中 \${prompt_ip_list}由 **所有prompt侧的\${local_ip:port}** 组成，之间用 **;** 连接分别在Prompt主机与Decoder主机，执行样例程序，其中device_id为要使用的device_id，role为集群角色，local_ip_port为本地host的ip和端口，remote_ip_port为对端host的ip和端口：
+  其中 \${prompt_ip_list}由 **所有prompt侧的\${local_ip:port}** 组成，之间用 **;** 连接。分别在Prompt主机与Decoder主机，执行样例程序，其中device_id为要使用的device_id，role为集群角色，local_ip_port为本地host的ip和端口，remote_ip_port为对端host的ip和端口：
   ```
   # 任意个Prompt主机:
   GLOO_SOCKET_IFNAME=enp67s0f5 HCCL_INTRA_ROCE_ENABLE=1 python llm_datadist/pull_blocks_xpyd_sample.py --device_id 0 --role p --local_ip_port 10.10.10.0:26000
