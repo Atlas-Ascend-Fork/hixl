@@ -30,7 +30,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 | `--direction` | Transfer direction: `D2rD`/`rD2D`/`D2rH`/`rH2D`/`H2rH`/`rH2H`/`H2rD`/`rD2H` | `D2rD` |
 | `--transport` | Transport path: parameter shorthand `hccs`/`uboe`/`ub_rtp` (`:device` appended automatically); full parameters `hccs:device`/`roce:device`/`roce:host`/`uboe:device`/`ub_rtp:device`/`ub_ctp`/`ub_ctp:device`/`ub_ctp:host`/`ub_mem`; omitted means hixl default routing | Omitted (displayed as `default`) |
 | `--block_sizes` | Block size list `4K,64K,1M` or power-of-two range `16K:2M` | `16K:2M` |
-| `--transfer_size` | Total bytes per block step; also the buffer alloc/register size; must be divisible by the block size | `128M` |
+| `--transfer_size` | Total bytes per block step; also the buffer alloc/register size (the Host-side buffer of `ub_mem` is rounded up to 1 GiB when allocated with 1G pages, see [Notes](#notes)); must be divisible by the block size | `128M` |
 | `--loops` | Timed loop count per block step; each step runs 5 warmup rounds before timed loops, excluded from statistics | `1000` |
 | `--listen` | Server mode flag; port optional | Omitted; `--listen` alone defaults to port `16000` |
 | `--remote` | Client mode flag; `[IP][:PORT]`, both parts optional (omitted IP defaults to 127.0.0.1, i.e. the same machine) | Omitted |
@@ -140,7 +140,7 @@ Normally, results are printed after cleanup on both sides; local mode also waits
 | Local/Remote engine | Remote engine is the target engine address (backfilled after the handshake); Local engine is the initiator engine initialization string (always `127.0.0.1:0`, the actual listening address is derived inside the hixl engine) |
 | block_size | Single message size; each loop splits the total into `transfer_size/block_size` messages of this size |
 | loops | Timed loop count, excluding the 5 warmup rounds per step |
-| transfer_size_per_loop | Total bytes per loop (equals `transfer_size`, i.e. the buffer alloc/register size) |
+| transfer_size_per_loop | Total bytes per loop (equals `transfer_size`) |
 | BW peak/average[GB/sec] | Maximum/arithmetic mean of per-loop throughput; per-step throughput uses decimal GB/s (10⁹ bytes) |
 
 The timing window covers only the `transfer_sync` call itself; descriptor construction, verification, and printing are excluded.
@@ -155,4 +155,5 @@ The timing window covers only the `transfer_sync` call itself; descriptor constr
 
 - Relationship with `hixl_comm_bench`: a lightweight supplement, not a replacement. Complex scenarios such as CSV/JSON output remain the responsibility of the C++ benchmark; see the [Communication Benchmark](../comm_benchmark/README_en.md)
 - `ub_mem` is supported on A3 only (HDK > 25.5)
+- With `ub_mem`, the Host-side buffer prefers 1G pages; the allocated, mapped and registered length is then rounded up to 1 GiB, while the bytes transferred per loop remain `--transfer_size`. When 1G pages are unavailable the tool falls back to 2M pages without rounding
 - Bandwidth convention matches `hixl_comm_bench`: decimal GB/s; size units in parameters are parsed as binary 1024
