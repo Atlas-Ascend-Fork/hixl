@@ -14,7 +14,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 #include "hixl/hixl_types.h"
 
@@ -22,27 +21,20 @@ namespace hixl {
 
 inline constexpr const char *kEngineMdVersion = "1.0";
 
-// md 输入上限，超出返回 PARAM_INVALID
-constexpr size_t kMaxEngineMdSize = 1024U * 1024U;
+// md 输入上限，与握手同步内存列表时的消息体上限一致，超出返回 PARAM_INVALID
+constexpr size_t kMaxEngineMdSize = 4U * 1024U * 1024U;
 constexpr size_t kMaxEngineMdMemCount = 4096U;
 
-struct EngineMdMem {
-  uint64_t addr = 0;
-  uint64_t size = 0;
-
-  bool operator==(const EngineMdMem &other) const {
-    return addr == other.addr && size == other.size;
-  }
-};
-
-// 线格式：{"version":"1.0","engine_name":"node-0","listen_info":"10.0.0.12:38521",
-// "mem":[{"addr":"0x7f0000001000","size":1048576}]}；mem 排序去重，集合相等即 md 相等。
+// 线格式：{"version":"1.0","engine_name":"node-0","listen_info":"10.0.0.12:38521","mem":"[{...},...]"}，
+// mem 是由 CS 层生成和解析的 JSON 文本，内容为本端已注册内存的条目数组。
 class EngineMd {
  public:
   std::string version;
   std::string engine_name;
   std::string listen_info;
-  std::vector<EngineMdMem> mem;
+  // The md "mem" text: produced by the CS layer on export and handed back to it on import. The engine does not
+  // read its content, and the CS layer sorts the entries so that equal memory sets give equal text.
+  std::string mem;
 
   // 成对实现，禁止手写 JSON 拼接；校验失败返回 PARAM_INVALID，未知字段忽略（前向兼容）。
   Status Serialize(std::string &out) const;

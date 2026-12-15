@@ -65,8 +65,10 @@ class Engine {
   virtual Status RegisterCallbackProcessor(int32_t msg_type, CallbackProcessor processor) = 0;
 
   // Default UNSUPPORTED keeps CommEngine/ADXL untouched.
-  virtual Status ExportLocalMD(std::string &md) {
+  // Empty handles export everything; non-empty exports only those handles as incremental md.
+  virtual Status ExportLocalMD(std::string &md, const std::vector<MemHandle> &handles) {
     (void)md;
+    (void)handles;
     HIXL_LOGE(UNSUPPORTED, "ExportLocalMD is unsupported by this engine.");
     return UNSUPPORTED;
   }

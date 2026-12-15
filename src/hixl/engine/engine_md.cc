@@ -10,10 +10,8 @@
 
 #include "engine_md.h"
 
-#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
-#include <cstdlib>
 #include <cstring>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -30,64 +28,11 @@
 namespace hixl {
 namespace {
 
-constexpr int kHexBase = 16;
-
 // 不打印日志的 IP 判定：CheckIp 失败会打 ERROR，而引擎名判定在成功路径也要用它
 bool IsIp(const std::string &ip) {
   struct in_addr addr;
   struct sockaddr_in6 ipv6_addr;
   return inet_pton(AF_INET, ip.c_str(), &addr) == 1 || inet_pton(AF_INET6, ip.c_str(), &ipv6_addr.sin6_addr) == 1;
-}
-
-// 仅接受 "0x" + 十六进制数字
-bool ParseAddr(const std::string &text, uint64_t &addr) {
-  if (text.size() <= 2U || text[0] != '0' || (text[1] != 'x' && text[1] != 'X')) {
-    return false;
-  }
-  errno = 0;
-  char *end = nullptr;
-  addr = std::strtoull(text.c_str(), &end, kHexBase);
-  return errno != ERANGE && end == text.c_str() + text.size();
-}
-
-// 小写 "0x" + 十六进制
-std::string FormatAddr(uint64_t addr) {
-  char buf[sizeof("0x") + sizeof(uint64_t) * 2U + 1U] = {0};
-  const int ret = snprintf_s(buf, sizeof(buf), sizeof(buf) - 1, "0x%llx", static_cast<unsigned long long>(addr));
-  return ret > 0 ? std::string(buf) : std::string("0x0");
-}
-
-// 按 (addr,size) 排序去重，使集合相等即 md 相等
-void NormalizeEngineMdMem(std::vector<EngineMdMem> &mem) {
-  std::sort(mem.begin(), mem.end(), [](const EngineMdMem &a, const EngineMdMem &b) {
-    return a.addr != b.addr ? a.addr < b.addr : a.size < b.size;
-  });
-  mem.erase(std::unique(mem.begin(), mem.end()), mem.end());
-}
-
-Status ParseEngineMdMem(const nlohmann::json &mem_json, std::vector<EngineMdMem> &mem) {
-  HIXL_CHK_BOOL_RET_STATUS(mem_json.is_array(), PARAM_INVALID, "Invalid engine md field type, mem must be an array.");
-  HIXL_CHK_BOOL_RET_STATUS(mem_json.size() <= kMaxEngineMdMemCount, PARAM_INVALID,
-                           "Too many engine md mem entries, count:%zu, max:%zu.", mem_json.size(),
-                           kMaxEngineMdMemCount);
-  for (const auto &entry : mem_json) {
-    const bool shape_ok = entry.is_object() && entry.contains("addr") && entry.contains("size");
-    HIXL_CHK_BOOL_RET_STATUS(shape_ok, PARAM_INVALID, "Invalid engine md mem entry, expect addr and size.");
-    HIXL_CHK_BOOL_RET_STATUS(entry["addr"].is_string(), PARAM_INVALID,
-                             "Invalid engine md mem entry, addr must be string.");
-    // 非负整数一律接受（含 unsigned），字符串/负数/浮点拒绝
-    const nlohmann::json &size = entry["size"];
-    HIXL_CHK_BOOL_RET_STATUS(size.is_number_unsigned() || (size.is_number_integer() && size.get<int64_t>() >= 0),
-                             PARAM_INVALID, "Invalid engine md mem entry, size must be a non-negative integer.");
-    EngineMdMem item{};
-    const std::string addr_text = entry["addr"].get<std::string>();
-    HIXL_CHK_BOOL_RET_STATUS(ParseAddr(addr_text, item.addr), PARAM_INVALID,
-                             "Invalid engine md mem entry, addr must be a 0x-prefixed hex string, addr:%s.",
-                             addr_text.c_str());
-    item.size = size.get<uint64_t>();
-    mem.push_back(item);
-  }
-  return SUCCESS;
 }
 
 // up 状态且可作侦听地址时返回文本，否则空
@@ -205,17 +150,8 @@ Status EngineMd::GetLocalHostIp(std::string &ip) {
 
 Status EngineMd::Serialize(std::string &out) const {
   try {
-    nlohmann::json mem_json = nlohmann::json::array();
-    std::vector<EngineMdMem> mem = this->mem;
-    NormalizeEngineMdMem(mem);
-    for (const auto &item : mem) {
-      nlohmann::json entry;
-      entry["addr"] = FormatAddr(item.addr);
-      entry["size"] = item.size;
-      mem_json.push_back(entry);
-    }
     const nlohmann::json root = {
-        {"version", version}, {"engine_name", engine_name}, {"listen_info", listen_info}, {"mem", mem_json}};
+        {"version", version}, {"engine_name", engine_name}, {"listen_info", listen_info}, {"mem", mem}};
     out = root.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     return SUCCESS;
   } catch (const nlohmann::json::exception &e) {
@@ -236,16 +172,15 @@ Status EngineMd::Deserialize(const std::string &in, EngineMd &md) {
       HIXL_LOGE(PARAM_INVALID, "Invalid engine md fields, expect version/engine_name/listen_info/mem.");
       return PARAM_INVALID;
     }
-    if (!root["version"].is_string() || !root["engine_name"].is_string() || !root["listen_info"].is_string()) {
-      HIXL_LOGE(PARAM_INVALID, "Invalid engine md field types, version/engine_name/listen_info must be string.");
+    if (!root["version"].is_string() || !root["engine_name"].is_string() || !root["listen_info"].is_string() ||
+        !root["mem"].is_string()) {
+      HIXL_LOGE(PARAM_INVALID, "Invalid engine md field types, version/engine_name/listen_info/mem must be string.");
       return PARAM_INVALID;
     }
     md.version = root["version"].get<std::string>();
     md.engine_name = root["engine_name"].get<std::string>();
     md.listen_info = root["listen_info"].get<std::string>();
-    md.mem.clear();
-    HIXL_CHK_STATUS_RET(ParseEngineMdMem(root["mem"], md.mem), "Failed to parse engine md mem.");
-    NormalizeEngineMdMem(md.mem);
+    md.mem = root["mem"].get<std::string>();
     if (md.version != kEngineMdVersion) {
       HIXL_LOGE(PARAM_INVALID, "Unsupported engine md version:%s.", md.version.c_str());
       return PARAM_INVALID;

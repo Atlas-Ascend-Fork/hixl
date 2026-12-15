@@ -145,7 +145,9 @@ class HixlClient {
   bool IsBusy() const;
 
   // Returns the underlying error as-is. The link stays in the pool and may be disconnected after a failed rebuild.
-  Status ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md);
+  // link_built_for_md is true when the caller built the link for this md; that link synced the peer's memories as
+  // it connected.
+  Status ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md, bool link_built_for_md = false);
 
   const std::string &GetRemoteEngine() const;
 
@@ -183,10 +185,14 @@ class HixlClient {
   std::atomic<uint32_t> use_count_{0};
   TransferRequestManager request_manager_;
   GlobalResourceConfig global_config_;
-  // 最近一次 import 同步的远端内存集合；无值 = 未经 import 同步。
-  std::optional<std::vector<EngineMdMem>> imported_mem_;
-  // 活链路上存在未重建的增量注册：注册路径已即时推送 handler，通道需重连后才能访问。
+  // The md "mem" text of the last import; no value means never imported. Equal memory sets give equal text.
+  // Read and written by the reuse-and-rebuild path of ImportRemoteMD only.
+  std::optional<std::string> imported_mem_;
+  // A live link has registrations not yet synced to the channel; a reconnect is needed to access them.
   bool local_mem_changed_ = false;
+
+  // Imports the memories of an md into the established link without rebuilding it.
+  Status ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const EngineMd &md);
 };
 
 }  // namespace hixl

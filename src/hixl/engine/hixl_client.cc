@@ -191,26 +191,41 @@ Status HixlClient::Disconnect() {
   return ret;
 }
 
-Status HixlClient::ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md) {
+Status HixlClient::ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md, bool link_built_for_md) {
   if (!MatchesDialAddr(md.listen_info)) {
     HIXL_LOGE(PARAM_INVALID, "[HixlClient] md listen_info:%s differs from the dialed address %s:%u, remote_engine:%s",
               md.listen_info.c_str(), server_ip_.c_str(), server_port_, remote_engine_.c_str());
     return PARAM_INVALID;
   }
+  // HCOMM cannot import memories on an established link yet, so an md is applied by the sync-and-rebuild logic
+  // below. Once it can, every md takes the direct path and no md rebuilds the link.
+  if (IsHcommDirectMemImportSupported()) {
+    return ImportRemoteMemWithoutRebuild(timeout_ms, md);
+  }
+  bool reuse = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    // Reuse when no local registration is pending and the remote set is unchanged.
-    if (!local_mem_changed_ && is_connected_ && (!imported_mem_.has_value() || *imported_mem_ == md.mem)) {
+    // Reuse when no local registration is pending and md.mem equals the text of the last import. The CS layer
+    // sorts the entries, so the same memory set always gives the same text.
+    reuse = link_built_for_md ||
+            (!local_mem_changed_ && is_connected_ && imported_mem_.has_value() && *imported_mem_ == md.mem);
+    if (reuse) {
       imported_mem_ = md.mem;
-      return SUCCESS;
     }
+  }
+  // A link built otherwise, as by Connect or by a transfer, has no record of the memories it synced; its first
+  // import rebuilds it, so memory the peer registered after the link was built becomes reachable.
+  if (reuse) {
+    HIXL_EVENT("[HixlClient] md import reuses link, mem_bytes:%zu bytes, remote_engine:%s", md.mem.size(),
+               remote_engine_.c_str());
+    return SUCCESS;
   }
   // Rebuild tears the link down; reject while transfers are in flight.
   HIXL_CHK_BOOL_RET_STATUS(!IsBusy(), FAILED, "[HixlClient] Link is busy with in-flight transfers, remote_engine:%s",
                            remote_engine_.c_str());
   AcquireUse();
   HIXL_DISMISSABLE_GUARD(use_guard, [this]() { ReleaseUse(); });
-  HIXL_EVENT("[HixlClient] rebuild link, remote_engine:%s", remote_engine_.c_str());
+  HIXL_EVENT("[HixlClient] rebuild link, mem_bytes:%zu bytes, remote_engine:%s", md.mem.size(), remote_engine_.c_str());
   // Local additions were pushed on register; reconnect pulls the latest table.
   // Return errors as-is; later transfers or the heartbeat judge link health.
   HIXL_CHK_STATUS_RET(Disconnect(), "HixlClient disconnect before rebuild failed, remote_engine:%s",
@@ -221,6 +236,25 @@ Status HixlClient::ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md) {
     local_mem_changed_ = false;
     imported_mem_ = md.mem;
   }
+  return SUCCESS;
+}
+
+Status HixlClient::ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const EngineMd &md) {
+  // Take the use before reading the link state, so that idle eviction cannot destroy this client in between.
+  AcquireUse();
+  HIXL_DISMISSABLE_GUARD(use_guard, [this]() { ReleaseUse(); });
+  // mutex_ is held across the handler call, like Connect(): the handler is destroyed by a concurrent Finalize
+  // otherwise, and it exchanges control-plane messages that must not interleave with SendNotify.
+  std::lock_guard<std::mutex> lock(mutex_);
+  HIXL_CHK_BOOL_RET_STATUS(client_handler_ != nullptr, FAILED, "HixlClient is not initialized");
+  // Recovery is the caller's decision: Disconnect then import again.
+  HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED,
+                           "[HixlClient] md import rejected, link is not connected, remote_engine:%s",
+                           remote_engine_.c_str());
+  HIXL_CHK_STATUS_RET(client_handler_->ImportRemoteMem(md.mem, timeout_ms),
+                      "Failed to import remote mem, remote_engine:%s", remote_engine_.c_str());
+  HIXL_EVENT("[HixlClient] remote mem imported, mem_bytes:%zu, remote_engine:%s", md.mem.size(),
+             remote_engine_.c_str());
   return SUCCESS;
 }
 

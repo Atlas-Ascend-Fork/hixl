@@ -40,6 +40,7 @@
 #include "hccl_stub.h"
 #include "hccl/hccl_types.h"
 #include "transfer_pool.h"
+#include "nlohmann/json.hpp"
 #define private public
 #include "cs/hixl_cs_server.h"
 #undef private
@@ -200,6 +201,17 @@ class HixlCSTest : public hixl::test::PlainTlsTest {
     RecvMatchEndpointResp(client_fd, resp_body);
     EXPECT_EQ(resp_body.result, SUCCESS);
     EXPECT_NE(resp_body.channel_index, kInvalidChannelIndex);
+  }
+
+  // A server on the fixture endpoints that does not listen; the export tests need no port.
+  void CreateExportServer(HixlServerHandle &server_handle) {
+    HixlServerConfig config{};
+    HixlServerDesc desc{};
+    desc.server_ip = "127.0.0.1";
+    desc.server_port = 0U;
+    desc.endpoint_list = &default_eps[0];
+    desc.endpoint_list_num = default_eps.size();
+    ASSERT_EQ(HixlCSServerCreate(&desc, &config, &server_handle), SUCCESS);
   }
 
   void SetupServerAndSendMatchReq(HixlServerHandle &server_handle, int32_t &client_fd) {
@@ -1538,5 +1550,103 @@ TEST_F(HixlCSTest, MsgHandlerThreadPoolMaxSizeCappedAt256) {
   EXPECT_EQ(server->msg_handler_.thread_pool_->min_thrd_num_, 4U);
   EXPECT_EQ(server->msg_handler_.thread_pool_->max_thrd_num_, 256U);
   EXPECT_EQ(HixlCSServerDestroy(server_handle), SUCCESS);
+}
+
+// Without a registration the export is an empty array and an unknown handle is rejected. A registered memory is
+// exported with its address, length, type, tag and one descriptor per endpoint it is on; entries are sorted by
+// address, and a handle listed twice gives one entry.
+TEST_F(HixlCSTest, ExportRemoteMemDescribesRegisteredMemory) {
+  HixlServerHandle server_handle = nullptr;
+  CreateExportServer(server_handle);
+  std::string mem_json;
+  ASSERT_EQ(HixlCSServerExportMem(server_handle, {}, mem_json), SUCCESS);
+  EXPECT_EQ(mem_json, "[]");
+  const MemHandle unknown = reinterpret_cast<MemHandle>(0x1234);
+  mem_json = "untouched";
+  EXPECT_EQ(HixlCSServerExportMem(server_handle, {unknown}, mem_json), PARAM_INVALID);
+  EXPECT_EQ(mem_json, "untouched");
+
+  CommMem mem{};
+  mem.type = COMM_MEM_TYPE_HOST;
+  mem.size = sizeof(int32_t);
+  mem.addr = &kHostMems[0];
+  MemHandle mem_handle = nullptr;
+  ASSERT_EQ(HixlCSServerRegMem(server_handle, "weight", &mem, &mem_handle), SUCCESS);
+  // kHostMems grows with the index, so the second memory has the larger address.
+  mem.addr = &kHostMems[1];
+  MemHandle later_handle = nullptr;
+  ASSERT_EQ(HixlCSServerRegMem(server_handle, "kv", &mem, &later_handle), SUCCESS);
+
+  ASSERT_EQ(HixlCSServerExportMem(server_handle, {later_handle, mem_handle, mem_handle}, mem_json), SUCCESS);
+  const nlohmann::json mems = nlohmann::json::parse(mem_json);
+  ASSERT_EQ(mems.size(), 2U);
+  const nlohmann::json &entry = mems[0];
+  EXPECT_EQ(entry["addr"].get<uint64_t>(), reinterpret_cast<uintptr_t>(&kHostMems[0]));
+  EXPECT_EQ(entry["size"], sizeof(int32_t));
+  EXPECT_EQ(entry["type"], "HOST");
+  EXPECT_EQ(entry["tag"], "weight");
+  // Host memory is registered on the two host endpoints of the fixture.
+  ASSERT_EQ(entry["endpoints"].size(), 2U);
+  for (const auto &ep : entry["endpoints"]) {
+    EXPECT_TRUE(ep["ep"].is_number_unsigned());
+    EXPECT_FALSE(ep["desc"].get<std::string>().empty());
+  }
+  EXPECT_EQ(mems[1]["addr"].get<uint64_t>(), reinterpret_cast<uintptr_t>(&kHostMems[1]));
+
+  // The same handles in another order give the same text, and the whole table holds both memories.
+  std::string by_handle;
+  ASSERT_EQ(HixlCSServerExportMem(server_handle, {mem_handle, later_handle}, by_handle), SUCCESS);
+  EXPECT_EQ(by_handle, mem_json);
+  std::string all;
+  ASSERT_EQ(HixlCSServerExportMem(server_handle, {}, all), SUCCESS);
+  EXPECT_EQ(all, mem_json);
+  ASSERT_EQ(HixlCSServerDestroy(server_handle), SUCCESS);
+}
+
+// A device memory is exported as DEVICE on the device endpoint only, and without a tag when registered without
+// one. A memory registered under two handles is exported once, keeping the entry of the handle given first.
+TEST_F(HixlCSTest, ExportRemoteMemDescribesDeviceMemoryAndDuplicateHandles) {
+  HixlServerHandle server_handle = nullptr;
+  CreateExportServer(server_handle);
+  CommMem mem{};
+  mem.size = sizeof(int32_t);
+  mem.type = COMM_MEM_TYPE_DEVICE;
+  mem.addr = &kDeviceMems[0];
+  MemHandle device_handle = nullptr;
+  ASSERT_EQ(HixlCSServerRegMem(server_handle, nullptr, &mem, &device_handle), SUCCESS);
+
+  std::string mem_json;
+  ASSERT_EQ(HixlCSServerExportMem(server_handle, {device_handle}, mem_json), SUCCESS);
+  const nlohmann::json mems = nlohmann::json::parse(mem_json);
+  ASSERT_EQ(mems.size(), 1U);
+  const nlohmann::json &entry = mems[0];
+  EXPECT_EQ(entry["type"], "DEVICE");
+  EXPECT_EQ(entry["addr"].get<uint64_t>(), reinterpret_cast<uintptr_t>(&kDeviceMems[0]));
+  EXPECT_FALSE(entry.contains("tag"));
+  // Device memory is registered on the one device endpoint of the fixture.
+  ASSERT_EQ(entry["endpoints"].size(), 1U);
+
+  mem.type = COMM_MEM_TYPE_HOST;
+  mem.addr = &kHostMems[0];
+  MemHandle first_handle = nullptr;
+  MemHandle second_handle = nullptr;
+  ASSERT_EQ(HixlCSServerRegMem(server_handle, nullptr, &mem, &first_handle), SUCCESS);
+  ASSERT_EQ(HixlCSServerRegMem(server_handle, "second", &mem, &second_handle), SUCCESS);
+  // The sort is stable, so the entry kept does not depend on the sort implementation. A failed export or an
+  // export with other than one entry marks the test failed and leaves the tag empty.
+  const auto export_tag = [&](const std::vector<MemHandle> &handles, std::string &tag) {
+    std::string text;
+    ASSERT_EQ(HixlCSServerExportMem(server_handle, handles, text), SUCCESS);
+    const nlohmann::json exported = nlohmann::json::parse(text, nullptr, false, false);
+    ASSERT_TRUE(exported.is_array());
+    ASSERT_EQ(exported.size(), 1U);
+    tag = exported[0].contains("tag") ? exported[0]["tag"].get<std::string>() : "";
+  };
+  std::string tag;
+  export_tag({first_handle, second_handle}, tag);
+  EXPECT_EQ(tag, "");
+  export_tag({second_handle, first_handle}, tag);
+  EXPECT_EQ(tag, "second");
+  ASSERT_EQ(HixlCSServerDestroy(server_handle), SUCCESS);
 }
 }  // namespace hixl

@@ -605,4 +605,41 @@ TEST_F(HixlUtilsUTest, GetPeerIpReturnsCanonicalLoopbackIp) {
   (void)close(listen_fd);
 }
 
+// Every padding length round-trips to the exact bytes; text that the library would decode into wrong bytes is
+// rejected instead.
+TEST_F(HixlUtilsUTest, Base64RoundTrip) {
+  const std::pair<std::string, std::vector<uint8_t>> padded[] = {
+      {"AA==", {0x00U}},
+      {"AAE=", {0x00U, 0x01U}},
+      {"AAEC", {0x00U, 0x01U, 0x02U}},
+  };
+  for (const auto &c : padded) {
+    std::vector<uint8_t> out;
+    ASSERT_TRUE(DecodeBase64(c.first, out)) << c.first;
+    EXPECT_EQ(out, c.second) << c.first;
+    EXPECT_EQ(EncodeBase64(c.second), c.first);
+  }
+  for (size_t len = 4U; len <= 7U; ++len) {
+    std::vector<uint8_t> in(len);
+    for (size_t i = 0U; i < len; ++i) {
+      in[i] = static_cast<uint8_t>(0xA0U + i);
+    }
+    std::vector<uint8_t> out;
+    ASSERT_TRUE(DecodeBase64(EncodeBase64(in), out)) << "len:" << len;
+    EXPECT_EQ(out, in);
+  }
+  EXPECT_TRUE(EncodeBase64({}).empty());
+  std::vector<uint8_t> out;
+  // Wrong length and characters are rejected by EVP_DecodeBlock.
+  EXPECT_FALSE(DecodeBase64("abc", out));
+  EXPECT_FALSE(DecodeBase64("!!==", out));
+  // EVP_DecodeBlock accepts misplaced '=' and drops whitespace, decoding both into wrong bytes; the shape check in
+  // DecodeBase64 is what rejects them.
+  EXPECT_FALSE(DecodeBase64("A===", out));
+  EXPECT_FALSE(DecodeBase64("====", out));
+  EXPECT_FALSE(DecodeBase64("=AEC", out));
+  EXPECT_FALSE(DecodeBase64("AA== ", out));
+  EXPECT_FALSE(DecodeBase64(" AA==", out));
+}
+
 }  // namespace hixl

@@ -2735,6 +2735,9 @@ class FailClientHandler : public IClientHandler {
   Status DeregisterMem(MemHandle) override {
     return SUCCESS;
   }
+  Status ImportRemoteMem(const std::string &, uint32_t) override {
+    return UNSUPPORTED;
+  }
   Status TransferAsync(const std::vector<TransferOpDesc> &, TransferOp, TransferReq &) override {
     return FAILED;
   }

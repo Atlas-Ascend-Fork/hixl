@@ -84,8 +84,8 @@ Status HixlEngine::InitServer() {
   return SUCCESS;
 }
 
-Status HixlEngine::ExportLocalMD(std::string &md) {
-  HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to export local md, engine is not initialized");
+Status HixlEngine::ExportLocalMD(std::string &md, const std::vector<MemHandle> &handles) {
+  HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to export md, engine is not initialized");
   HIXL_CHK_BOOL_RET_STATUS(listen_enabled_, UNSUPPORTED,
                            "[HixlEngine] ExportLocalMD requires a listening engine, local_engine:%s.",
                            local_engine_.c_str());
@@ -93,19 +93,22 @@ Status HixlEngine::ExportLocalMD(std::string &md) {
   const std::string listen_info = (is_ipv6 ? "[" + listen_ip_ + "]" : listen_ip_) + ":" + std::to_string(actual_port_);
   EngineMd engine_md{kEngineMdVersion, local_engine_, listen_info, {}};
   {
+    // The engine lock keeps a concurrent Finalize from destroying the server during the export.
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    engine_md.mem.reserve(mem_map_.size());
-    for (const auto &entry : mem_map_) {
-      engine_md.mem.push_back(EngineMdMem{entry.second.mem.addr, entry.second.mem.len});
-    }
+    const size_t mem_count = handles.empty() ? mem_map_.size() : handles.size();
+    HIXL_CHK_BOOL_RET_STATUS(mem_count <= kMaxEngineMdMemCount, PARAM_INVALID,
+                             "[HixlEngine] Failed to export md, memory count:%zu exceeds the limit:%zu, "
+                             "local_engine:%s.",
+                             mem_count, kMaxEngineMdMemCount, local_engine_.c_str());
+    HIXL_CHK_STATUS_RET(server_.ExportRemoteMem(handles, engine_md.mem),
+                        "[HixlEngine] Failed to export remote mem, local_engine:%s", local_engine_.c_str());
   }
-  HIXL_CHK_BOOL_RET_STATUS(engine_md.mem.size() <= kMaxEngineMdMemCount, PARAM_INVALID,
-                           "[HixlEngine] Failed to export local md, registered memory count:%zu exceeds the "
-                           "import limit:%zu, local_engine:%s.",
-                           engine_md.mem.size(), kMaxEngineMdMemCount, local_engine_.c_str());
   HIXL_CHK_STATUS_RET(engine_md.Serialize(md), "[HixlEngine] Failed to serialize engine md.");
-  HIXL_EVENT("[HixlEngine] export local md success, local_engine:%s, listen_info:%s, mem_count:%zu",
-             local_engine_.c_str(), listen_info.c_str(), engine_md.mem.size());
+  HIXL_CHK_BOOL_RET_STATUS(md.size() <= kMaxEngineMdSize, PARAM_INVALID,
+                           "[HixlEngine] md is too large, size:%zu bytes, max:%zu bytes, local_engine:%s.", md.size(),
+                           kMaxEngineMdSize, local_engine_.c_str());
+  HIXL_EVENT("[HixlEngine] export md success, local_engine:%s, listen_info:%s, handles:%zu, md_size:%zu bytes",
+             local_engine_.c_str(), engine_md.listen_info.c_str(), handles.size(), md.size());
   return SUCCESS;
 }
 

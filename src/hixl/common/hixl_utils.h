@@ -122,6 +122,12 @@ const char *IntraRoceEnableStatusStr();
 // Returns zero if the HCOMM version cannot be queried.
 int32_t GetHcommVersion();
 bool IsHcommConfigurableTransferSupported();
+// Direct import of remote memories on an established link stays closed until the HCOMM release that supports it.
+bool IsHcommDirectMemImportSupported();
+
+// Base64 codec for opaque binary data carried in text.
+std::string EncodeBase64(const std::vector<uint8_t> &in);
+bool DecodeBase64(const std::string &in, std::vector<uint8_t> &out);
 
 // Non-blocking liveness probe on a connected socket fd (returns false on EOF, peer close, or socket error).
 bool IsSocketPeerAlive(int32_t fd);

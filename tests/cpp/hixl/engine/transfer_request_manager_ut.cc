@@ -23,6 +23,7 @@
 #include "depends/ctrl_msg_test_helper.h"
 #define private public
 #include "engine/hixl_engine.h"
+#include "common/hixl_inner_types.h"
 #undef private
 #include "common/scope_guard.h"
 
@@ -54,6 +55,9 @@ class RequestIdHandler : public IClientHandler {
   }
   Status DeregisterMem(MemHandle) override {
     return SUCCESS;
+  }
+  Status ImportRemoteMem(const std::string &, uint32_t) override {
+    return UNSUPPORTED;
   }
   Status Disconnect() override {
     return SUCCESS;

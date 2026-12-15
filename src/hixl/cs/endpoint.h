@@ -86,6 +86,8 @@ class Endpoint {
   ChannelPtr GetChannel(ChannelHandle handle) const;
   Status DestroyChannel(ChannelHandle channel_handle);
   Status GetMemDesc(MemHandle mem_handle, HixlMemDesc &desc) const;
+  // Lazy MemExport plus an owning copy of the descriptor, taken under the endpoint lock.
+  Status ExportMemDesc(MemHandle mem_handle, HixlMemDesc &desc, std::vector<uint8_t> &export_bytes);
   Status ImportMem(const void *mem_desc, uint32_t desc_len, CommMem &out_buf);
   Status UnimportMem(const void *mem_desc, uint32_t desc_len);
   // Reports the transport's listening port. Transports without their own listening socket return

@@ -24,16 +24,36 @@ inline std::string BuildMd(const std::string &version, const std::string &name, 
          listen_info + R"(")" + tail;
 }
 
-// md tail carrying a mem array; `entries` is the array body ("" for no memory). Valid mds are always
-// built through it so their closing delimiters cannot be mistyped.
-inline std::string MemTail(const std::string &entries) {
-  return R"(,"mem":[)" + entries + "]}";
+// Quotes `text` as a JSON string value.
+inline std::string JsonQuote(const std::string &text) {
+  static constexpr char kHexDigits[] = "0123456789abcdef";
+  std::string out = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (static_cast<unsigned char>(c) < 0x20U) {
+      const auto code = static_cast<unsigned char>(c);
+      out += "\\u00";
+      out += kHexDigits[code >> 4U];
+      out += kHexDigits[code & 0xFU];
+    } else {
+      out += c;
+    }
+  }
+  out += '"';
+  return out;
 }
 
-// A valid md of the current version; `mem_entries` is the body of the mem array ("" for no memory).
-inline std::string MakeMd(const std::string &name, const std::string &listen_info,
-                          const std::string &mem_entries = "") {
-  return BuildMd(kEngineMdVersion, name, listen_info, MemTail(mem_entries));
+// md tail carrying mem; `entries` is the mem text ("" for no memory). The engine treats it as opaque. Valid mds
+// are always built through it so their closing delimiters cannot be mistyped.
+inline std::string MemTail(const std::string &entries) {
+  return R"(,"mem":)" + JsonQuote(entries) + "}";
+}
+
+// A valid md of the current version; `mem_text` is the mem text ("" for no memory).
+inline std::string MakeMd(const std::string &name, const std::string &listen_info, const std::string &mem_text = "") {
+  return BuildMd(kEngineMdVersion, name, listen_info, MemTail(mem_text));
 }
 }  // namespace test_helpers
 }  // namespace hixl

@@ -341,6 +341,27 @@ Status Endpoint::GetMemDesc(MemHandle mem_handle, HixlMemDesc &desc) const {
   return PARAM_INVALID;
 }
 
+Status Endpoint::ExportMemDesc(MemHandle mem_handle, HixlMemDesc &desc, std::vector<uint8_t> &export_bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  HIXL_CHK_BOOL_RET_STATUS(handle_ != nullptr, FAILED, "[endpoint] ExportMemDesc called before Initialize");
+  auto it = reg_mems_.find(mem_handle);
+  HIXL_CHK_BOOL_RET_STATUS(it != reg_mems_.end(), PARAM_INVALID,
+                           "[endpoint] ExportMemDesc: mem_handle:%p is not registered", mem_handle);
+  if (it->second.export_desc == nullptr) {
+    HIXL_CHK_HCCL_RET(MemExport(it->first, &it->second.export_desc, &it->second.export_len));
+  }
+  HIXL_CHK_BOOL_RET_STATUS(it->second.export_desc != nullptr && it->second.export_len > 0U, FAILED,
+                           "[endpoint] MemExport returned an empty descriptor, mem_handle:%p", mem_handle);
+  desc = it->second;
+  HIXL_LOGD("[endpoint] export mem desc, mem_handle:%p, desc_len:%u bytes", mem_handle, desc.export_len);
+  // MemUnreg frees the cached descriptor; copy it while holding the lock.
+  const auto *bytes = static_cast<const uint8_t *>(desc.export_desc);
+  export_bytes.assign(bytes, bytes + desc.export_len);
+  desc.export_desc = nullptr;
+  desc.export_len = 0U;
+  return SUCCESS;
+}
+
 void Endpoint::SetPort(uint32_t port) {
   port_ = port;
 }

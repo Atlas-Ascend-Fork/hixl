@@ -27,6 +27,7 @@
 #include "common/hixl_utils.h"
 #include "endpoint_store.h"
 #include "global_config.h"
+#include "nlohmann/json.hpp"
 #include "msg_handler.h"
 #include "msg_receiver.h"
 
@@ -53,6 +54,9 @@ class HixlCSServer {
   Status DeregisterMem(MemHandle mem_handle);
   Status Listen(uint32_t backlog);
   Status GetListenPort(uint32_t &port) const;
+  // Exports the registration of the given memories, or of every registered memory when handles is empty, as the
+  // JSON text of an md "mem" array. Entries are sorted by address and a memory is written once.
+  Status ExportRemoteMem(const std::vector<MemHandle> &handles, std::string &mem_json);
   Status RegProc(CtrlMsgType msg_type, MsgProcessor proc);
 
  private:
@@ -60,6 +64,10 @@ class HixlCSServer {
     CtrlMsgPluginPtr connection;
     std::chrono::steady_clock::time_point deadline;
   };
+  // One md "mem" entry: {addr,size,type,[tag],endpoints:[{ep,desc,[dev]}]}. addr is the memory address, used to sort.
+  // max_desc_len keeps the longest descriptor seen, in bytes.
+  Status BuildRemoteMemEntry(const std::vector<EndpointMemInfo> &ep_mem_infos, uint64_t &addr, nlohmann::json &entry,
+                             uint32_t &max_desc_len);
   enum class TrackChannelResult : uint8_t {
     kTracked = 0,
     kDisconnected,
@@ -80,6 +88,7 @@ class HixlCSServer {
   Status DestroyChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
   Status HandleDestroyChannelTask(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
   Status ExportMem(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) const;
+
   Status DoWait();
   Status AcceptClient();
   Status AdvanceHandshake(int32_t fd);

@@ -42,8 +42,8 @@ def _exported_md(engine):
 
 
 def _expected_md(name, addr):
-    """The metadata a listening engine `name` announces for `addr`."""
-    return {"version": "1.0", "engine_name": name, "listen_info": addr, "mem": []}
+    """The metadata a listening engine `name` announces for `addr`; mem is the JSON text of an empty list."""
+    return {"version": "1.0", "engine_name": name, "listen_info": addr, "mem": "[]"}
 
 
 def _alloc_mem(size):
@@ -579,7 +579,7 @@ class HixlMetadataExchangeTest(unittest.TestCase):
         )
         exported = _exported_md(self._create_engine("node-a"))
         self.assertEqual(exported["engine_name"], "node-a")
-        self.assertEqual(exported["mem"], [])
+        self.assertEqual(json.loads(exported["mem"]), [])
         # auto-detected listen address: the announced ip must be dialable, port is kernel-assigned
         self.assertRegex(exported["listen_info"], r"^\[?[0-9A-Fa-f:.]+\]?:\d+$")
 
@@ -593,8 +593,39 @@ class HixlMetadataExchangeTest(unittest.TestCase):
         ret, handle = engine.register_mem(mem_desc, hixl.MemType.MEM_HOST)
         self.assertEqual(ret, hixl.SUCCESS)
         self.addCleanup(engine.deregister_mem, handle)
-        mem = [{"addr": hex(addr), "size": 4096}]
-        self.assertEqual(_exported_md(engine)["mem"], mem)
+        exported = json.loads(_exported_md(engine)["mem"])
+        self.assertEqual(len(exported), 1)
+        self.assertEqual(exported[0]["addr"], addr)
+        self.assertEqual(exported[0]["size"], 4096)
+        self.assertIn("endpoints", exported[0])
+
+    def test_export_incremental_handles(self):
+        listen = "127.0.0.1:26313"
+        engine = self._create_engine(listen)
+        buf = ctypes.create_string_buffer(4096)
+        addr = ctypes.addressof(buf)
+        ret, handle = engine.register_mem(
+            hixl.MemDesc(addr, 4096), hixl.MemType.MEM_HOST
+        )
+        self.assertEqual(ret, hixl.SUCCESS)
+        self.addCleanup(engine.deregister_mem, handle)
+
+        # 只导出指定句柄，并附带其在各 endpoint 上的注册描述
+        ret, md = engine.export_local_md(handles=[handle])
+        self.assertEqual(ret, hixl.SUCCESS)
+        exported = json.loads(json.loads(md)["mem"])
+        self.assertEqual(len(exported), 1)
+        self.assertEqual(exported[0]["addr"], addr)
+        self.assertEqual(exported[0]["size"], 4096)
+        self.assertIn("endpoints", exported[0])
+
+        # 未注册句柄导出失败，全量导出不受影响
+        self.assertEqual(
+            engine.export_local_md(handles=[0x1234])[0], hixl.PARAM_INVALID
+        )
+        # 空列表是参数错误，不能退化成全量导出
+        self.assertEqual(engine.export_local_md(handles=[])[0], hixl.PARAM_INVALID)
+        self.assertEqual(len(json.loads(_exported_md(engine)["mem"])), 1)
 
     def test_import_rejects_invalid_and_self_metadata(self):
         engine = self._create_engine("127.0.0.1:26312")

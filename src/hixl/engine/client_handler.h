@@ -12,6 +12,7 @@
 #define CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_H_
 
 #include <cstdint>
+#include <string>
 #include <vector>
 #include "cs/hixl_cs.h"
 #include "common/hixl_inner_types.h"
@@ -78,6 +79,10 @@ class IClientHandler {
   virtual Status Disconnect() = 0;
   virtual Status RegisterMem(const MemHandleInfo &mem_info) = 0;
   virtual Status DeregisterMem(MemHandle mem_handle) = 0;
+  // Import peer-exported descriptors incrementally; no connect, no rebuild.
+  // mem_json is the JSON text of an md "mem" array; timeout_ms bounds the control-plane request that refreshes
+  // remote state after the import.
+  virtual Status ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) = 0;
   virtual Status TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation, TransferReq &req) = 0;
   virtual Status TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                               uint32_t timeout_ms) = 0;

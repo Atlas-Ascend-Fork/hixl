@@ -50,10 +50,11 @@ static std::atomic<uint32_t> g_last_channel_scq_depth{0U};
 static bool g_record_read_calls = false;  // 打开后按调用顺序记录 HcommReadOnThread 的目的地址
 static std::vector<void *> g_read_call_dsts;
 static std::vector<int32_t> g_mem_reg_types;
-static uint32_t g_mem_reg_call_count = 0U;    // HcommMemReg发起次数(含注入失败的调用)
-static uint32_t g_mem_unreg_call_count = 0U;  // HcommMemUnreg发起次数
-static uint32_t g_mem_reg_fail_on_call = 0U;  // 第N次调用注入失败, 0表示不注入
-static int32_t g_mem_reg_fail_ret = 0;        // 注入失败时返回的错误码
+static uint32_t g_mem_reg_call_count = 0U;       // HcommMemReg发起次数(含注入失败的调用)
+static uint32_t g_mem_unreg_call_count = 0U;     // HcommMemUnreg发起次数
+static uint32_t g_mem_unimport_call_count = 0U;  // HcommMemUnimport发起次数
+static uint32_t g_mem_reg_fail_on_call = 0U;     // 第N次调用注入失败, 0表示不注入
+static int32_t g_mem_reg_fail_ret = 0;           // 注入失败时返回的错误码
 static HcommChannelDesc g_last_channel_desc{};
 static bool g_has_last_channel_desc = false;
 
@@ -169,6 +170,7 @@ HcommResult HcommMemUnimport(EndpointHandle endpointHandle, const void *memDesc,
   (void)endpointHandle;
   (void)memDesc;
   (void)descLen;
+  g_mem_unimport_call_count++;
   return static_cast<HcommResult>(HCCL_SUCCESS);
 }
 
@@ -423,6 +425,7 @@ void ResetMemRegRecord() {
   g_mem_reg_types.clear();
   g_mem_reg_call_count = 0U;
   g_mem_unreg_call_count = 0U;
+  g_mem_unimport_call_count = 0U;
   g_mem_reg_fail_on_call = 0U;
   g_mem_reg_fail_ret = 0;
 }
@@ -445,6 +448,10 @@ void SetMemRegFailureOnCall(uint32_t call_index, int32_t ret) {
 
 uint32_t GetMemRegCallCount() {
   return g_mem_reg_call_count;
+}
+
+uint32_t GetMemUnimportCallCount() {
+  return g_mem_unimport_call_count;
 }
 
 uint32_t GetMemUnregCallCount() {

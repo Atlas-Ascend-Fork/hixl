@@ -865,6 +865,89 @@ Status HixlCSServer::ExportMem(const CtrlMsgPluginPtr &connection, const char *m
   return SUCCESS;
 }
 
+Status HixlCSServer::BuildRemoteMemEntry(const std::vector<EndpointMemInfo> &ep_mem_infos, uint64_t &addr,
+                                         nlohmann::json &entry, uint32_t &max_desc_len) {
+  nlohmann::json endpoints = nlohmann::json::array();
+  HixlMemDesc desc{};
+  for (const auto &ep_mem_info : ep_mem_infos) {
+    auto endpoint = endpoint_store_.GetEndpoint(ep_mem_info.endpoint_handle);
+    HIXL_CHK_BOOL_RET_STATUS(endpoint != nullptr, FAILED, "[HixlServer] export mem desc, endpoint:%p is gone",
+                             ep_mem_info.endpoint_handle);
+    std::vector<uint8_t> export_bytes;
+    HIXL_CHK_STATUS_RET(endpoint->ExportMemDesc(ep_mem_info.mem_handle, desc, export_bytes),
+                        "[HixlServer] export mem desc failed, mem_handle:%p", ep_mem_info.mem_handle);
+    max_desc_len = std::max(max_desc_len, static_cast<uint32_t>(export_bytes.size()));
+    nlohmann::json ep = {{"ep", reinterpret_cast<uintptr_t>(ep_mem_info.endpoint_handle)},
+                         {"desc", EncodeBase64(export_bytes)}};
+    if (desc.registered_dev_mem != nullptr) {
+      ep["dev"] = reinterpret_cast<uintptr_t>(desc.registered_dev_mem);
+    }
+    endpoints.push_back(std::move(ep));
+  }
+  addr = reinterpret_cast<uintptr_t>(desc.mem.addr);
+  entry = {
+      {"addr", addr}, {"size", desc.mem.size}, {"type", desc.mem.type == COMM_MEM_TYPE_DEVICE ? "DEVICE" : "HOST"}};
+  if (!desc.tag.empty()) {
+    entry["tag"] = desc.tag;
+  }
+  entry["endpoints"] = std::move(endpoints);
+  return SUCCESS;
+}
+
+Status HixlCSServer::ExportRemoteMem(const std::vector<MemHandle> &handles, std::string &mem_json) {
+  auto ctx_guard = GetContextGuard();
+  (void)ctx_guard;
+  // The lock is held across the export, as DeregisterMem holds it across MemUnreg, so the result matches the table.
+  std::lock_guard<std::mutex> lock(reg_mutex_);
+  std::vector<const std::vector<EndpointMemInfo> *> registered;
+  if (handles.empty()) {
+    registered.reserve(reg_mems_.size());
+    for (const auto &item : reg_mems_) {
+      registered.push_back(&item.second);
+    }
+  } else {
+    registered.reserve(handles.size());
+    for (const MemHandle handle : handles) {
+      const auto it = reg_mems_.find(handle);
+      HIXL_CHK_BOOL_RET_STATUS(it != reg_mems_.cend(), PARAM_INVALID,
+                               "[HixlServer] export mem desc, mem_handle:%p is not registered", handle);
+      registered.push_back(&it->second);
+    }
+  }
+  try {
+    // The text is compared as a whole to tell whether the memory set changed, so the entries are sorted by address
+    // and a memory listed twice is written once.
+    std::vector<std::pair<uint64_t, nlohmann::json>> entries;
+    entries.reserve(registered.size());
+    uint32_t max_desc_len = 0U;
+    for (const auto *mem : registered) {
+      nlohmann::json entry;
+      uint64_t addr = 0U;
+      HIXL_CHK_STATUS_RET(BuildRemoteMemEntry(*mem, addr, entry, max_desc_len), "[HixlServer] export mem desc failed");
+      entries.emplace_back(addr, std::move(entry));
+    }
+    // Stable: a memory registered under two handles keeps the entry met first in the table or handle order.
+    std::stable_sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    entries.erase(std::unique(entries.begin(), entries.end(),
+                              [](const auto &a, const auto &b) {
+                                return a.first == b.first && a.second["size"] == b.second["size"];
+                              }),
+                  entries.end());
+    nlohmann::json mems = nlohmann::json::array();
+    for (auto &item : entries) {
+      mems.push_back(std::move(item.second));
+    }
+    mem_json = mems.dump();
+    // handles is empty for a full export.
+    HIXL_EVENT("[HixlServer] export mem success, entries:%zu, handles:%zu, max_desc_len:%u bytes, json_size:%zu bytes",
+               entries.size(), handles.size(), max_desc_len, mem_json.size());
+  } catch (const nlohmann::json::exception &e) {
+    HIXL_LOGE(PARAM_INVALID, "[HixlServer] export mem desc failed, json error:%s.", e.what());
+    return PARAM_INVALID;
+  }
+  return SUCCESS;
+}
+
 Status HixlCSServer::GetListenPort(uint32_t &port) const {
   port = listener_.joinable() ? port_ : 0U;
   return SUCCESS;

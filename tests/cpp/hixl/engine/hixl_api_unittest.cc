@@ -903,4 +903,17 @@ TEST_F(HixlUTest, TestIpPortEngineRejectsListenInfo) {
   engine.Finalize();
 }
 
+// Every call form of ExportLocalMD reaches the implementation through the public API; an uninitialized
+// engine is rejected there, which is as far as this check can go without a device.
+TEST_F(HixlUTest, ExportLocalMDAcceptsEmptyAndNonEmptyHandles) {
+  Hixl engine;
+  AscendString md;
+  EXPECT_EQ(engine.ExportLocalMD(md), FAILED);
+  const std::vector<MemHandle> handles{reinterpret_cast<MemHandle>(0x1000U)};
+  EXPECT_EQ(engine.ExportLocalMD(md, handles), FAILED);
+  EXPECT_EQ(engine.ExportLocalMD(md, {}), FAILED);
+  EXPECT_EQ(engine.ExportLocalMD(md, handles, ExportArgs{}), FAILED);
+  EXPECT_EQ(engine.ExportLocalMD(md, {}, ExportArgs{}), FAILED);
+}
+
 }  // namespace hixl

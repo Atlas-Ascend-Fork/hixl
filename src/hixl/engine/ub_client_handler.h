@@ -36,6 +36,7 @@ class UbClientHandler : public IClientHandler {
   Status Disconnect() override;
   Status RegisterMem(const MemHandleInfo &mem_info) override;
   Status DeregisterMem(MemHandle mem_handle) override;
+  Status ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) override;
   Status TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation, TransferReq &req) override;
   Status TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation, uint32_t timeout_ms) override;
   Status GetTransferStatus(const TransferReq &req, TransferStatus &status) override;

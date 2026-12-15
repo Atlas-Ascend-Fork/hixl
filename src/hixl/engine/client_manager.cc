@@ -509,7 +509,8 @@ Status ClientManager::ImportRemoteMD(const ClientConfig &config, const EngineMd 
   const Status ret = GetOrCreateClient(config, mem_info_list, static_cast<int32_t>(config.timeout_ms), client);
   HIXL_CHK_BOOL_RET_STATUS(ret == SUCCESS || ret == ALREADY_CONNECTED, ret,
                            "Failed to get or create link, remote_engine:%s", config.remote_engine.c_str());
-  return client->ImportRemoteMD(config.timeout_ms, md);
+  // A link created here connected for this md and synced the peer's memories as it did.
+  return client->ImportRemoteMD(config.timeout_ms, md, ret == SUCCESS);
 }
 
 void ClientManager::SendHeartbeat() {

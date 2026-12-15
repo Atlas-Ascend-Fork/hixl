@@ -167,6 +167,12 @@ Status HixlServer::Initialize(const std::string &ip, int32_t port,
   return SUCCESS;
 }
 
+Status HixlServer::ExportRemoteMem(const std::vector<MemHandle> &handles, std::string &mem_json) {
+  HIXL_CHK_STATUS_RET(HixlCSServerExportMem(server_handle_, handles, mem_json),
+                      "Failed to export remote mem, count:%zu", handles.size());
+  return SUCCESS;
+}
+
 Status HixlServer::GetListenPort(uint32_t &port) const {
   HIXL_CHECK_NOTNULL(server_handle_);
   HIXL_CHK_STATUS_RET(HixlCSServerGetListenPort(server_handle_, &port), "Failed to get server listen port");

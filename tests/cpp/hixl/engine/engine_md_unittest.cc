@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 #include <gtest/gtest.h>
 #include "engine/engine_md.h"
@@ -22,30 +23,19 @@ namespace {
 const std::string KEmptyMem = MemTail("");
 const char *KNoMem = "}";
 
-// Tails describing a malformed mem field.
+// Tails describing a malformed mem field: the engine only requires mem to be a string.
 const char *KBadMemTails[] = {
-    // not an array; entry not an object
+    R"(,"mem":[]})",
     R"(,"mem":1})",
-    R"(,"mem":[1]})",
-    // missing size; addr not a string
-    R"(,"mem":[{"addr":"0x1000"}]})",
-    R"(,"mem":[{"addr":4096,"size":1}]})",
-    // addr without 0x prefix, empty hex digits, non-hex digit, overflow
-    R"(,"mem":[{"addr":"1000","size":1}]})",
-    R"(,"mem":[{"addr":"0x","size":1}]})",
-    R"(,"mem":[{"addr":"0x10g0","size":1}]})",
-    R"(,"mem":[{"addr":"0x10000000000000000","size":1}]})",
-    // size negative, float, string
-    R"(,"mem":[{"addr":"0x1000","size":-1}]})",
-    R"(,"mem":[{"addr":"0x1000","size":1.5}]})",
-    R"(,"mem":[{"addr":"0x1000","size":"1"}]})",
+    R"(,"mem":null})",
 };
 }  // namespace
 
-// A round trip preserves the fields and a 64-bit address survives exactly; the serialized output
-// is canonical: the same memory set in another order with a duplicate serializes identically.
+// A round trip hands the "mem" text to the CS layer unchanged; the engine does not read its content.
 TEST(EngineMdTest, SerializeDeserializeRoundTrip) {
-  EngineMd md{kEngineMdVersion, "node-0", "10.0.0.12:38521", {{UINT64_MAX, 4096U}, {0x1000U, 4096U}}};
+  const std::string mem_text =
+      R"([{"addr":"0xffffffffffffffff","size":4096,"type":"DEVICE"},{"addr":"0x1000","size":4096,"tag":"kv","type":"HOST"}])";
+  EngineMd md{kEngineMdVersion, "node-0", "10.0.0.12:38521", mem_text};
   std::string out;
   ASSERT_EQ(md.Serialize(out), SUCCESS);
   EngineMd parsed;
@@ -53,44 +43,21 @@ TEST(EngineMdTest, SerializeDeserializeRoundTrip) {
   EXPECT_EQ(parsed.version, md.version);
   EXPECT_EQ(parsed.engine_name, md.engine_name);
   EXPECT_EQ(parsed.listen_info, md.listen_info);
-  // Sorted on the way out, and a 64-bit address survives the round trip exactly.
-  std::vector<EngineMdMem> expected{{0x1000U, 4096U}, {UINT64_MAX, 4096U}};
-  EXPECT_EQ(parsed.mem, expected);
-
-  const std::vector<EngineMdMem> mem{{0x2000U, 100U}, {0x1000U, 200U}, {0x2000U, 100U}};
-  EngineMd unsorted{kEngineMdVersion, "n", "10.0.0.12:1", mem};
-  EngineMd reversed_md{kEngineMdVersion, "n", "10.0.0.12:1", {mem.rbegin(), mem.rend()}};
-  std::string first;
-  std::string second;
-  ASSERT_EQ(unsorted.Serialize(first), SUCCESS);
-  ASSERT_EQ(reversed_md.Serialize(second), SUCCESS);
-  EXPECT_EQ(first, second);
-  const std::string expected_mem = R"("mem":[{"addr":"0x1000","size":200},{"addr":"0x2000","size":100}])";
-  EXPECT_NE(first.find(expected_mem), std::string::npos);
+  EXPECT_EQ(parsed.mem, mem_text);
 }
 
-// Empty mem, a normal entry and the address extremes all parse; listen_info passes through
-// unchanged; order, duplicates and hex case normalize to the same mem set.
+// Empty mem and mem with entries both parse; listen_info and mem pass through unchanged, and fields of an entry
+// that the engine does not know stay in the mem text for the CS layer.
 TEST(EngineMdTest, DeserializeAccepts) {
-  struct {
-    std::string listen_info;
-    std::string tail;
-    std::vector<EngineMdMem> mem;
-  } cases[] = {
-      {"10.0.0.12:38521", KEmptyMem, {}},
-      {"[fe80::1]:38521", MemTail(R"({"addr":"0x1000","size":4096})"), {{0x1000U, 4096U}}},
-      // Mixed-case hex, the largest address and a zero size are all valid.
-      {"10.0.0.12:1",
-       MemTail(R"({"addr":"0X1000","size":10},{"addr":"0xffffffffffffffff","size":0})"),
-       {{0x1000U, 10U}, {UINT64_MAX, 0U}}},
-  };
-  for (const auto &c : cases) {
-    const std::string md = BuildMd("1.0", "node-0", c.listen_info, c.tail);
+  const std::string entries = R"([{"addr":"0x1000","size":4096}])";
+  const std::string cases[] = {"", entries};
+  for (const auto &mem_text : cases) {
+    const std::string md = BuildMd("1.0", "node-0", "10.0.0.12:38521", MemTail(mem_text));
     EngineMd parsed;
     ASSERT_EQ(EngineMd::Deserialize(md, parsed), SUCCESS) << md;
     EXPECT_EQ(parsed.engine_name, "node-0");
-    EXPECT_EQ(parsed.listen_info, c.listen_info);
-    EXPECT_EQ(parsed.mem, c.mem) << md;
+    EXPECT_EQ(parsed.listen_info, "10.0.0.12:38521");
+    EXPECT_EQ(parsed.mem, mem_text);
   }
   // An ip:port engine exports its address as the name, which passes the same engine name rules.
   EngineMd address_named;
@@ -98,25 +65,12 @@ TEST(EngineMdTest, DeserializeAccepts) {
             SUCCESS);
   EXPECT_EQ(address_named.engine_name, "10.0.0.12:38521");
 
-  // Unknown fields are ignored so a newer peer can add fields without breaking older readers.
+  // Unknown top-level fields are ignored so a newer peer can add fields without breaking older readers.
   EngineMd forward;
-  const std::string forward_md =
-      BuildMd("1.0", "node-0", "10.0.0.12:38521", R"(,"future":1,"mem":[{"addr":"0x1000","size":10,"extra":1}]})");
+  const std::string forward_mem = R"([{"addr":"0x1000","size":10,"desc":"AQ==","extra":1}])";
+  const std::string forward_md = BuildMd("1.0", "node-0", "10.0.0.12:38521", R"(,"future":1)" + MemTail(forward_mem));
   ASSERT_EQ(EngineMd::Deserialize(forward_md, forward), SUCCESS) << forward_md;
-  std::vector<EngineMdMem> forward_mem{{0x1000U, 10U}};
   EXPECT_EQ(forward.mem, forward_mem);
-
-  // Order, duplicates and hex case do not matter: the same memory set normalizes to the same mem.
-  EngineMd first;
-  EngineMd second;
-  const std::string first_md =
-      BuildMd("1.0", "n", "10.0.0.12:1", MemTail(R"({"addr":"0x2000","size":20},{"addr":"0x1000","size":10})"));
-  const std::string second_md =
-      BuildMd("1.0", "n", "10.0.0.12:1",
-              MemTail(R"({"addr":"0X1000","size":10},{"addr":"0x1000","size":10},{"addr":"0x2000","size":20})"));
-  ASSERT_EQ(EngineMd::Deserialize(first_md, first), SUCCESS) << first_md;
-  ASSERT_EQ(EngineMd::Deserialize(second_md, second), SUCCESS) << second_md;
-  EXPECT_EQ(first.mem, second.mem);
 }
 
 // Malformed JSON, bad top-level fields, bad listen_info, bad mem and inputs above the size or
@@ -159,15 +113,6 @@ TEST(EngineMdTest, DeserializeRejects) {
   const std::string base_md = BuildMd("1.0", "n", "10.0.0.12:1", KEmptyMem);
   ASSERT_EQ(EngineMd::Deserialize(std::string(kMaxEngineMdSize - base_md.size(), ' ') + base_md, parsed), SUCCESS);
   EXPECT_EQ(EngineMd::Deserialize(std::string(kMaxEngineMdSize + 1U - base_md.size(), ' ') + base_md, parsed),
-            PARAM_INVALID);
-
-  const std::string entry = R"({"addr":"0x1000","size":1})";
-  std::string entries;
-  for (size_t i = 0U; i < kMaxEngineMdMemCount; ++i) {
-    entries += (i > 0U ? "," : "") + entry;
-  }
-  ASSERT_EQ(EngineMd::Deserialize(BuildMd("1.0", "n", "10.0.0.12:1", MemTail(entries)), parsed), SUCCESS);
-  EXPECT_EQ(EngineMd::Deserialize(BuildMd("1.0", "n", "10.0.0.12:1", MemTail(entries + "," + entry)), parsed),
             PARAM_INVALID);
 }
 

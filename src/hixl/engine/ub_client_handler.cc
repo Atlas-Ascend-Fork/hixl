@@ -186,6 +186,25 @@ Status UbClientHandler::RefreshRemoteState(uint32_t timeout_ms) {
   return SUCCESS;
 }
 
+Status UbClientHandler::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
+  std::lock_guard<std::mutex> lock(handle_mutex_);
+  // Each link keeps only the descriptors of its own peer endpoint; a repeated import is idempotent.
+  Status first_error = SUCCESS;
+  for (const auto &type : connected_types_) {
+    const auto it = handles_.find(type);
+    if (it == handles_.end()) {
+      continue;
+    }
+    const Status ret = static_cast<Status>(HixlCSClientImportRemoteMem(it->second, mem_json));
+    if (ret != SUCCESS && first_error == SUCCESS) {
+      first_error = ret;
+    }
+  }
+  remote_mem_changed_ = true;
+  const Status refresh_ret = RefreshRemoteState(timeout_ms);
+  return first_error != SUCCESS ? first_error : refresh_ret;
+}
+
 Status UbClientHandler::Disconnect() {
   std::lock_guard<std::mutex> lock(handle_mutex_);
   Status first_error = SUCCESS;

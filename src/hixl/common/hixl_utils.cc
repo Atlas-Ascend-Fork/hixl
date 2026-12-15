@@ -23,6 +23,7 @@
 #include <fstream>
 #include <unistd.h>
 #include <limits.h>
+#include <openssl/evp.h>
 #include "securec.h"
 #include "acl/acl.h"
 #include "hixl_log.h"
@@ -45,6 +46,7 @@ constexpr const char kLinkStatusUp[] = "UP";
 constexpr const char kLinkStatusDown[] = "DOWN";
 constexpr size_t kValidHccnConfItemNum = 2U;
 constexpr int32_t kHcommConfigurableTransferMinVersion = 90200000;
+constexpr const char kBase64Alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 std::string GetHccnToolPath() {
   if (access(kHccnToolPath, F_OK) == 0) {
@@ -190,6 +192,42 @@ int32_t GetHcommVersion() {
 
 bool IsHcommConfigurableTransferSupported() {
   return GetHcommVersion() >= kHcommConfigurableTransferMinVersion;
+}
+
+bool IsHcommDirectMemImportSupported() {
+  // HCOMM cannot import memories on a live link yet; compare GetHcommVersion() with that release once it does.
+  return false;
+}
+
+std::string EncodeBase64(const std::vector<uint8_t> &in) {
+  // EVP_EncodeBlock writes a trailing NUL, so the buffer needs one extra byte.
+  std::string out(((in.size() + 2U) / 3U) * 4U + 1U, '\0');
+  const int written =
+      EVP_EncodeBlock(reinterpret_cast<unsigned char *>(out.data()), in.data(), static_cast<int>(in.size()));
+  out.resize(static_cast<size_t>(written));
+  return out;
+}
+
+bool DecodeBase64(const std::string &in, std::vector<uint8_t> &out) {
+  if (in.empty()) {
+    return false;
+  }
+  // EVP_DecodeBlock rejects wrong lengths and characters, but it decodes misplaced '=' into wrong bytes and silently
+  // drops whitespace; reject both here so that malformed text is reported instead of decoded into wrong bytes.
+  const size_t pad = (in.size() >= 2U && in.compare(in.size() - 2U, 2U, "==") == 0) ? 2U : (in.back() == '=' ? 1U : 0U);
+  // The first character outside the alphabet must be the padding; anything else is malformed text.
+  const size_t bad = in.find_first_not_of(kBase64Alphabet);
+  if (bad != std::string::npos && bad < in.size() - pad) {
+    return false;
+  }
+  std::vector<uint8_t> decoded((in.size() / 4U) * 3U);
+  const int written =
+      EVP_DecodeBlock(decoded.data(), reinterpret_cast<const unsigned char *>(in.data()), static_cast<int>(in.size()));
+  if (written < 0 || static_cast<size_t>(written) < pad) {
+    return false;
+  }
+  out.assign(decoded.begin(), decoded.begin() + static_cast<size_t>(written) - pad);
+  return true;
 }
 
 Status CheckIp(const std::string &ip) {

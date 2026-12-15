@@ -929,6 +929,7 @@ Status Connect(const AscendString &remote_engine, int32_t timeout_in_millis = 10
   <!-- end id15 -->
 - 当OPTION_LOCAL_COMM_RES配置version为"1.3"时（推荐使用，需要HDK版本大于等于25.5.0且toolkit包版本大于等于9.1.0），使用HixlCS能力进行建链，默认不限制链路数，可通过channel_pool.max_channel限制本端作为client主动建出的链路数。
 - 建议超时时间配置200ms以上。
+- 对端注册的内存超过4096块时，建链失败。
 - 调用该接口前需提前注册所有本地以及远端内存，否则建链后注册不支持远端访问。
   <!-- npu="A3,910b" id18 -->
 - 容器场景需在容器内映射“/etc/hccn.conf”文件或者确保默认路径“/usr/local/Ascend/driver/tools”下存在hccn_tool，如果两者都不能满足，则需要用户将hccn_tool所在路径配置到PATH中。配置实例如下，hccn_tool_install_path表示hccn_tool所在路径。该约束支持的型号如下：
@@ -1518,19 +1519,21 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 
 **功能说明**
 
-导出本端引擎元数据（JSON格式：version、engine_name、listen_info、mem），供对端通过ImportRemoteMD导入。mem为本端当前全部已注册内存的列表，每项为 {addr, size}；未注册任何内存时为空数组。
+导出本端引擎的元数据，供对端通过ImportRemoteMD导入，导入后对端可以访问本端注册的内存。本端注册了新的内存、需要让对端访问时，可以只导出这些内存：handles非空时只导出这些句柄对应的内存，为空或缺省时导出全部已注册内存。导出的元数据由HIXL生成，应用原样传递给对端即可，不需要解析。
 
 **函数原型**
 
 ```cpp
-  Status ExportLocalMD(AscendString &md, const ExportArgs &export_args = {});
+  Status ExportLocalMD(AscendString &md, const std::vector<MemHandle> &handles = {},
+                       const ExportArgs &export_args = {});
 ```
 
 **参数说明**
 
 | 参数名称 | 输入/输出 | 取值说明 |
 | --- | --- | --- |
-| md | 输出 | 导出的元数据JSON字符串。 |
+| md | 输出 | 导出的元数据字符串。 |
+| handles | 输入 | 只导出指定内存时，传入这些内存的句柄；为空或缺省时导出全部已注册内存。 |
 | export_args | 输入 | 预留扩展参数，当前不做校验，缺省即可。 |
 
 **调用示例**
@@ -1542,20 +1545,26 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
   (void)engine.Initialize("node-A", options);
   hixl::AscendString md;
   Status ret = engine.ExportLocalMD(md);
-  // md: {"version":"1.0","engine_name":"node-A","listen_info":"10.0.0.12:38521",
-  //       "mem":[{"addr":"0x7f0000001000","size":1048576}]}
+
+  // 注册内存后只导出新注册的内存
+  hixl::MemDesc mem_desc{addr, len};
+  hixl::MemHandle handle = nullptr;
+  ret = engine.RegisterMem(mem_desc, hixl::MemType::MEM_HOST, handle);
+  const std::vector<hixl::MemHandle> handles{handle};
+  ret = engine.ExportLocalMD(md, handles);
 ```
 
 **返回值说明**
 
 - SUCCESS：成功。
 - UNSUPPORTED：引擎未处于监听状态。
+- PARAM_INVALID：handles中有未注册的句柄、导出的内存超过4096条，或导出的元数据超过4MB。
 - 其他：失败，返回相应错误码。
 
 **约束说明**
 
 - 需先调用Initialize；未处于监听状态（如ip:port形式的引擎仅传ip未传端口）时返回UNSUPPORTED。
-- 本端已注册内存超过4096条时返回PARAM_INVALID。
+- 导出的内存条目数不超过4096，元数据长度不超过4MB。
 - named engine（local_engine传非ip:port格式的唯一字符串；IPv6地址形式 `[ip]` 或 `[ip]:port` 视为地址）在未配置 `connect_config.listen_info` 时，初始化自动探测IP（优先物理网卡、同优先级内IPv4优先，均不可用时才使用虚拟网卡；回环、链路本地与未指定地址不会被选中）并自动分配端口（端口0），实际端口以本接口导出的listen_info为准。
 - `GlobalResourceConfig` 新增 `connect_config.listen_info` 配置（格式ip:port，端口必须为 [1,65535]，端口0返回参数错误），仅named engine生效；ip:port形式的引擎配置该字段返回PARAM_INVALID。
 - named engine仅hixl_cs引擎支持。
@@ -1567,7 +1576,7 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 
 **功能说明**
 
-导入远端引擎元数据并建立或复用链路，使本端可访问对端注册的内存；需要重新同步远端内存时断链重建。
+导入远端引擎元数据并建立链路，使本端可以访问对端注册的内存。对端注册了新的内存后，导入对端重新导出的元数据即可访问。
 
 **函数原型**
 
@@ -1579,7 +1588,7 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 
 | 参数名称 | 输入/输出 | 取值说明 |
 | --- | --- | --- |
-| md | 输入 | 远端通过ExportLocalMD导出的元数据。 |
+| md | 输入 | 远端通过ExportLocalMD导出的元数据，原样传入。 |
 | remote_engine | 输出 | 解析出的远端引擎名，后续传输以其为目标。 |
 | import_args | 输入 | 预留扩展参数，当前不做校验，缺省即可。 |
 
@@ -1596,7 +1605,9 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 **返回值说明**
 
 - SUCCESS：成功。
+- UNSUPPORTED：当前引擎不支持元数据导入。
 - PARAM_INVALID：参数错误，详见约束说明。
+- FAILED：链路正被未完成的传输占用，待其完成后重新调用。
 - 其他：失败，返回相应错误码。
 
 **约束说明**
@@ -1604,10 +1615,10 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 - 需先调用Initialize；调用方需自行保证本接口与Connect/Disconnect不在同一引擎上并发调用，不建议与Finalize并发调用。
 - 不暴露超时参数，内部建链超时由 `connect_config.timeout` 配置，未配置时为3000ms。
 - md非法、缺字段，或md的engine_name与本端引擎名相同时返回PARAM_INVALID；未知字段忽略（前向兼容），version须为 `1.0`；链路存在时，md的listen_info与该链路建立时使用的远端地址不一致（含首次导入前已按该引擎名建链的情况）返回PARAM_INVALID，需先Disconnect清理旧链路，再ImportRemoteMD新md恢复。
-- md长度不超过1MB，`mem` 条目数不超过4096，`engine_name` 须满足引擎名规则（ip:port地址形式，或不含 ':'、'/'、空格、制表符及控制字符的1~255字节名字）；不满足时返回PARAM_INVALID。
-- md的listen_info、mem均未变化且链路建立后本端未注册新内存时，本接口直接返回SUCCESS，不重建链路，尚未完成的传输不受影响（本接口不检测链路是否存活）。否则（mem变化、建链后本端注册了新内存）需要重建链路：此时若链路上仍有尚未完成的异步传输（或正被其他操作使用），返回 `FAILED`、不重建、不中断这些传输，待其完成后重新调用。mem按集合比较，与条目顺序无关。
+- md长度不超过4MB，engine_name须满足引擎名规则（ip:port地址形式，或不含 ':'、'/'、空格、制表符及控制字符的1~255字节名字）；不满足时返回PARAM_INVALID。
+- 元数据与上次导入的相同，且建链后本端未注册新内存时，直接返回SUCCESS，尚未完成的传输不受影响（本接口不检测链路是否存活）。元数据有变化或本端注册了新内存时，需要重新同步；此时若链路上有尚未完成的异步传输（或正被其他操作使用），返回 `FAILED`，不中断这些传输，待其完成后重新调用。
 - 导入的元数据保留至引擎Finalize；对端持续使用新引擎名（如带序号滚动重启）时保留的元数据不断累积，长跑进程需控制引擎生命周期。
-- 对端注册或注销内存后，需由对端重新调用ExportLocalMD并重新分发md；否则本端无法感知变化，对其新内存的传输在提交时返回PARAM_INVALID（memory is not registered）。
+- 对端注册或注销内存后，需由对端重新调用ExportLocalMD并重新分发md；否则本端无法感知变化，对其新内存的传输在提交时返回PARAM_INVALID。
 - named engine名字规则：不含':'、'/'、空格、制表符及控制字符，长度1~255字节；含':'的非地址字符串会被拒绝（防止地址笔误静默变引擎名）。
 - named engine仅hixl_cs引擎支持。
   <!-- npu="910b" id87 -->

@@ -295,6 +295,37 @@ TEST(EndpointStoreUt, EndpointPairKeepsHostVaMappingForDeviceUboe) {
   EXPECT_TRUE(NeedHostVaMappingOf(device_ubg, host_ubg));
 }
 
+// ExportMemDesc returns the descriptor bytes; once DeregisterMem freed the cached descriptor, the export is rejected.
+TEST(EndpointStoreUt, ExportMemDescRejectedAfterDeregister) {
+  auto endpoint = Endpoint::Create(MakeRoceIpv4Endpoint("127.0.0.1"));
+  ASSERT_NE(endpoint, nullptr);
+  ASSERT_EQ(endpoint->Initialize(), SUCCESS);
+
+  int32_t buf = 0;
+  CommMem mem{};
+  mem.type = COMM_MEM_TYPE_DEVICE;
+  mem.addr = &buf;
+  mem.size = sizeof(buf);
+  MemHandle handle = nullptr;
+  ASSERT_EQ(endpoint->RegisterMem(nullptr, mem, handle), SUCCESS);
+
+  HixlMemDesc desc{};
+  std::vector<uint8_t> bytes;
+  ASSERT_EQ(endpoint->ExportMemDesc(handle, desc, bytes), SUCCESS);
+  EXPECT_FALSE(bytes.empty());
+  EXPECT_EQ(desc.export_desc, nullptr);
+  EXPECT_EQ(desc.export_len, 0U);
+
+  ASSERT_EQ(endpoint->DeregisterMem(handle), SUCCESS);
+
+  HixlMemDesc again{};
+  std::vector<uint8_t> empty;
+  EXPECT_EQ(endpoint->ExportMemDesc(handle, again, empty), PARAM_INVALID);
+  EXPECT_TRUE(empty.empty());
+
+  endpoint->Finalize();
+}
+
 TEST(EndpointStoreUt, FinalizePropagatesEndpointDestroyFailure) {
   EndpointStore store;
   EndpointHandle created_handle = nullptr;

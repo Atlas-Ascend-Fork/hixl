@@ -9,6 +9,7 @@
  */
 
 #include "hixl_cs_client.h"
+#include <set>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -646,6 +647,31 @@ Status HixlCSClient::GetRemoteMem(CommMem **remote_mem_list, char ***mem_tag_lis
   return SUCCESS;
 }
 
+// Imports one batch through the driver and undoes what it imported on failure. The caller records the result.
+Status HixlCSClient::ImportBatchWithRollback(ImportCtx &ctx, std::vector<HixlMemDesc> &desc_list) {
+  HIXL_CHK_STATUS_RET(ValidateExportDescList(desc_list), "[HixlClient] ValidateExportDescList failed");
+  HIXL_CHECK_NOTNULL(local_endpoint_);
+  EndpointHandle ep_handle = local_endpoint_->GetHandle();
+  HIXL_CHECK_NOTNULL(ep_handle, "[HixlClient] ImportBatchWithRollback: endpoint handle is null");
+  ctx.ep = local_endpoint_.get();
+  ctx.ep_handle = ep_handle;
+  ctx.store = &mem_store_;
+  ctx.num = static_cast<uint32_t>(desc_list.size());
+  ctx.imported.reserve(ctx.num);
+  ctx.recorded_addrs.reserve(ctx.num);
+  ctx.mems.reserve(ctx.num);
+  ctx.tag_storage.reserve(ctx.num);
+  const Status ret = ImportAllDescs(ctx, desc_list);
+  if (ret != SUCCESS) {
+    // Drop records of the descriptors imported before the failure, or a later transfer would pass validation.
+    HIXL_LOGW("[HixlClient] import rollback, bufs:%zu", desc_list.size());
+    CloseImportedBufs(*local_endpoint_, desc_list);
+    UnrecordAddrs(*ctx.store, ctx.recorded_addrs);
+    return ret;
+  }
+  return SUCCESS;
+}
+
 void HixlCSClient::FillOutputParams(ImportCtx &ctx, CommMem **remote_mem_list, char ***mem_tag_list,
                                     uint32_t *list_num) {
   imported_remote_bufs_ = std::move(ctx.imported);
@@ -672,32 +698,13 @@ Status HixlCSClient::ImportRemoteMem(std::vector<HixlMemDesc> &desc_list, CommMe
     HIXL_LOGI("[HixlClient] Remote mem list is empty, nothing to import.");
     return SUCCESS;
   }
-  HIXL_CHK_STATUS_RET(ValidateExportDescList(desc_list), "[HixlClient] ValidateExportDescList failed");
-  HIXL_CHECK_NOTNULL(local_endpoint_);
-  EndpointHandle ep_handle = local_endpoint_->GetHandle();
-  HIXL_CHECK_NOTNULL(ep_handle, "[HixlClient] ImportRemoteMem: endpoint handle is null");
   ImportCtx ctx;
-  ctx.ep = local_endpoint_.get();
-  ctx.ep_handle = ep_handle;
-  ctx.store = &mem_store_;
-  ctx.num = *list_num;
-  ctx.imported.reserve(ctx.num);
-  ctx.recorded_addrs.reserve(ctx.num);
-  ctx.mems.reserve(ctx.num);
-  ctx.tag_storage.reserve(ctx.num);
-  Status ret = ImportAllDescs(ctx, desc_list);
-  auto rollback_import = [this, &desc_list, &ctx]() {
-    HIXL_LOGW("[HixlClient] RollbackImport triggered. Cleaning up %zu imported bufs.", desc_list.size());
+  HIXL_CHK_STATUS_RET(ImportBatchWithRollback(ctx, desc_list), "[HixlClient] ImportBatchWithRollback failed");
+  // Hand the peer completion flag to the channel early so the transfer path does not resolve it.
+  const auto rollback_import = [this, &desc_list, &ctx]() {
     CloseImportedBufs(*local_endpoint_, desc_list);
-    // Descriptors imported before the failing one were already recorded in the mem store; drop those
-    // records too, otherwise a later transfer passes validation and then fails during translation.
     UnrecordAddrs(*ctx.store, ctx.recorded_addrs);
   };
-  if (ret != SUCCESS) {
-    rollback_import();
-    return ret;
-  }
-  // 提前把对端注册的完成标志交给 channel（device 侧在此解析 remote flag），避免传输时引入耗时。
   const bool require_device_flag = local_endpoint_->Capabilities().requires_device_trans_flag;
   const bool remote_is_host = remote_endpoint_.loc.locType == ENDPOINT_LOC_TYPE_HOST && !require_device_flag;
   const char *trans_flag_tag = remote_is_host ? kBuiltinHostTransFlagName : kBuiltinDeviceTransFlagName;
@@ -711,7 +718,7 @@ Status HixlCSClient::ImportRemoteMem(std::vector<HixlMemDesc> &desc_list, CommMe
     rollback_import();
     return PARAM_INVALID;
   }
-  ret = client_channel_->SetRemoteMemInfo(trans_flag);
+  const Status ret = client_channel_->SetRemoteMemInfo(trans_flag);
   if (ret != SUCCESS) {
     HIXL_LOGE(ret, "[HixlClient] SetRemoteMemInfo failed");
     rollback_import();
@@ -720,6 +727,144 @@ Status HixlCSClient::ImportRemoteMem(std::vector<HixlMemDesc> &desc_list, CommMe
   desc_list_ = std::move(desc_list);
   FillOutputParams(ctx, remote_mem_list, mem_tag_list, list_num);
   HIXL_DISMISS_GUARD(free_export_desc);
+  return SUCCESS;
+}
+
+// One memory must carry addr, size, type and endpoints, and every endpoint entry must carry its handle and
+// descriptor. remote_item points to the endpoint item of this link's peer endpoint, or is null when the memory is
+// registered elsewhere.
+static bool FindRemoteEndpointItem(const nlohmann::json &mem, uint64_t remote_endpoint_handle,
+                                   const nlohmann::json *&remote_item) {
+  const bool mem_ok = mem.is_object() && mem.contains("addr") && mem["addr"].is_number_unsigned() &&
+                      mem.contains("size") && mem["size"].is_number_unsigned() && mem.contains("type") &&
+                      mem["type"].is_string() && (!mem.contains("tag") || mem["tag"].is_string()) &&
+                      mem.contains("endpoints") && mem["endpoints"].is_array() && !mem["endpoints"].empty();
+  if (!mem_ok) {
+    return false;
+  }
+  remote_item = nullptr;
+  for (const auto &ep : mem["endpoints"]) {
+    if (!ep.is_object() || !ep.contains("ep") || !ep["ep"].is_number_unsigned() || !ep.contains("desc") ||
+        !ep["desc"].is_string()) {
+      return false;
+    }
+    if (remote_item == nullptr && ep["ep"].get<uint64_t>() == remote_endpoint_handle) {
+      remote_item = &ep;
+    }
+  }
+  return true;
+}
+
+// Fills an import descriptor with the type, tag, device address and descriptor bytes of a validated memory.
+static Status FillImportDesc(const nlohmann::json &mem, const nlohmann::json &remote_item, HixlMemDesc &desc) {
+  const std::string type = mem["type"].get<std::string>();
+  HIXL_CHK_BOOL_RET_STATUS(type == "DEVICE" || type == "HOST", PARAM_INVALID,
+                           "[HixlClient] ImportRemoteMem: invalid mem type:%s, expect DEVICE or HOST.", type.c_str());
+  desc.mem.type = type == "DEVICE" ? COMM_MEM_TYPE_DEVICE : COMM_MEM_TYPE_HOST;
+  desc.tag = mem.contains("tag") ? mem["tag"].get<std::string>() : "";
+  if (remote_item.contains("dev")) {
+    HIXL_CHK_BOOL_RET_STATUS(remote_item["dev"].is_number_unsigned(), PARAM_INVALID,
+                             "[HixlClient] ImportRemoteMem: invalid dev addr, mem addr:%p.", desc.mem.addr);
+    desc.registered_dev_mem = reinterpret_cast<void *>(remote_item["dev"].get<uint64_t>());
+  }
+  std::vector<uint8_t> bytes;
+  HIXL_CHK_BOOL_RET_STATUS(DecodeBase64(remote_item["desc"].get<std::string>(), bytes) && !bytes.empty(), PARAM_INVALID,
+                           "[HixlClient] ImportRemoteMem: invalid desc encoding, mem addr:%p.", desc.mem.addr);
+  desc.export_len = static_cast<uint32_t>(bytes.size());
+  desc.export_desc = std::malloc(desc.export_len);
+  HIXL_CHK_BOOL_RET_STATUS(desc.export_desc != nullptr, FAILED, "[HixlClient] ImportRemoteMem: out of memory");
+  HIXL_CHK_BOOL_RET_STATUS(memcpy_s(desc.export_desc, desc.export_len, bytes.data(), bytes.size()) == EOK, FAILED,
+                           "[HixlClient] ImportRemoteMem: copy desc failed");
+  return SUCCESS;
+}
+
+Status HixlCSClient::CollectDescsToImport(const std::string &mem_json, std::vector<HixlMemDesc> &pending) {
+  try {
+    // External input: malformed text is reported as a parameter error instead of an exception.
+    const nlohmann::json mems = nlohmann::json::parse(mem_json, nullptr, false, false);
+    HIXL_CHK_BOOL_RET_STATUS(mems.is_array(), PARAM_INVALID,
+                             "[HixlClient] ImportRemoteMem: mem must be an array, type:%s.", mems.type_name());
+    HIXL_CHK_BOOL_RET_STATUS(mems.size() <= kMaxRemoteMemCount, PARAM_INVALID,
+                             "[HixlClient] ImportRemoteMem: too many mem entries, count:%zu, max:%u.", mems.size(),
+                             kMaxRemoteMemCount);
+    // A memory is imported once and only with the descriptor of this link's peer endpoint. Entries of one batch are
+    // trusted as the peer exported them, and the peer rejects overlapping registrations, so overlaps within a batch
+    // are not checked here.
+    std::set<std::pair<uintptr_t, uint64_t>> imported_keys;
+    for (const auto &desc : desc_list_) {
+      imported_keys.emplace(reinterpret_cast<uintptr_t>(desc.mem.addr), static_cast<uint64_t>(desc.mem.size));
+    }
+    std::set<std::pair<uintptr_t, uint64_t>> batch_keys;
+    bool own_endpoint_seen = false;
+    for (size_t i = 0U; i < mems.size(); ++i) {
+      const nlohmann::json &mem = mems[i];
+      const nlohmann::json *remote_item = nullptr;
+      HIXL_CHK_BOOL_RET_STATUS(FindRemoteEndpointItem(mem, remote_endpoint_handle_, remote_item), PARAM_INVALID,
+                               "[HixlClient] ImportRemoteMem: invalid mem entry, index:%zu, expect addr, size, type, "
+                               "endpoints.",
+                               i);
+      const uintptr_t addr = static_cast<uintptr_t>(mem["addr"].get<uint64_t>());
+      const uint64_t size = mem["size"].get<uint64_t>();
+      const auto key = std::make_pair(addr, size);
+      own_endpoint_seen = own_endpoint_seen || remote_item != nullptr;
+      if (remote_item == nullptr || imported_keys.count(key) != 0U || !batch_keys.insert(key).second) {
+        continue;
+      }
+      // The peer rejects overlapping registrations, so a conflict here means the imported set is stale.
+      HIXL_CHK_BOOL_RET_STATUS(
+          !mem_store_.CheckMemoryForRegister(true, reinterpret_cast<void *>(addr), static_cast<size_t>(size)),
+          PARAM_INVALID, "[HixlClient] ImportRemoteMem: desc conflicts with imported memory, addr:%p",
+          reinterpret_cast<void *>(addr));
+      HixlMemDesc &desc = pending.emplace_back(HixlMemDesc{});
+      desc.mem.addr = reinterpret_cast<void *>(addr);
+      desc.mem.size = size;
+      HIXL_CHK_STATUS_RET(FillImportDesc(mem, *remote_item, desc), "[HixlClient] ImportRemoteMem: bad endpoint desc.");
+    }
+    // A multi-channel link hands the same text to every channel, so entries of other channels are normal.
+    if (!mems.empty() && !own_endpoint_seen) {
+      HIXL_LOGW("[HixlClient] ImportRemoteMem: no entry of this link's peer endpoint, remote_ep:%" PRIu64 ".",
+                remote_endpoint_handle_);
+    }
+  } catch (const nlohmann::json::exception &e) {
+    HIXL_LOGE(PARAM_INVALID, "[HixlClient] ImportRemoteMem: json error: %s", e.what());
+    return PARAM_INVALID;
+  }
+  return SUCCESS;
+}
+
+// The direct import adds to the memories the link already holds. The buffers handed out by GetRemoteMem are left
+// untouched: a caller may still hold their pointers.
+void HixlCSClient::AppendImportedMems(ImportCtx &ctx, std::vector<HixlMemDesc> &&descs) {
+  imported_remote_bufs_.insert(imported_remote_bufs_.end(), ctx.imported.begin(), ctx.imported.end());
+  recorded_remote_addrs_.insert(recorded_remote_addrs_.end(), ctx.recorded_addrs.begin(), ctx.recorded_addrs.end());
+  for (const auto &entry : ctx.tag_mem_map) {
+    tag_mem_descs_[entry.first] = entry.second;
+  }
+  desc_list_.reserve(desc_list_.size() + descs.size());
+  for (auto &desc : descs) {
+    desc_list_.emplace_back(std::move(desc));
+  }
+}
+
+Status HixlCSClient::ImportRemoteMem(const std::string &mem_json) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<HixlMemDesc> pending;
+  HIXL_DISMISSABLE_GUARD(free_desc, [&pending]() { FreeExportDesc(pending); });
+  HIXL_CHK_STATUS_RET(CollectDescsToImport(mem_json, pending),
+                      "[HixlClient] ImportRemoteMem: failed to build pending descs");
+  if (pending.empty()) {
+    HIXL_LOGI("[HixlClient] ImportRemoteMem: nothing new to import");
+    return SUCCESS;
+  }
+  const size_t new_count = pending.size();
+  ImportCtx ctx;
+  // The peer completion flag is not handled here: it is registered on the endpoints directly and is not part of an
+  // exported memory.
+  HIXL_CHK_STATUS_RET(ImportBatchWithRollback(ctx, pending),
+                      "[HixlClient] ImportRemoteMem: ImportBatchWithRollback failed");
+  HIXL_DISMISS_GUARD(free_desc);
+  AppendImportedMems(ctx, std::move(pending));
+  HIXL_EVENT("[HixlClient] ImportRemoteMem success, imported:%zu, total:%zu", new_count, desc_list_.size());
   return SUCCESS;
 }
 
@@ -750,6 +895,7 @@ Status HixlCSClient::ClearRemoteMemInfo() {
   remote_mems_out_.clear();
   remote_tag_ptrs_.clear();
   remote_tag_storage_.clear();
+  imported_remote_bufs_.clear();
   // Drop the completion flag cached by the channel together with the remote memory it lives in. The channel
   // is already gone in Destroy(), where client_channel_ is null, so this reset is best-effort.
   if (client_channel_ != nullptr) {

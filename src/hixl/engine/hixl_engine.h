@@ -171,7 +171,7 @@ class HixlEngine : public hixl::Engine {
    */
   void Finalize() override;
 
-  Status ExportLocalMD(std::string &md) override;
+  Status ExportLocalMD(std::string &md, const std::vector<MemHandle> &handles = {}) override;
 
   Status ImportRemoteMD(const std::string &md, std::string &remote_engine) override;
 

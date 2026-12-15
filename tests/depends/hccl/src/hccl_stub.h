@@ -51,6 +51,7 @@ int32_t GetMemRegRecordType(uint32_t index);
 void SetMemRegFailureOnCall(uint32_t call_index, int32_t ret);
 uint32_t GetMemRegCallCount();
 uint32_t GetMemUnregCallCount();
+uint32_t GetMemUnimportCallCount();
 void ResetChannelCreateRecord();
 bool GetLastChannelCreateDesc(HcommChannelDesc *desc);
 

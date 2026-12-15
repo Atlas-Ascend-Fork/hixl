@@ -29,6 +29,8 @@
 
 namespace hixl {
 
+// 一批远端内存条目的数量上限
+constexpr uint32_t kMaxRemoteMemCount = 4096U;
 struct ImportCtx {
   Endpoint *ep{nullptr};
   EndpointHandle ep_handle{nullptr};
@@ -70,6 +72,9 @@ class HixlCSClient {
   // 注销client的endpoint的内存信息。
   Status UnregMem(MemHandle mem_handle);
 
+  // Import peer memories described by HixlCSServerExportMem output into the existing remote set; no reconnect.
+  Status ImportRemoteMem(const std::string &mem_json);
+
   Status Destroy();
 
  private:
@@ -88,6 +93,11 @@ class HixlCSClient {
   Status ImportRemoteMem(std::vector<HixlMemDesc> &desc_list, CommMem **remote_mem_list, char ***mem_tag_list,
                          uint32_t *list_num);
   void FillOutputParams(ImportCtx &ctx, CommMem **remote_mem_list, char ***mem_tag_list, uint32_t *list_num);
+  // Parses the mem text and collects the descriptors of this link's peer endpoint that are not imported yet.
+  Status CollectDescsToImport(const std::string &mem_json, std::vector<HixlMemDesc> &pending);
+  Status ImportBatchWithRollback(ImportCtx &ctx, std::vector<HixlMemDesc> &desc_list);
+  // Records a direct import by adding the memories to the ones the link already holds.
+  void AppendImportedMems(ImportCtx &ctx, std::vector<HixlMemDesc> &&descs);
   Status ClearRemoteMemInfo();
 
   // 获取 context 切换 guard，用于对外接口的 context 管理

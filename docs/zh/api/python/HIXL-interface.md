@@ -898,6 +898,7 @@ ret = engine.connect("127.0.0.1:16001", timeout_in_millis=5000)
   <!-- end id15 -->
 - 当OPTION\_LOCAL\_COMM\_RES配置version为"1.3"时（推荐使用，需要HDK版本大于等于25.5.0且toolkit包版本大于等于9.1.0），使用HixlCS能力进行建链，默认不限制链路数，可通过channel_pool.max_channel限制本端作为client主动建出的链路数。
 - 建议超时时间配置200ms以上。
+- 对端注册的内存超过4096块时，建链失败。
 - 调用该接口前需提前注册所有本地以及远端内存，否则建链后注册不支持远端访问。
   <!-- npu="A3,910b" id18 -->
 - 容器场景需在容器内映射"/etc/hccn.conf"文件或者确保默认路径"/usr/local/Ascend/driver/tools"下存在hccn\_tool，如果两者都不能满足，则需要用户将hccn\_tool所在路径配置到PATH中。配置实例如下，hccn\_tool\_install\_path表示hccn\_tool所在路径。该约束支持的型号如下：
@@ -1431,17 +1432,19 @@ supports_auto_connect = (value == hixl.FEATURE_SUPPORTED)
 
 **功能说明**
 
-导出本端引擎元数据（JSON格式：version、engine_name、listen_info、mem），供对端通过import\_remote\_md导入。mem为本端当前全部已注册内存的列表，每项为 {addr, size}；未注册任何内存时为空数组。
+导出本端引擎的元数据，供对端通过import\_remote\_md导入，导入后对端可以访问本端注册的内存。本端注册了新的内存、需要让对端访问时，可以只导出这些内存：传入handles时只导出这些句柄对应的内存，缺省时导出全部已注册内存。导出的元数据由HIXL生成，应用原样传递给对端即可，不需要解析。
 
 **函数原型**
 
 ```python
-  ret, md = engine.export_local_md()
+  ret, md = engine.export_local_md(handles=None)
 ```
 
 **参数说明**
 
-本接口无输入参数。
+| 参数名称 | 输入/输出 | 取值说明 |
+| --- | --- | --- |
+| handles | 输入 | 可选，只导出指定内存时传入这些内存的句柄（register\_mem返回）；缺省（None）时导出全部已注册内存；传空列表返回参数错误。 |
 
 **调用示例**
 
@@ -1449,19 +1452,23 @@ supports_auto_connect = (value == hixl.FEATURE_SUPPORTED)
   engine = hixl.Hixl()
   ret = engine.initialize("node-A", options)
   ret, md = engine.export_local_md()
-  # md: {"version":"1.0","engine_name":"node-A","listen_info":"10.0.0.12:38521",
-  #       "mem":[{"addr":"0x7f0000001000","size":1048576}]}
+
+  # 注册内存后只导出新注册的内存
+  mem_desc = hixl.MemDesc(addr=dev_addr, len=buf_size)
+  ret, handle = engine.register_mem(mem_desc, hixl.MemType.MEM_HOST)
+  ret, md = engine.export_local_md(handles=[handle])
 ```
 
 **返回值说明**
 
-- ret：状态码。成功为SUCCESS；未处于监听状态时返回UNSUPPORTED。
-- md：导出的元数据JSON字符串。
+- ret：状态码。成功为SUCCESS；未处于监听状态时返回UNSUPPORTED；句柄未注册、导出的内存超过4096条或元数据超过4MB时返回PARAM\_INVALID。
+- md：导出的元数据字符串。
 
 **约束说明**
 
-- 需先调用initialize；未处于监听状态时返回UNSUPPORTED；本端已注册内存超过4096条时返回参数错误。
-- md为JSON字符串，可经应用控制面传递给对端。
+- 需先调用initialize；未处于监听状态时返回UNSUPPORTED。
+- 导出的内存条目数不超过4096，元数据长度不超过4MB。
+- md可经应用控制面传递给对端。
 - named engine仅hixl\_cs引擎支持。
   <!-- npu="910b" id88 -->
   - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local_engine仍需为IP（此时请使用ip:port格式）。
@@ -1471,7 +1478,7 @@ supports_auto_connect = (value == hixl.FEATURE_SUPPORTED)
 
 **功能说明**
 
-导入远端引擎元数据并建立或复用链路，使本端可访问对端注册的内存；需要重新同步远端内存时断链重建。
+导入远端引擎元数据并建立链路，使本端可以访问对端注册的内存。对端注册了新的内存后，导入对端重新导出的元数据即可访问。
 
 **函数原型**
 
@@ -1483,7 +1490,7 @@ supports_auto_connect = (value == hixl.FEATURE_SUPPORTED)
 
 | 参数名称 | 数据类型 | 取值说明 |
 | --- | --- | --- |
-| md | str | 远端通过export\_local\_md导出的元数据。 |
+| md | str | 远端通过export\_local\_md导出的元数据，原样传入。 |
 
 **调用示例**
 
@@ -1495,17 +1502,17 @@ supports_auto_connect = (value == hixl.FEATURE_SUPPORTED)
 
 **返回值说明**
 
-- ret：状态码。成功为SUCCESS；参数错误返回PARAM\_INVALID；其他失败返回相应错误码，详见约束说明。
+- ret：状态码。成功为SUCCESS；当前引擎不支持元数据导入时返回UNSUPPORTED；参数错误返回PARAM\_INVALID；链路正被未完成的传输占用时返回FAILED，待其完成后重新调用；其他失败返回相应错误码，详见约束说明。
 - remote\_engine：解析出的远端引擎名，后续传输以其为目标。
 
 **约束说明**
 
 - 需先调用initialize；不暴露超时参数，内部建链超时由 `connect_config.timeout` 配置，未配置时为3000ms；调用方需自行保证本接口与connect/disconnect不在同一引擎上并发调用。
 - md非法，或md的engine\_name与本端引擎名相同时返回参数错误；未知字段忽略（前向兼容），version须为 `1.0`；链路存在时，md的listen\_info与该链路建立时使用的远端地址不一致（含首次导入前已按该引擎名建链的情况）返回参数错误，需先disconnect清理旧链路，再import\_remote\_md新md恢复。
-- md长度不超过1MB，`mem` 条目数不超过4096，`engine\_name` 须满足引擎名规则（ip:port地址形式，或不含 ':'、'/'、空格、制表符及控制字符的1~255字节名字）；不满足时返回PARAM\_INVALID。
-- md的listen\_info、mem均未变化且链路建立后本端未注册新内存时，本接口直接返回成功，不重建链路，尚未完成的传输不受影响（本接口不检测链路是否存活）。否则（mem变化、建链后本端注册了新内存）需要重建链路：此时若链路上仍有尚未完成的异步传输（或正被其他操作使用），返回 `FAILED`、不重建、不中断这些传输，待其完成后重新调用。mem按集合比较，与条目顺序无关。
+- md长度不超过4MB，engine\_name须满足引擎名规则（ip:port地址形式，或不含 ':'、'/'、空格、制表符及控制字符的1~255字节名字）；不满足时返回PARAM\_INVALID。
+- 元数据与上次导入的相同，且建链后本端未注册新内存时，直接返回成功，尚未完成的传输不受影响（本接口不检测链路是否存活）。元数据有变化或本端注册了新内存时，需要重新同步；此时若链路上有尚未完成的异步传输（或正被其他操作使用），返回 `FAILED`，不中断这些传输，待其完成后重新调用。
 - 导入的元数据保留至引擎finalize；对端持续使用新引擎名（如带序号滚动重启）时保留的元数据不断累积，长跑进程需控制引擎生命周期。
-- 对端注册或注销内存后，需由对端重新调用export\_local\_md并重新分发md；否则本端无法感知变化，对其新内存的传输在提交时返回PARAM\_INVALID（memory is not registered）。
+- 对端注册或注销内存后，需由对端重新调用export\_local\_md并重新分发md；否则本端无法感知变化，对其新内存的传输在提交时返回PARAM\_INVALID。
 - named engine仅hixl\_cs引擎支持。
   <!-- npu="910b" id87 -->
   - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local\_engine仍需为IP（此时请使用ip:port格式）。

@@ -46,6 +46,10 @@ class HixlServer {
    */
   Status GetListenPort(uint32_t &port) const;
 
+  // Exports the given memories, or every registered memory when handles is empty, as the JSON text of an md "mem"
+  // array.
+  Status ExportRemoteMem(const std::vector<MemHandle> &handles, std::string &mem_json);
+
   /**
    * @brief 注册内存
    * @param [in] mem 需要注册的内存的描述信息

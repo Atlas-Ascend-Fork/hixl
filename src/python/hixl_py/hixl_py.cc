@@ -217,14 +217,24 @@ std::pair<hixl::Status, int32_t> HixlPy::GetCapability(hixl::FeatureType feature
   return {ret, value};
 }
 
-std::pair<hixl::Status, std::string> HixlPy::ExportLocalMD() {
+std::pair<hixl::Status, std::string> HixlPy::ExportLocalMD(const std::optional<std::vector<uintptr_t>> &handles) {
   std::string md;
   std::shared_lock<std::shared_mutex> lock(mutex_);
   if (!initialized_ || hixl_engine_ == nullptr) {
     return {hixl::FAILED, md};
   }
   hixl::AscendString ascend_md;
-  hixl::Status ret = hixl_engine_->ExportLocalMD(ascend_md);
+  std::vector<hixl::MemHandle> raw_handles;
+  if (handles.has_value()) {
+    if (handles->empty()) {
+      return {hixl::PARAM_INVALID, md};
+    }
+    raw_handles.reserve(handles->size());
+    for (const uintptr_t handle : *handles) {
+      raw_handles.emplace_back(reinterpret_cast<hixl::MemHandle>(handle));
+    }
+  }
+  hixl::Status ret = hixl_engine_->ExportLocalMD(ascend_md, raw_handles);
   if (ret == hixl::SUCCESS) {
     md = ascend_md.GetString();
   }
@@ -377,7 +387,8 @@ static void RegisterHixlEngine(py::module_ &m) {
       .def("send_notify", &HixlPy::SendNotify, py::arg("remote_engine"), py::arg("notify"),
            py::arg("timeout_in_millis") = kDefaultTimeoutMs, py::call_guard<py::gil_scoped_release>())
       .def("get_notifies", &HixlPy::GetNotifies, py::call_guard<py::gil_scoped_release>())
-      .def("export_local_md", &HixlPy::ExportLocalMD, py::call_guard<py::gil_scoped_release>())
+      .def("export_local_md", &HixlPy::ExportLocalMD, py::arg("handles") = py::none(),
+           py::call_guard<py::gil_scoped_release>())
       .def("import_remote_md", &HixlPy::ImportRemoteMD, py::arg("md"), py::call_guard<py::gil_scoped_release>());
 
   m.def("get_capability", &HixlPy::GetCapability, py::call_guard<py::gil_scoped_release>());

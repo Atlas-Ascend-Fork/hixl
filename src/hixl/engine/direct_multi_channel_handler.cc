@@ -151,6 +151,21 @@ Status DirectMultiChannelHandler::DeregisterMem(MemHandle mem_handle) {
   return SUCCESS;
 }
 
+Status DirectMultiChannelHandler::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
+  (void)timeout_ms;
+  std::lock_guard<std::mutex> lock(mutex_);
+  HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "[DirectMultiChannelHandler] ImportRemoteMem: not connected");
+  // Each channel keeps only the descriptors of its own peer endpoint; a repeated import is idempotent.
+  Status first_error = SUCCESS;
+  for (const auto handle : dispatcher_.Handles()) {
+    const Status ret = static_cast<Status>(HixlCSClientImportRemoteMem(handle, mem_json));
+    if (ret != SUCCESS && first_error == SUCCESS) {
+      first_error = ret;
+    }
+  }
+  return first_error;
+}
+
 Status DirectMultiChannelHandler::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                                 TransferReq &req) {
   std::lock_guard<std::mutex> lock(mutex_);

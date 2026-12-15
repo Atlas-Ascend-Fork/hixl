@@ -124,6 +124,12 @@ Status DirectClientHandler::DeregisterMem(MemHandle mem_handle) {
   return SUCCESS;
 }
 
+Status DirectClientHandler::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
+  (void)timeout_ms;
+  std::lock_guard<std::mutex> lock(mutex_);
+  return static_cast<Status>(HixlCSClientImportRemoteMem(handle_, mem_json));
+}
+
 Status DirectClientHandler::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                           TransferReq &req) {
   const uint32_t list_num = static_cast<uint32_t>(op_descs.size());
