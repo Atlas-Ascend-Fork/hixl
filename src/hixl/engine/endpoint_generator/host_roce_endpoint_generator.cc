@@ -28,6 +28,7 @@
 #include "acl/acl_rt.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
+#include "common/hixl_utils.h"
 #include "dcmi_proxy.h"
 #include "ibverbs_proxy.h"
 #include "nlohmann/json.hpp"
@@ -160,7 +161,7 @@ Status SelectPreferredNic(const NicTopoData &topo, int32_t user_device_id, std::
   return SUCCESS;
 }
 
-Status FilterAffineNics(int32_t user_id, int32_t logic_id, std::vector<std::string> &nic_names) {
+void FilterAffineNics(int32_t user_id, int32_t logic_id, std::vector<std::string> &nic_names) {
   std::vector<std::string> hits;
   for (const auto &nic : nic_names) {
     int32_t dcmi_ret = 0;
@@ -169,10 +170,12 @@ Status FilterAffineNics(int32_t user_id, int32_t logic_id, std::vector<std::stri
       LogSkipNic({user_id, nic.c_str(), "query nic affinity failed, skip this nic", true, dcmi_ret, topo_type});
       continue;
     }
-    HIXL_CHK_BOOL_RET_STATUS(dcmi_ret != kDcmiErrCodeNotSupport, PARAM_INVALID,
-                             "dcmi nic topo returns not support, host roce generation failed, user_device_id=%d, "
-                             "logic_id=%d, nic=%s, dcmi_ret=%d",
-                             user_id, logic_id, nic.c_str(), dcmi_ret);
+    if (dcmi_ret == kDcmiErrCodeNotSupport) {
+      HIXL_LOGW(
+          "dcmi nic topo returns not supported, skip this nic, user_device_id=%d, logic_id=%d, nic=%s, dcmi_ret=%d",
+          user_id, logic_id, nic.c_str(), dcmi_ret);
+      continue;
+    }
     if (dcmi_ret == 0 && topo_type == kDcmiTopoTypeUb) {
       hits.push_back(nic);
     } else if (dcmi_ret == 0) {
@@ -184,7 +187,6 @@ Status FilterAffineNics(int32_t user_id, int32_t logic_id, std::vector<std::stri
     }
   }
   nic_names = std::move(hits);
-  return SUCCESS;
 }
 
 void KeepNicsWithIpv4(int32_t user_id, std::vector<std::string> &nic_names) {
@@ -222,9 +224,10 @@ Status CollectDcmiNicNames(int32_t user_id, int32_t logic_id, std::vector<std::s
                            "logic_id=%d",
                            user_id, logic_id);
   std::sort(nic_names.begin(), nic_names.end());
-  HIXL_CHK_STATUS_RET(FilterAffineNics(user_id, logic_id, nic_names),
-                      "dcmi nic topo returns not support, host roce generation failed, user_device_id=%d, logic_id=%d",
-                      user_id, logic_id);
+  HIXL_LOGI(
+      "collect dcmi nic names before affinity filter, user_device_id=%d, logic_id=%d, nic_count=%zu, nic_names=%s",
+      user_id, logic_id, nic_names.size(), ToString(nic_names).c_str());
+  FilterAffineNics(user_id, logic_id, nic_names);
   KeepNicsWithIpv4(user_id, nic_names);
   KeepNicSelectedByLogicId(logic_id, nic_names);
   return SUCCESS;
