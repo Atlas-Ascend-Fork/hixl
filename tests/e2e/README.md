@@ -144,6 +144,22 @@ Client 进程 (devices [0,1,2,3])     Server 进程 (devices [1,2,3,0])
 └─ engine[3] (dev 3) ──┘            └─ engine[3] (dev 0)
 ```
 
+### 6. A5 ub_ctp 冒烟 (`a5_ub_ctp_smoke.py`)
+
+标卡冒烟环境尚不能自动生成 LocalCommRes。这个脚本只给 A5 pre-smoke 使用，`pytest tests/e2e` 不会收集它。
+
+脚本在两张可见卡上串行执行 `ub_ctp:device` 的 D2rD WRITE 和 rD2D READ。传输大小为 4 MiB，按 64 KiB 切块。发起端是逻辑设备 0，目标端是逻辑设备 1。D2rD 要求目标端缓冲区全部为 `0xDD`，rD2D 要求发起端缓冲区全部为 `0xCC`。两个方向的进程不会重叠。
+
+每张卡的 LocalCommRes 写在 `tests/e2e/a5_ub_ctp_smoke.py` 里。脚本用 `ASCEND_RT_VISIBLE_DEVICES` 把逻辑设备号映射到 user id，再通过 DCMI 查询 phyid，按 `phyid % 4` 选择 0 到 3 号卡的 device 侧 ub_ctp fullmesh。4 到 7 号卡复用同一组。初始化同时传入 `protocol_desc` 为 `ub_ctp:device`。
+
+`ASCEND_RT_VISIBLE_DEVICES` 至少要有两个不同的十进制设备号。成功时脚本向 stdout 打印 `execute e2e success`。pre-smoke 要求用例退出码为 0，并在 `run_test.log` 中检索到这串输出。
+
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=0,1
+source /usr/local/Ascend/cann/set_env.sh
+python3 tests/e2e/a5_ub_ctp_smoke.py
+```
+
 ## 运行测试
 
 ### 基本用法
@@ -302,6 +318,7 @@ tests/e2e/
 ├── test_dummy_real_shared_mem.py    # Dummy-Real 共享内存模式测试
 ├── test_dummy_real_shared_mem_vmm.py # Dummy-Real VMM 共享内存模式测试
 ├── test_scale_reconnect.py          # 大规模连接与重连测试
+├── a5_ub_ctp_smoke.py               # A5 ub_ctp 冒烟，不由 pytest 收集
 └── README.md                        # 本文档
 
 pytest_e2e.ini                       # pytest e2e 配置文件（仓库根目录）

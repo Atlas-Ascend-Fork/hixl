@@ -333,7 +333,6 @@ stages:
                 ${{ env.obs_path }}/pr_filelist.txt
                 ${{ env.obs_path }}/pr_filelist_mod.txt
                 ${{ env.obs_path }}/update_file_detail.txt
-                ${{ env.obs_path }}/pre_smoke_a5.sh
               path: ${{ steps.process_checkout.outputs.path }}
           -
             name: smoke executor
@@ -344,7 +343,7 @@ stages:
               export pr_id=${{ env.MERGE_ID }}
               export SMOKE_TARGET=A5
               export WORKSPACE=${{ steps.process_checkout.outputs.path }}
-              bash ${{ steps.process_checkout.outputs.path }}/pre_smoke_a5.sh
+              bash ${{ steps.process_checkout.outputs.path }}/.gitcode/scripts/pre_smoke_a5.sh
           - name: upload
             uses: obs-upload
             if: ${{ always() }}

@@ -13,6 +13,10 @@ set -euo pipefail
 
 : "${WORKSPACE:?WORKSPACE is not set}"
 
+A5_CONDA_HOME=/opt/conda
+A5_PY_ENV=python312
+A5_SMOKE_SCRIPT="tests/e2e/a5_ub_ctp_smoke.py"
+
 echo "start run A5 smoke test, please wait ..."
 cd "${WORKSPACE}"
 
@@ -114,12 +118,102 @@ install_hixl_run() {
 python3 --version
 install_hixl_run "cann-hixl_linux-x86_64_ubuntu24.run"
 
+activate_a5_python() {
+  local activate="${A5_CONDA_HOME}/bin/activate"
+  local status
+  if [ ! -f "${activate}" ]; then
+    echo "A5 smoke conda activate script not found: ${activate}" | tee -a "${WORKSPACE}/run_test.log"
+    exit 1
+  fi
+  # conda 的 activate 会读取未定义变量；本脚本开启了 set -u。
+  # 失败输出写入 run_test.log，避免 set -e 直接退出后只留在控制台。
+  set +u
+  set +e
+  # shellcheck disable=SC1091
+  source "${activate}" "${A5_PY_ENV}" >"${WORKSPACE}/conda_activate.log" 2>&1
+  status=$?
+  set -e
+  set -u
+  tee -a "${WORKSPACE}/run_test.log" <"${WORKSPACE}/conda_activate.log"
+  rm -f "${WORKSPACE}/conda_activate.log"
+  if [ "${status}" -ne 0 ]; then
+    echo "activate ${A5_PY_ENV} failed, exit=${status}" | tee -a "${WORKSPACE}/run_test.log"
+    exit 1
+  fi
+  hash -r
+  echo "A5 smoke python: $(command -v python3) ($(python3 --version 2>&1))" | tee -a "${WORKSPACE}/run_test.log"
+}
+
+select_a5_devices() {
+  local ids=()
+  local id
+  local status
+  local list_file="${WORKSPACE}/npu_smi_info_l.txt"
+  set +e
+  npu-smi info -l 2>&1 | tee -a "${WORKSPACE}/run_test.log" >"${list_file}"
+  status=${PIPESTATUS[0]}
+  set -e
+  if [ "${status}" -ne 0 ]; then
+    echo "Call api:npu-smi info -l failed, exit=${status}" | tee -a "${WORKSPACE}/run_test.log"
+    rm -f "${list_file}"
+    exit 1
+  fi
+  while read -r id; do
+    ids+=("${id}")
+  done < <(awk -F: '/NPU ID/ {gsub(/[[:space:]]/, "", $2); if ($2 ~ /^[0-9]+$/) print $2}' "${list_file}")
+  rm -f "${list_file}"
+  local npu_count="${#ids[@]}"
+  if [ "${npu_count}" -lt 2 ]; then
+    echo "A5 ub_ctp smoke needs >= 2 NPUs, found ${npu_count}" | tee -a "${WORKSPACE}/run_test.log"
+    exit 1
+  fi
+  export ASCEND_RT_VISIBLE_DEVICES="${ids[0]},${ids[1]}"
+  echo "A5 ub_ctp smoke uses ASCEND_RT_VISIBLE_DEVICES=${ASCEND_RT_VISIBLE_DEVICES}" | tee -a "${WORKSPACE}/run_test.log"
+}
+
+print_npu_smi() {
+  local when="$1"
+  local status
+  echo "===== npu-smi info ${when} =====" | tee -a "${WORKSPACE}/run_test.log"
+  set +e
+  npu-smi info 2>&1 | tee -a "${WORKSPACE}/run_test.log"
+  status=${PIPESTATUS[0]}
+  set -e
+  echo "npu-smi info ${when} exit=${status}" | tee -a "${WORKSPACE}/run_test.log"
+  return 0
+}
+
+run_a5_smoke() {
+  local script="${WORKSPACE}/${A5_SMOKE_SCRIPT}"
+  local status
+  if [ ! -f "${script}" ]; then
+    echo "A5 smoke script not found: ${script}" | tee -a "${WORKSPACE}/run_test.log"
+    return 1
+  fi
+  set +e
+  python3 "${script}" 2>&1 | tee -a "${WORKSPACE}/run_test.log"
+  status=${PIPESTATUS[0]}
+  set -e
+  return "${status}"
+}
+
 # ==============================
-# 运行测试
+# 运行测试。成功标记只由用例打印，shell 只检索 run_test.log。
 # ==============================
-# A5 冒烟用例暂未接入，先留空。接入时在此处执行用例并将输出 tee 到 ${WORKSPACE}/run_test.log，
-# 成功标记须仅由用例输出产生，并在下方"检查测试结果"段按 pre_smoke.sh 的 if/else + exit 1 形式判定。
-log "A5 smoke test cases not ready yet, skip running ..."
+log "run A5 ub_ctp smoke, D2rD then rD2D"
+# 安装脚本会再次 source CANN set_env.sh 并改 PATH。用例开始前再激活，
+# 保证 python3 是 python312，而不是镜像默认解释器。
+activate_a5_python
+python3 -c "import torch, torch_npu, hixl" 2>&1 | tee -a "${WORKSPACE}/run_test.log"
+select_a5_devices
+unset ASCEND_GLOBAL_RESOURCE_CONFIG
+unset ASCEND_LOCAL_COMM_RES
+print_npu_smi "before smoke"
+smoke_status=0
+if ! run_a5_smoke; then
+  smoke_status=1
+fi
+print_npu_smi "after smoke"
 
 # ==============================
 # 检查测试结果。日志在 EXIT 时打包，失败也会上传 slog-<target>-<run>-<time>.tar.gz。
@@ -127,12 +221,9 @@ log "A5 smoke test cases not ready yet, skip running ..."
 log "checking test results ..."
 
 date_time=`date +%Y%m%d`"."`date +%H%M%S`
-# 用例暂未接入，本阶段无可判定的被测对象（set -e 已保证安装链路失败时非零退出）。
-# 接入用例后，成功标记只由用例输出产生，并在此处判定，参考 pre_smoke.sh 的写法：
-#   if grep -w -e "<用例成功标记>" "./run_test.log"; then
-#     echo "$date_time : run test case success"
-#   else
-#     echo "$date_time : run test case failed"
-#     exit 1
-#   fi
-echo "$date_time : A5 smoke framework run success (no test cases yet)"
+if [ "${smoke_status}" -eq 0 ] && grep -w -e "execute e2e success" "./run_test.log"; then
+  echo "$date_time : run test case success"
+else
+  echo "$date_time : run test case failed"
+  exit 1
+fi

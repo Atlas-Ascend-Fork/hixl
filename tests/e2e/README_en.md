@@ -144,6 +144,22 @@ Client Process (devices [0,1,2,3])     Server Process (devices [1,2,3,0])
 └─ engine[3] (dev 3) ──┘               └─ engine[3] (dev 0)
 ```
 
+### 6. A5 ub_ctp smoke (`a5_ub_ctp_smoke.py`)
+
+The standard-card smoke machines cannot auto-generate LocalCommRes yet. This script is only for the A5 pre-smoke job. `pytest tests/e2e` does not collect it.
+
+The script runs `ub_ctp:device` D2rD WRITE and rD2D READ one after another on two visible cards. The transfer size is 4 MiB, split into 64 KiB blocks. Logical device 0 is the initiator and logical device 1 is the target. D2rD requires every byte on the target to be `0xDD`. rD2D requires every byte on the initiator to be `0xCC`. The processes of the two directions do not overlap.
+
+Each card's LocalCommRes is embedded in `tests/e2e/a5_ub_ctp_smoke.py`. The script maps the logical device through `ASCEND_RT_VISIBLE_DEVICES` to a DCMI user id, queries the chip physical id, and selects the device-side ub_ctp fullmesh of smoke-machine cards 0 to 3 with `phyid % 4`. Cards 4 to 7 reuse the same set. Initialization also passes `protocol_desc` `ub_ctp:device`.
+
+`ASCEND_RT_VISIBLE_DEVICES` must contain at least two distinct decimal device ids. On success the script prints `execute e2e success` to stdout. Pre-smoke requires exit code 0 and that same line in `run_test.log`.
+
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=0,1
+source /usr/local/Ascend/cann/set_env.sh
+python3 tests/e2e/a5_ub_ctp_smoke.py
+```
+
 ## Running Tests
 
 ### Basic Usage
@@ -302,6 +318,7 @@ tests/e2e/
 ├── test_dummy_real_shared_mem.py    # Dummy-Real shared memory mode tests
 ├── test_dummy_real_shared_mem_vmm.py # Dummy-Real VMM shared memory mode tests
 ├── test_scale_reconnect.py          # Scale reconnect tests
+├── a5_ub_ctp_smoke.py               # A5 ub_ctp smoke, not collected by pytest
 ├── README.md                        # Chinese documentation
 └── README_en.md                     # This document
 
