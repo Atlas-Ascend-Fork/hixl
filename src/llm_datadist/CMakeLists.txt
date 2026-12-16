@@ -37,8 +37,12 @@ file(GLOB LLM_SRC_LIST
         "${CMAKE_CURRENT_LIST_DIR}/memory/span/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/memory/type/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/memory/util/*.cc"
-        "${HIXL_CODE_DIR}/src/hixl/common/*.cc"
-        "${HIXL_CODE_DIR}/src/hixl/common/tls/*.cc"
+        )
+
+# These process-wide state holders are also linked into cann_hixl through adxl_static.
+list(REMOVE_ITEM LLM_SRC_LIST
+        "${CMAKE_CURRENT_LIST_DIR}/llm_datadist_timer.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/comm_statistic_manager.cc"
         )
 
 add_library(llm_datadist SHARED ${LLM_SRC_LIST})
