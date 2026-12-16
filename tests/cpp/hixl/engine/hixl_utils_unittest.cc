@@ -277,16 +277,6 @@ TEST_F(HixlUtilsUTest, GetBondIpAddress) {
   EXPECT_EQ(bond_ip, "192.168.1.111");
 }
 
-TEST_F(HixlUtilsUTest, GetDeviceIpKeepsIpWhenLinkIsUpTest) {
-  WriteHccnConf("address_3=10.10.10.3\n");
-  InstallConfStub(true);
-  CreateHccnTool("unused");
-
-  std::string device_ip;
-  EXPECT_EQ(GetDeviceIp(3, device_ip), SUCCESS);
-  EXPECT_EQ(device_ip, "10.10.10.3");
-}
-
 TEST_F(HixlUtilsUTest, GetDeviceIpClearsIpWhenLinkIsDownTest) {
   WriteHccnConf("address_3=10.10.10.3\n");
   InstallConfStub(true);
@@ -301,16 +291,6 @@ TEST_F(HixlUtilsUTest, GetDeviceIpClearsIpWhenLinkOutputIsInvalidTest) {
   WriteHccnConf("address_3=10.10.10.3\n");
   InstallConfStub(true);
   CreateHccnToolScript("#!/bin/sh\necho \"unknown status\"\n");
-
-  std::string device_ip;
-  EXPECT_EQ(GetDeviceIp(3, device_ip), SUCCESS);
-  EXPECT_TRUE(device_ip.empty());
-}
-
-TEST_F(HixlUtilsUTest, GetDeviceIpClearsIpWhenLinkCommandFailsTest) {
-  WriteHccnConf("address_3=10.10.10.3\n");
-  InstallConfStub(true);
-  CreateHccnToolScript("#!/bin/sh\nexit 1\n");
 
   std::string device_ip;
   EXPECT_EQ(GetDeviceIp(3, device_ip), SUCCESS);

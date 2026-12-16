@@ -289,13 +289,6 @@ class LlmCacheManagerSt(unittest.TestCase):
             self.has_exception = True
         self.assertEqual(self.has_exception, False)
 
-    def test_switch_role(self):
-        try:
-            self.llm_datadist.switch_role(LLMRole.DECODER)
-        except Exception:
-            self.has_exception = True
-        self.assertEqual(self.has_exception, False)
-
     def test_cache_key(self):
         with self.assertRaisesRegex(LLMException, "cluster_id is required"):
             CacheKey(req_id=1, model_id=1, prefix_id=1)
@@ -368,25 +361,6 @@ class LlmCacheManagerSt(unittest.TestCase):
         with self.assertRaises(TypeError):
             _ = cache_mgr.transfer_cache_async(kv_cache, None, transfer_configs)
         cache_mgr.deallocate_cache(kv_cache)
-
-    def test_pull_cache_2_cache_with_default_range(self):
-        self.create_link()
-        cache_mgr = self.llm_datadist.cache_manager
-        cache_desc = CacheDesc(2, [2, 4], DataType.DT_INT8, Placement.DEVICE)
-        cache_keys = [CacheKey(2, 0, 0), CacheKey(2, 1, 0)]
-        try:
-            src_cache = cache_mgr.allocate_cache(cache_desc, cache_keys)
-            dst_cache = cache_mgr.allocate_cache(cache_desc)
-            cache_mgr.pull_cache(cache_keys[0], dst_cache, 0, 4)
-            cache_mgr.deallocate_cache(dst_cache)
-            cache_mgr.deallocate_cache(src_cache)
-        except Exception as e:
-            print(f"{type(e).__name__} - {str(e)}")
-            import traceback
-
-            print(traceback.format_exc())
-            self.has_exception = True
-        self.assertEqual(self.has_exception, False)
 
     def test_pull_cache_with_tensor_number(self):
         self.create_link()

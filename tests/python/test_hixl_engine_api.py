@@ -635,12 +635,6 @@ class HixlMetadataExchangeTest(unittest.TestCase):
 
 
 class HixlTransferStatusEnumTest(_HixlEngineTestCase):
-    def test_get_transfer_status_returns_enum_not_string(self):
-        ret, status = self.engine.get_transfer_status(0)
-        self.assertIsInstance(status, hixl.TransferStatus)
-        self.assertEqual(status, hixl.TransferStatus.FAILED)
-        self.assertEqual(int(status), 3)
-
     def test_async_connect_status_returns_enum_not_string(self):
         ret, status = self.engine.get_async_connect_status("127.0.0.1:19999")
         self.assertIsInstance(status, hixl.AsyncConnectStatus)

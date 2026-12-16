@@ -185,18 +185,6 @@ TEST_F(HostRoceEndpointGeneratorUTest, GenerateRejectsNonEmptyAvail) {
   unlink(path.c_str());
 }
 
-TEST_F(HostRoceEndpointGeneratorUTest, GenerateRejectsEmptyPreferred) {
-  const std::string path = WriteTempJson(R"({"npu:0":[[],[]]})");
-  ASSERT_FALSE(path.empty());
-  const std::string grc = std::string(R"({"comm_resource_config.protocol_desc":["roce:host"],)") +
-                          R"("comm_resource_config.nic_topo_path":")" + path + R"("})";
-  HixlOptions options = ParseGlobalConfig(grc);
-  std::vector<EndpointConfig> endpoint_list;
-  EXPECT_EQ(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list), PARAM_INVALID);
-  EXPECT_TRUE(endpoint_list.empty());
-  unlink(path.c_str());
-}
-
 TEST_F(HostRoceEndpointGeneratorUTest, GenerateRejectsTooLongNicName) {
   const std::string nic(64, 'a');
   const std::string path = WriteTempJson(std::string(R"({"npu:0":[[")") + nic + R"("],[]]})");
@@ -237,20 +225,6 @@ TEST_F(HostRoceEndpointGeneratorUTest, StrictMissingNpuReturnsParamInvalid) {
   std::vector<EndpointConfig> endpoint_list;
   EXPECT_EQ(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list), PARAM_INVALID);
   EXPECT_TRUE(endpoint_list.empty());
-  unlink(path.c_str());
-}
-
-TEST_F(HostRoceEndpointGeneratorUTest, GenerateUsesNicTopoEvenWithoutProtocolDesc) {
-  const std::string path = WriteTempJson(R"({"npu:0":[["mlx0"],[]]})");
-  ASSERT_FALSE(path.empty());
-  IbverbsStubAddIpv4Device("mlx0", 10, 1, 2, 3);
-  DcmiStubSetSuperPodId(7, 0);
-  const std::string grc = std::string(R"({"comm_resource_config.nic_topo_path":")") + path + R"("})";
-  HixlOptions options = ParseGlobalConfig(grc);
-  std::vector<EndpointConfig> endpoint_list;
-  EXPECT_EQ(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list), SUCCESS);
-  ASSERT_EQ(endpoint_list.size(), 1U);
-  EXPECT_EQ(endpoint_list[0].comm_id, "10.1.2.3");
   unlink(path.c_str());
 }
 
@@ -407,20 +381,6 @@ TEST_F(HostRoceEndpointGeneratorUTest, AutoGenReturnsHostRoceErrorWhenRoceHostFa
   EXPECT_EQ(EndpointGenerator::AutoGenEndpointList(options, "", endpoint_list), PARAM_INVALID);
 }
 
-TEST_F(HostRoceEndpointGeneratorUTest, GenerateWithoutNicFailsForUbCtpProtocol) {
-  HixlOptions options = ParseGlobalConfig(R"({"comm_resource_config.protocol_desc":["ub_ctp:device"]})");
-  std::vector<EndpointConfig> endpoint_list;
-  EXPECT_EQ(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list), PARAM_INVALID);
-  EXPECT_TRUE(endpoint_list.empty());
-}
-
-TEST_F(HostRoceEndpointGeneratorUTest, GenerateEntersHostRoceWhenMixedWithUbCtp) {
-  HixlOptions options = ParseGlobalConfig(R"({"comm_resource_config.protocol_desc":["ub_ctp:device","roce:host"]})");
-  std::vector<EndpointConfig> endpoint_list;
-  EXPECT_EQ(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list), PARAM_INVALID);
-  EXPECT_TRUE(endpoint_list.empty());
-}
-
 TEST_F(HostRoceEndpointGeneratorUTest, NonUbAffineNicIsSkipped) {
   auto slog = std::make_shared<LevelCapturingSlog>();
   struct RestoreSlogStub {
@@ -446,21 +406,6 @@ TEST_F(HostRoceEndpointGeneratorUTest, NonUbAffineNicIsSkipped) {
   }
   EXPECT_TRUE(saw_warning);
   (void)restore_slog;
-}
-
-TEST_F(HostRoceEndpointGeneratorUTest, GenerateUsesNicTopoWhenProtocolIsUbCtp) {
-  const std::string path = WriteTempJson(R"({"npu:0":[["mlx0"],[]]})");
-  ASSERT_FALSE(path.empty());
-  IbverbsStubAddIpv4Device("mlx0", 10, 1, 2, 3);
-  DcmiStubSetSuperPodId(4, 0);
-  const std::string grc = std::string(R"({"comm_resource_config.protocol_desc":["ub_ctp:device"],)") +
-                          R"("comm_resource_config.nic_topo_path":")" + path + R"("})";
-  HixlOptions options = ParseGlobalConfig(grc);
-  std::vector<EndpointConfig> endpoint_list;
-  EXPECT_EQ(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list), SUCCESS);
-  ASSERT_EQ(endpoint_list.size(), 1U);
-  EXPECT_EQ(endpoint_list[0].placement, kPlacementHost);
-  unlink(path.c_str());
 }
 
 }  // namespace

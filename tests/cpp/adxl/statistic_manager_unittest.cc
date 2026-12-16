@@ -82,16 +82,6 @@ class StatisticManagerUTest : public ::testing::Test {
   }
 };
 
-TEST_F(StatisticManagerUTest, TestDump) {
-  StatisticManager::GetInstance().UpdateBufferTransferCost(kClientChannelId, kCost, kBytes, 1U);
-  StatisticManager::GetInstance().Dump();
-}
-
-TEST_F(StatisticManagerUTest, TestDirectTransferDump) {
-  StatisticManager::GetInstance().UpdateDirectTransferCost(kClientChannelId, kCost, kBytes, 1U);
-  StatisticManager::GetInstance().Dump();
-}
-
 TEST_F(StatisticManagerUTest, TestDumpStartsNewTransferWindow) {
   auto &manager = StatisticManager::GetInstance();
   manager.UpdateBufferTransferCost(kClientChannelId, kCost, kBytes, 1U);

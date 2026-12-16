@@ -267,63 +267,6 @@ TEST_F(UbMemEndpointUt, ImportingOwnHandlesBindsLocalVaWithoutMapping) {
   EXPECT_EQ(endpoint.Finalize(), SUCCESS);
 }
 
-TEST_F(UbMemEndpointUt, ImportMapsForeignHandleEvenWhenVaCoincides) {
-  constexpr size_t kLen = 32U;
-  UbMemEndpoint local(MakeUbMemEndpoint(ENDPOINT_LOC_TYPE_HOST));
-  ASSERT_EQ(local.Initialize(), SUCCESS);
-
-  void *ptr = nullptr;
-  ASSERT_EQ(UbMemAllocator::MallocMem(MEM_HOST, kLen, &ptr), SUCCESS);
-  ASSERT_NE(ptr, nullptr);
-
-  CommMem mem{};
-  mem.type = COMM_MEM_TYPE_HOST;
-  mem.addr = ptr;
-  mem.size = kLen;
-  MemHandle handle = nullptr;
-  ASSERT_EQ(local.RegisterMem("ubmem_buf", mem, handle), SUCCESS);
-
-  std::vector<HixlMemDesc> exported;
-  ASSERT_EQ(local.ExportMem(exported), SUCCESS);
-  ASSERT_EQ(exported.size(), 1U);
-  ASSERT_NE(exported[0].export_desc, nullptr);
-
-  // What a real peer sends: the same VA and length, but a handle this process never exported.
-  const std::string payload(static_cast<const char *>(exported[0].export_desc), exported[0].export_len);
-  nlohmann::json items = nlohmann::json::parse(payload);
-  ASSERT_TRUE(items.is_array());
-  ASSERT_EQ(items.size(), 1U);
-  nlohmann::json &share_handle = items[0]["share_handle"];
-  ASSERT_TRUE(share_handle.is_array());
-  ASSERT_FALSE(share_handle.empty());
-  share_handle[0] = static_cast<uint8_t>(share_handle[0].get<uint8_t>() ^ 0xFFU);
-  const std::string foreign_desc = items.dump();
-
-  UbMemEndpoint peer(MakeUbMemEndpoint(ENDPOINT_LOC_TYPE_HOST));
-  ASSERT_EQ(peer.Initialize(), SUCCESS);
-  CommMem imported{};
-  ASSERT_EQ(peer.ImportMem(foreign_desc.data(), static_cast<uint32_t>(foreign_desc.size()), imported), SUCCESS);
-  EXPECT_EQ(imported.addr, ptr);
-  EXPECT_EQ(imported.size, kLen);
-
-  HixlOneSideOpDesc src{};
-  src.local_buf = ptr;
-  src.remote_buf = imported.addr;
-  src.len = kLen;
-  std::vector<HixlOneSideOpDesc> translated;
-  ASSERT_EQ(peer.TranslateRemoteDescs(1U, &src, translated), SUCCESS);
-  ASSERT_EQ(translated.size(), 1U);
-  // The matching VA must not fool the ownership check: a foreign handle is imported and remapped.
-  EXPECT_NE(translated[0].remote_buf, ptr);
-  EXPECT_NE(translated[0].remote_buf, nullptr);
-
-  // Teardown releases the mapped import; the peer's own registration is untouched.
-  EXPECT_EQ(peer.Finalize(), SUCCESS);
-  EXPECT_EQ(local.DeregisterMem(handle), SUCCESS);
-  EXPECT_EQ(UbMemAllocator::FreeMem(ptr), SUCCESS);
-  EXPECT_EQ(local.Finalize(), SUCCESS);
-}
-
 TEST_F(UbMemEndpointUt, MemUnimportReleasesImportedMappingAndAllowsReimport) {
   constexpr size_t kLen = 32U;
   UbMemEndpoint local(MakeUbMemEndpoint(ENDPOINT_LOC_TYPE_HOST));

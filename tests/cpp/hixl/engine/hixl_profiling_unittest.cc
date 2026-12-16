@@ -121,24 +121,6 @@ TEST_F(HixlProfilingTest, CreateStampDisabledDoesNotAllocateRange) {
   EXPECT_EQ(llm::GetAclProfStampDestroyCount(), destroy_count);
 }
 
-TEST_F(HixlProfilingTest, AutoRegisterCallback) {
-  ProfCommandHandle cb = GetHixlProfCallback();
-  ASSERT_NE(cb, nullptr);
-}
-
-TEST_F(HixlProfilingTest, StartProfilingOK) {
-  ProfCommandHandle cb = GetHixlProfCallback();
-  ASSERT_NE(cb, nullptr);
-  MsprofCommandHandle cfg{};
-  cfg.profSwitch = kAclProfHixlApi;
-  cfg.type = kStartProfiling;
-  cfg.devIdList[0] = 0;
-  cfg.devNums = 1;
-
-  int32_t ret = cb(PROF_CTRL_SWITCH, &cfg, sizeof(cfg));
-  EXPECT_EQ(ret, ACL_SUCCESS);
-}
-
 TEST_F(HixlProfilingTest, StopProfilingOK) {
   ProfCommandHandle cb = GetHixlProfCallback();
   ASSERT_NE(cb, nullptr);

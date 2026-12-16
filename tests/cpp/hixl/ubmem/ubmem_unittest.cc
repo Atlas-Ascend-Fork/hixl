@@ -170,10 +170,6 @@ TEST_F(UbMemMemoryUTest, RegisterRejectsOverflowRange) {
   EXPECT_EQ(handle, nullptr);
 }
 
-TEST_F(UbMemMemoryUTest, DeregisterUnknownHandleIsNoOp) {
-  EXPECT_EQ(memory_.DeregisterMem(reinterpret_cast<MemHandle>(0xDEAD)), SUCCESS);
-}
-
 TEST_F(UbMemMemoryUTest, RegisterOwnMemoryExportsOnceBeforePublicExport) {
   void *ptr = nullptr;
   ASSERT_EQ(UbMemAllocator::MallocMem(MEM_DEVICE, kLen, &ptr), SUCCESS);

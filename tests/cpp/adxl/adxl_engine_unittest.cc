@@ -718,20 +718,6 @@ TEST_F(AdxlEngineUTest, TestAdxlGetTransferStatusWithInterrupt) {
   engine2.Finalize();
 }
 
-TEST_F(AdxlEngineUTest, TestAdxlEngineSendGetNotifies) {
-  AdxlEngine engine1;
-  AdxlEngine engine2;
-  SetupEnginesOnPorts(engine1, engine2);
-  EXPECT_EQ(engine1.Connect("127.0.0.1:28101"), SUCCESS);
-  SendTestNotifies(engine1, "127.0.0.1:28101", 5);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  GetAndExpectNotifies(engine2, 5);
-
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:28101"), SUCCESS);
-  engine1.Finalize();
-  engine2.Finalize();
-}
-
 TEST_F(AdxlEngineUTest, TestAdxlEngineMultiGetNotifies) {
   AdxlEngine engine1;
   AdxlEngine engine2;

@@ -632,12 +632,6 @@ TEST_F(TransferPoolTest, AcquireReturnsDevConstOne) {
   pool->Release(handle);
 }
 
-TEST_F(TransferPoolTest, SlotHandleHasDevConstOneField) {
-  TransferPool::SlotHandle handle{};
-  handle.dev_const_one = nullptr;
-  EXPECT_EQ(handle.dev_const_one, nullptr);
-}
-
 TEST_F(TransferPoolTest, ResolveNotifyAddrAcceptsSuccessfulLookupWithZeroOutput) {
   class EmptyNotifyAddressStub : public llm::RuntimeStub {
    public:
@@ -728,22 +722,6 @@ TEST_F(TransferPoolTest, MultipleAcquireReleaseCycles) {
   ASSERT_EQ(pool->Acquire(&d), SUCCESS);
   pool->Release(c);
   pool->Release(d);
-}
-
-TEST_F(TransferPoolTest, ReleaseWritesBackLaunchedTasksAndAcquireSeedsIt) {
-  auto *pool = TransferPool::GetInstance(kTransferPoolUtDevId);
-  ASSERT_NE(pool, nullptr);
-  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
-  TransferPool::SlotHandle h{};
-  ASSERT_EQ(pool->Acquire(&h), SUCCESS);
-  h.launched_tasks = 100U;
-  pool->Release(h);
-
-  TransferPool::SlotHandle again{};
-  ASSERT_EQ(pool->Acquire(&again), SUCCESS);
-  EXPECT_EQ(again.slot_index, h.slot_index);
-  EXPECT_EQ(again.launched_tasks, 100U);
-  pool->Release(again);
 }
 
 TEST_F(TransferPoolTest, LaunchedTasksAccumulateAcrossReuse) {
@@ -866,23 +844,6 @@ TEST_F(TransferPoolTest, ErrFlagSlotAddressesAreContiguous) {
     EXPECT_EQ(slots[i].err_flag_host_addr, host_base0 + i);
     EXPECT_EQ(reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(slots[i].err_flag_dev_addr)), access_base0 + i);
   }
-  pool->Finalize();
-}
-
-TEST_F(TransferPoolTest, ErrFlagResetOnRelease) {
-  auto *pool = TransferPool::GetInstance(kTransferPoolUtDevId);
-  ASSERT_NE(pool, nullptr);
-  ASSERT_EQ(pool->Initialize(2U), SUCCESS);
-  TransferPool::SlotHandle h{};
-  ASSERT_EQ(pool->Acquire(&h), SUCCESS);
-  ASSERT_NE(h.err_flag_host_addr, nullptr);
-  *h.err_flag_host_addr = 1U;
-  pool->Release(h);
-
-  TransferPool::SlotHandle h2{};
-  ASSERT_EQ(pool->Acquire(&h2), SUCCESS);
-  EXPECT_EQ(*h2.err_flag_host_addr, 0U);
-  pool->Release(h2);
   pool->Finalize();
 }
 

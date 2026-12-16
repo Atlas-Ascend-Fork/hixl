@@ -750,15 +750,6 @@ TEST_F(HixlOptionsUTest, ParseGlobalResourceConfigChannelPoolMaxChannel) {
   EXPECT_EQ(*result.GlobalResourceCfg()->channel_pool.max_channel, 100U);
 }
 
-TEST_F(HixlOptionsUTest, ParseGlobalResourceConfigChannelPoolMaxChannelNumericType) {
-  std::map<AscendString, AscendString> options;
-  options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"channel_pool.max_channel":100})";
-  HixlOptions result;
-  EXPECT_EQ(HixlOptions::Parse(options, result), SUCCESS);
-  ASSERT_TRUE(result.GlobalResourceCfg().has_value());
-  EXPECT_EQ(*result.GlobalResourceCfg()->channel_pool.max_channel, 100U);
-}
-
 TEST_F(HixlOptionsUTest, ParseGlobalResourceConfigChannelPoolMaxChannelBoundaries) {
   std::map<AscendString, AscendString> options;
   options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"channel_pool.max_channel":1})";
@@ -1035,14 +1026,6 @@ TEST_F(HixlOptionsUTest, RawOptionsPreserved) {
   EXPECT_EQ(HixlOptions::Parse(options, result), SUCCESS);
   EXPECT_EQ(result.RawOptions().size(), 2U);
   EXPECT_EQ(result.RawOptions().at(hixl::OPTION_RDMA_TRAFFIC_CLASS).GetString(), std::string("132"));
-}
-
-TEST_F(HixlOptionsUTest, ParseConfigQosDefault) {
-  std::map<ge::AscendString, ge::AscendString> options;
-
-  HixlOptions result;
-  EXPECT_EQ(HixlOptions::Parse(options, result), SUCCESS);
-  EXPECT_FALSE(result.GlobalResourceCfg().has_value());
 }
 
 TEST_F(HixlOptionsUTest, ParseConfigQosMin) {

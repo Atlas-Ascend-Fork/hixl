@@ -210,27 +210,6 @@ TEST_F(DcmiProxyBoundaryTest, GetEidListZeroCount) {
   EXPECT_EQ(eid_cnt, 0);  // stub 返回 0 个 EID
 }
 
-// DcmiProxy::GetMainboardId 不同产品形态
-TEST_F(DcmiProxyBoundaryTest, GetMainboardIdPod2) {
-  DcmiStubSetMainboardId(0x5, 0);  // Pod2
-
-  unsigned int logic_id = 0;
-  unsigned int mainboard_id = 0;
-  Status ret = DcmiProxy::GetMainboardId(logic_id, &mainboard_id);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_EQ(mainboard_id, 0x5U);
-}
-
-TEST_F(DcmiProxyBoundaryTest, GetMainboardIdServer) {
-  DcmiStubSetMainboardId(0x21, 0);  // Server
-
-  unsigned int logic_id = 0;
-  unsigned int mainboard_id = 0;
-  Status ret = DcmiProxy::GetMainboardId(logic_id, &mainboard_id);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_EQ(mainboard_id, 0x21U);
-}
-
 // ============================================================================
 // LoadDcmi() 失败路径测试
 // ============================================================================

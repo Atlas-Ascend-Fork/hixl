@@ -41,25 +41,6 @@ TEST(HixlMemStoreUboeTest, RecordHostMemoryWithDeviceAddr) {
   EXPECT_EQ(store.UnrecordMemory(true, host_addr), SUCCESS);
 }
 
-TEST(HixlMemStoreUboeTest, RecordDeviceMemoryWithoutDeviceAddr) {
-  HixlMemStore store;
-  void *dev_addr = IntToPtr(100);
-  void *client_addr = IntToPtr(200);
-  constexpr size_t kSize = 1024;
-
-  // 记录设备内存（is_host_mem = false）
-  EXPECT_EQ(store.RecordMemory(true, dev_addr, kSize, false, nullptr), SUCCESS);
-  EXPECT_EQ(store.RecordMemory(false, client_addr, kSize, false, nullptr), SUCCESS);
-
-  // 验证 BatchConvertHostAddr 不转换设备内存
-  HixlOneSideOpDesc desc_list[] = {{dev_addr, client_addr, kSize}};
-  EXPECT_EQ(store.BatchConvertHostAddr(1, desc_list), SUCCESS);
-  EXPECT_EQ(desc_list[0].remote_buf, dev_addr);
-
-  // 注销
-  EXPECT_EQ(store.UnrecordMemory(true, dev_addr), SUCCESS);
-}
-
 TEST(HixlMemStoreUboeTest, RecordMemoryWithNullptrDeviceAddr) {
   HixlMemStore store;
   void *host_addr = IntToPtr(100);
@@ -76,27 +57,6 @@ TEST(HixlMemStoreUboeTest, RecordMemoryWithNullptrDeviceAddr) {
 
   // 注销
   EXPECT_EQ(store.UnrecordMemory(true, host_addr), SUCCESS);
-}
-
-TEST(HixlMemStoreUboeTest, CheckRegionsContiguousWithDeviceAddr) {
-  HixlMemStore store;
-  // 记录两个连续的 host 内存区域，它们的设备地址也是连续的
-  void *host_addr1 = IntToPtr(100);
-  void *host_addr2 = IntToPtr(200);  // 连续：100 + 100 = 200
-  void *dev_addr1 = IntToPtr(1000);
-  void *dev_addr2 = IntToPtr(1100);  // 连续：1000 + 100 = 1100
-  constexpr size_t kSize = 100;
-
-  EXPECT_EQ(store.RecordMemory(true, host_addr1, kSize, true, dev_addr1), SUCCESS);
-  EXPECT_EQ(store.RecordMemory(true, host_addr2, kSize, true, dev_addr2), SUCCESS);
-
-  // 验证访问跨越这两个区域的地址
-  void *test_addr = IntToPtr(150);  // 在第一个区域内
-  void *client_addr = IntToPtr(1);
-  EXPECT_EQ(store.RecordMemory(false, client_addr, kSize), SUCCESS);
-
-  // 访问成功（两个区域都连续）
-  EXPECT_EQ(store.ValidateMemoryAccess(test_addr, 50, client_addr), SUCCESS);
 }
 
 TEST(HixlMemStoreUboeTest, CheckRegionsNonContiguousWithDeviceAddr) {

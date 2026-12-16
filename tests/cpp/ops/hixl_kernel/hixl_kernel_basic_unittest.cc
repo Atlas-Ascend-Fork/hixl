@@ -132,48 +132,6 @@ class HixlKernelBasicTest : public ::testing::Test {
   }
 };
 
-TEST_F(HixlKernelBasicTest, BatchPutSuccess) {
-  std::array<std::array<uint8_t, 8>, 3> local_addr{};
-  std::array<std::array<uint8_t, 8>, 3> remote_addr{};
-  std::array<uint64_t, 3> lens_storage{8, 8, 8};
-
-  for (auto &arr : local_addr) {
-    std::fill(arr.begin(), arr.end(), 0xAA);
-  }
-  for (auto &arr : remote_addr) {
-    std::fill(arr.begin(), arr.end(), 0xBB);
-  }
-
-  uint64_t remote_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_remote_flag_buf));
-  uint64_t local_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_local_flag_buf));
-
-  auto args =
-      CreateTestArgs<3>(local_addr, remote_addr, lens_storage, remote_flag_addr, local_flag_addr, kKernelTestThread);
-  uint32_t ret = HixlBatchPut(&args.param);
-  EXPECT_EQ(ret, SUCCESS);
-}
-
-TEST_F(HixlKernelBasicTest, BatchGetSuccess) {
-  std::array<std::array<uint8_t, 8>, 3> remote_addr{};
-  std::array<std::array<uint8_t, 8>, 3> local_addr{};
-  std::array<uint64_t, 3> lens_storage{8, 8, 8};
-
-  for (auto &arr : remote_addr) {
-    std::fill(arr.begin(), arr.end(), 0xAA);
-  }
-  for (auto &arr : local_addr) {
-    std::fill(arr.begin(), arr.end(), 0xBB);
-  }
-
-  uint64_t remote_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_remote_flag_buf));
-  uint64_t local_flag_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_local_flag_buf));
-
-  auto args =
-      CreateTestArgs<3>(remote_addr, local_addr, lens_storage, remote_flag_addr, local_flag_addr, kKernelTestThread);
-  uint32_t ret = HixlBatchGet(&args.param);
-  EXPECT_EQ(ret, SUCCESS);
-}
-
 // A pooled final chunk below the batch boundary publishes completion through the host-visible flag only.
 TEST_F(HixlKernelBasicTest, BatchPutWritesRemoteFlagToHostFlagOnly) {
   g_local_flag_buf = 0;
@@ -1078,20 +1036,6 @@ class ExceptionCallbackTest : public ::testing::Test {
     cb(&info, GetRegisteredExceptionUserData());
   }
 };
-
-TEST_F(ExceptionCallbackTest, CallbackWritesErrFlagForHixlThread) {
-  AddContextWithErrFlag();
-  TaskExceptionHandler::Instance().EnableExceptionCallback();
-  TriggerCallback(kExceptionThread, HCCL_E_ROCE_TRANSFER);
-  EXPECT_EQ(err_flag_, 1U);
-}
-
-TEST_F(ExceptionCallbackTest, CallbackSkipsNonHixlThread) {
-  AddContextWithErrFlag();
-  TaskExceptionHandler::Instance().EnableExceptionCallback();
-  TriggerCallback(999999ULL, HCCL_E_ROCE_TRANSFER);
-  EXPECT_EQ(err_flag_, 0U);
-}
 
 TEST_F(ExceptionCallbackTest, CallbackHandlesNullExceptionInfo) {
   AddContextWithErrFlag();

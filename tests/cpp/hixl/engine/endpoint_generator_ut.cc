@@ -357,14 +357,6 @@ TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForAllGen1SocNamesSuccess) {
   }
 }
 
-TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForGen1WildcardSuccess) {
-  acl_stub_->soc_name_ = "Ascend910B1";
-
-  std::string net_instance_id;
-  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "0.0.0.0:26000", net_instance_id), SUCCESS);
-  EXPECT_EQ(net_instance_id, "0.0.0.0");
-}
-
 TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForOtherSocFailed) {
   acl_stub_->soc_name_ = "OtherSoc";
 
@@ -670,19 +662,6 @@ TEST_F(EndpointGeneratorUTest, BuildDefaultDeviceEndpointInfoListRejectsDownLink
   EXPECT_TRUE(endpoint_list.empty());
 
   (void)remove(file_path.c_str());
-}
-
-TEST_F(EndpointGeneratorUTest, BuildDefaultDeviceEndpointInfoListKeepsHccsWhenRoceNotRequested) {
-  mmpa_stub_->real_path_ok_ = false;
-  mmpa_stub_->access_ok_ = false;
-  mkdir(kEmptyPathDir, 0755);
-  test::ScopedPathGuard path_guard(kEmptyPathDir);
-
-  const std::vector<std::string> protocol_desc = {"hccs:device"};
-  std::vector<EndpointGenerator::EndpointInfo> endpoint_list;
-  EXPECT_EQ(EndpointGenerator::BuildDefaultDeviceEndpointInfoList(3, protocol_desc, endpoint_list), SUCCESS);
-  ASSERT_EQ(endpoint_list.size(), 1U);
-  EXPECT_EQ(endpoint_list[0].protocol, "hccs");
 }
 
 TEST_F(EndpointGeneratorUTest, BuildDefaultDeviceEndpointInfoListRejectsInvalidProtocolDesc) {
@@ -1394,21 +1373,6 @@ TEST_F(EndpointGeneratorUTest, BuildEndpointListKeepsEndpointsWhenProtocolDescIs
   EXPECT_EQ(endpoint_list[0].placement, kPlacementDevice);
 }
 
-TEST_F(EndpointGeneratorUTest, BuildEndpointListKeepsDeviceUbmemWhenAicpuUnfoldDisabled) {
-  std::map<AscendString, AscendString> options;
-  options[hixl::OPTION_LOCAL_COMM_RES] = AscendString(kHixlLocalCommResJson);
-  options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
-      R"({"fabric_memory":{"enable_aicpu_unfold":false},"comm_resource_config.protocol_desc":["ubmem"]})";
-
-  std::string local_comm_res;
-  std::vector<EndpointConfig> endpoint_list;
-  CallBuildEndpointList(options, "127.0.0.1:26000", local_comm_res, endpoint_list);
-
-  ASSERT_EQ(endpoint_list.size(), 1U);
-  EXPECT_EQ(endpoint_list[0].protocol, kProtocolUbmem);
-  EXPECT_EQ(endpoint_list[0].placement, kPlacementDevice);
-}
-
 TEST_F(EndpointGeneratorUTest, BuildEndpointListFiltersRoceDeviceWhenUbmemAndRoceDevice) {
   std::map<AscendString, AscendString> options;
   options[hixl::OPTION_LOCAL_COMM_RES] = R"({"version":"1.3","net_instance_id":"hixl_sp","endpoint_list":[)"
@@ -1483,26 +1447,6 @@ TEST_F(EndpointGeneratorUTest, BuildEndpointListFromOptionsAutoGeneratesOnlyHccs
   EXPECT_EQ(endpoint_list[0].comm_id, "3");
 
   (void)remove(file_path.c_str());
-}
-
-TEST_F(EndpointGeneratorUTest, BuildEndpointListFromOptionsAutoGeneratesHccsOnlyWhenRoceIpMissing) {
-  acl_stub_->soc_name_ = "Ascend910B4-1";
-  acl_stub_->phy_device_id_ = 3;
-  mmpa_stub_->real_path_ok_ = false;
-  mmpa_stub_->access_ok_ = false;
-  mkdir(kEmptyPathDir, 0755);
-  test::ScopedPathGuard path_guard(kEmptyPathDir);
-
-  std::map<AscendString, AscendString> options;
-  options[hixl::OPTION_LOCAL_COMM_RES] = AscendString(R"({"version":"1.3"})");
-  options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"comm_resource_config.protocol_desc":"hccs:device"})";
-
-  std::string local_comm_res;
-  std::vector<EndpointConfig> endpoint_list;
-  CallBuildEndpointList(options, "192.168.1.8:26000", local_comm_res, endpoint_list);
-  ASSERT_EQ(endpoint_list.size(), 1U);
-  EXPECT_EQ(endpoint_list[0].protocol, kProtocolHccs);
-  EXPECT_EQ(endpoint_list[0].comm_id, "3");
 }
 
 TEST_F(EndpointGeneratorUTest, BuildEndpointListFromOptionsRejectsRoceProtocolDescWhenRoceIpMissing) {

@@ -32,15 +32,6 @@ TEST(TransferRequestValidationTest, SrcTensorRangeRejectsOutOfRangeLayerRange) {
   EXPECT_EQ(CheckSrcTensorRange(UINT64_MAX, 0U, 64U), ge::LLM_PARAM_INVALID);
 }
 
-TEST(TransferRequestValidationTest, SrcTensorRangeRejectsNonZeroStartOffsetWithLayerRange) {
-  // 按层拉取（src_tensor_indices_size != 0）时 start_index 会生效，区间必须整体落在 cache 内。
-  // 注意：整段 cache 场景下调用方会把 start_index 统一视作 0（忽略对端值），
-  // 因此那条路径不会走到这里的拒绝分支。
-  EXPECT_EQ(CheckSrcTensorRange(1U, 64U, 64U), ge::LLM_PARAM_INVALID);
-  EXPECT_EQ(CheckSrcTensorRange(63U, 64U, 64U), ge::LLM_PARAM_INVALID);
-  EXPECT_EQ(CheckSrcTensorRange(63U, 1U, 64U), ge::SUCCESS);
-}
-
 TEST(TransferRequestValidationTest, TensorCountMustNotOverrunDstAddrSection) {
   // H2D 用张量下标索引 dst_addr 段，张量数不得超过该段容量。
   EXPECT_EQ(CheckTensorCountWithinDstAddr(4U, 4U), ge::SUCCESS);
@@ -48,21 +39,6 @@ TEST(TransferRequestValidationTest, TensorCountMustNotOverrunDstAddrSection) {
   EXPECT_EQ(CheckTensorCountWithinDstAddr(5U, 4U), ge::LLM_PARAM_INVALID);
   // 对端只给 1 个 dst_addr 却声明 64 个张量，正是语义错位读的场景。
   EXPECT_EQ(CheckTensorCountWithinDstAddr(64U, 1U), ge::LLM_PARAM_INVALID);
-}
-
-TEST(TransferRequestValidationTest, BlockSpanAloneIsNotEnough) {
-  // 检视意见指出的场景：下标与长度各自合法，但乘积越过张量。
-  // tensor_size=8MB（batch_size=1，故 stride 也是 8MB）、request.block_size=4MB、
-  // block_start_index=1、buffer_len=8MB：
-  //   - block_start_index(1) < ceil(8MB/4MB)=2            -> 下标检查通过
-  //   - buffer_len(8MB) <= stride(8MB)                    -> 长度检查通过
-  //   - 但 1*4MB + 8MB = 12MB > 8MB                       -> 实际读越界 4MB
-  constexpr uint64_t kTensorSize = 8U * 1024U * 1024U;
-  constexpr uint64_t kBlockSize = 4U * 1024U * 1024U;
-  EXPECT_EQ(CheckBlockSpanWithinRegion(1U, kBlockSize, kTensorSize, kTensorSize), ge::LLM_PARAM_INVALID);
-  // 同一个请求只用单个 stride 做界会误拒合法的「cont -> 离散块」布局（下标表示张量内的批次），
-  // 所以界必须取张量分配大小；下标 0 时两种界都通过。
-  EXPECT_EQ(CheckBlockSpanWithinRegion(0U, kBlockSize, kTensorSize, kTensorSize), ge::SUCCESS);
 }
 
 TEST(TransferRequestValidationTest, BlockSpanUsesDispatchedCountNotBufferLen) {

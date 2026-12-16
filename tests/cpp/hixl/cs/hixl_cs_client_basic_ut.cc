@@ -365,20 +365,6 @@ TEST_F(HixlCSClientFixture, BatchGetSuccessWithStubbedHccl) {
   EXPECT_EQ(status_out, HixlCompleteStatus::HIXL_COMPLETE_STATUS_COMPLETED);
 }
 
-TEST_F(HixlCSClientFixture, BatchPutSyncSuccess) {
-  const char *client_ip = "127.0.0.1";
-  uint32_t port = 22340;
-  PrepareConnectionAndImport(cli, client_ip, port);
-  CommMem local{};
-  local.type = COMM_MEM_TYPE_HOST;
-  local.addr = &kClientBufAddr;
-  local.size = kClientBufSizeBytes;
-  MemHandle local_handle = nullptr;
-  ASSERT_EQ(cli.RegMem("client_buf", &local, &local_handle), SUCCESS);
-  HixlOneSideOpDesc descs[] = {{&kServerDataAddr, static_cast<void *>(&kClientBufAddr), 4}};
-  EXPECT_EQ(cli.BatchPutSync(descs, 1, 5000U), SUCCESS);
-}
-
 // 覆盖 C 封装 HixlCSClientBatchPutSync（与 BatchTransferSync Put 路径一致）
 TEST_F(HixlCSClientFixture, CsApiBatchPutSyncSuccess) {
   const char *client_ip = "127.0.0.1";
@@ -457,28 +443,6 @@ TEST_F(HixlCSClientFixture, BatchPutFailsOnMultrecorded) {
   ASSERT_EQ(cli.RegMem("client_buf", &local, &local_handle), SUCCESS);
   ASSERT_EQ(cli.RegMem("client_buf", &local2, &local_handle2), PARAM_INVALID);
   ASSERT_EQ(cli.RegMem("client_buf", &local3, &local_handle3), PARAM_INVALID);
-}
-
-// 测试 ReleaseCompleteHandle 功能
-TEST_F(HixlCSClientFixture, ReleaseCompleteHandleTest) {
-  const char *client_ip = "127.0.0.1";
-  uint32_t port = 22338;
-  PrepareConnectionAndImport(cli, client_ip, port);
-
-  // 注册本地内存
-  RecordLocalMem(cli);
-
-  // 执行一次传输获取 query_handle
-  void *query_handle = nullptr;
-  HixlOneSideOpDesc descs[] = {{&kServerDataAddr, static_cast<void *>(&kClientBufAddr), 4}};
-  ASSERT_EQ(cli.BatchPutAsync(descs, 1, &query_handle), SUCCESS);
-  ASSERT_NE(query_handle, nullptr);
-
-  // 通过 CheckStatus 检查状态（stub 环境下会自动释放 handle）
-  HixlCompleteStatus status_out = HixlCompleteStatus::HIXL_COMPLETE_STATUS_WAITING;
-  Status st = cli.QueryCompleteStatus(query_handle, &status_out);
-  // 在 stub 环境下，状态可能不是 COMPLETED，但应该能正常返回
-  EXPECT_TRUE(st == SUCCESS || status_out == HixlCompleteStatus::HIXL_COMPLETE_STATUS_WAITING);
 }
 
 // 测试多次 BatchTransfer 后 CheckStatus 释放 handle

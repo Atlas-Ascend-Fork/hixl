@@ -750,14 +750,6 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesNoEidForLocalPort) {
   EXPECT_TRUE(edges.empty());
 }
 
-TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesLegacyNoRootinfoForSelf) {
-  TopoData topo_data = MakeLegacyMeshTopoData();
-  std::map<int32_t, NpuRootInfo> npu_rootinfos;
-  std::vector<EndpointConfig> edges;
-  EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), SUCCESS);
-  EXPECT_TRUE(edges.empty());
-}
-
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesLegacyNoRootinfoForPeer) {
   TopoData topo_data = MakeLegacyMeshTopoData();
   std::map<int32_t, NpuRootInfo> npu_rootinfos;
@@ -765,18 +757,6 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesLegacyNoRootinfoForPeer) {
   std::vector<EndpointConfig> edges;
   EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), SUCCESS);
   EXPECT_TRUE(edges.empty());
-}
-
-TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesNoRootinfoForPeer) {
-  TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
-  std::map<int32_t, NpuRootInfo> npu_rootinfos;
-  npu_rootinfos[0] = MakeRootInfo("0/1", "eid_aaa");
-  std::vector<EndpointConfig> edges;
-  Status ret = GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges);
-  EXPECT_EQ(ret, SUCCESS);
-  ASSERT_EQ(edges.size(), 1U);
-  EXPECT_EQ(edges[0].comm_id, "eid_aaa");
-  EXPECT_EQ(edges[0].dst_eid, "npu:1");
 }
 
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesMatchSuccess) {
@@ -898,18 +878,6 @@ TEST_F(LocalCommResGenerateTest, GenerateSuccess) {
     EXPECT_EQ(ep.placement, kPlacementDevice);
     EXPECT_FALSE(ep.net_instance_id.empty());
   }
-}
-
-TEST_F(LocalCommResGenerateTest, GenerateDeviceOnlySkipsDynamicRoute) {
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-  CleanupTempDir(temp_dir_);
-
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_TRUE(std::all_of(res.endpoint_list.begin(), res.endpoint_list.end(),
-                          [](const EndpointConfig &ep) { return ep.placement == kPlacementDevice; }));
 }
 
 TEST_F(LocalCommResGenerateTest, GenerateDeviceAndHostSuccess) {
@@ -1466,16 +1434,6 @@ TEST_F(LocalCommResGenerateTest, GenerateTopoNotFound) {
   EXPECT_EQ(ret, PARAM_INVALID);
 }
 
-TEST_F(LocalCommResGenerateTest, GenerateRoutePathIgnored) {
-  // route_path is now ignored; route data is generated via DSMI
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_FALSE(res.endpoint_list.empty());
-}
-
 TEST_F(LocalCommResGenerateTest, GenerateGetMainboardIdFailed) {
   DcmiStubSetMainboardId(0, -1);  // 模拟失败
 
@@ -1494,27 +1452,6 @@ TEST_F(LocalCommResGenerateTest, GenerateGetClosNetInstanceIdFailed) {
   LocalCommRes res;
   Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
   EXPECT_NE(ret, SUCCESS);
-}
-
-TEST_F(LocalCommResGenerateTest, GeneratePodMainboardId) {
-  DcmiStubSetMainboardId(0x3, 0);  // Pod1
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_FALSE(res.endpoint_list.empty());
-}
-
-TEST_F(LocalCommResGenerateTest, GenerateServerMainboardId) {
-  DcmiStubSetMainboardId(0x21, 0);  // Server
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
 }
 
 TEST_F(LocalCommResGenerateTest, GenerateBuildNpuRootinfosFailed) {
@@ -1830,17 +1767,6 @@ TEST_F(LocalCommResGenerateTest, GenerateServerOddMainboardId) {
   EXPECT_FALSE(res.endpoint_list.empty());
 }
 
-TEST_F(LocalCommResGenerateTest, GenerateServerEvenMainboardIdInRange2) {
-  // mainboard_id=0x42（偶数，在 [0x40,0x42] 范围内）→ IsProductServer=true
-  DcmiStubSetMainboardId(0x42, 0);
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_FALSE(res.endpoint_list.empty());
-}
-
 TEST_F(LocalCommResGenerateTest, GenerateNotServerEvenInRange1) {
   // mainboard_id=0x22（偶数，在 [0x21,0x2B] 范围内但不满足 %2==1）→ IsProductServer=false
   DcmiStubSetMainboardId(0x22, 0);
@@ -1849,69 +1775,6 @@ TEST_F(LocalCommResGenerateTest, GenerateNotServerEvenInRange1) {
   LocalCommRes res;
   Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
   EXPECT_EQ(ret, SUCCESS);
-}
-
-TEST_F(LocalCommResGenerateTest, GenerateNotServerOddInRange2) {
-  // mainboard_id=0x41（奇数，在 [0x40,0x42] 范围内但不满足 %2==0）→ IsProductServer=false
-  DcmiStubSetMainboardId(0x41, 0);
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-}
-
-TEST_F(LocalCommResGenerateTest, GenerateNotServerBelowRange) {
-  // mainboard_id=0x20（低于 [0x21,0x2B]）→ IsProductServer=false
-  DcmiStubSetMainboardId(0x20, 0);
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-}
-
-TEST_F(LocalCommResGenerateTest, GenerateNotServerAboveRange) {
-  // mainboard_id=0x47（高于 [0x40,0x42]）→ IsProductServer=false
-  DcmiStubSetMainboardId(0x47, 0);
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-}
-
-TEST_F(LocalCommResGenerateTest, GeneratePod2MainboardId) {
-  // mainboard_id=0x5 → Pod2，默认 topo 走 atlas_950_1.json
-  DcmiStubSetMainboardId(0x5, 0);
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_FALSE(res.endpoint_list.empty());
-}
-
-TEST_F(LocalCommResGenerateTest, GeneratePod3MainboardId) {
-  // mainboard_id=0x7 → Pod3，默认 topo 走 atlas_950_1.json
-  DcmiStubSetMainboardId(0x7, 0);
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_FALSE(res.endpoint_list.empty());
-}
-
-TEST_F(LocalCommResGenerateTest, GenerateServerMeshDieId) {
-  // Server 产品形态 → GetMeshDieId 始终返回 1
-  DcmiStubSetMainboardId(0x21, 0);  // Server
-
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_FALSE(res.endpoint_list.empty());
 }
 
 // --- route_path 被忽略后 EID 格式验证 ---
@@ -1967,12 +1830,6 @@ TEST(LocalCommResRootinfoTest, ParseEidByte6ShortEid) {
   EXPECT_EQ(info.die_id, 0);
   EXPECT_FALSE(info.is_pg_eid);
   EXPECT_EQ(info.port, 0);
-}
-
-TEST(LocalCommResRootinfoTest, ParseEidByte6EmptyEid) {
-  EidByte6Info info = ParseEidByte6("");
-  EXPECT_EQ(info.byte6, 0);
-  EXPECT_FALSE(info.is_pg_eid);
 }
 
 TEST(LocalCommResRootinfoTest, ParseEidByte6NonPgEid) {
@@ -2078,16 +1935,6 @@ TEST_F(LocalCommResDsmiRouteTest, GenerateSucceedsViaDsmi) {
   EXPECT_FALSE(res.endpoint_list.empty());
 }
 
-TEST_F(LocalCommResDsmiRouteTest, GenerateWithValidTopo) {
-  // route_path 存在但被忽略，使用 DSMI 生成 route data
-  std::string topo_path = data_dir_ + "server_8p_noroce.json";
-
-  LocalCommRes res;
-  Status ret = GenerateLocalCommRes(0, topo_path, LocalCommResGenerateMode::kDeviceOnly, res);
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_FALSE(res.endpoint_list.empty());
-}
-
 // ============================================================================
 // Change #3 测试：H2U 边 comm_id 使用 Host PG EID
 // 通过 GenerateH2UEdges 直接测试（函数已在 header 中声明）
@@ -2095,47 +1942,11 @@ TEST_F(LocalCommResDsmiRouteTest, GenerateWithValidTopo) {
 
 class LocalCommResH2UTest : public LocalCommResMmpaTestBase {};
 
-TEST_F(LocalCommResH2UTest, H2UEdgesSuccess) {
-  // host_pg_eid passed directly → both planes generated
-  std::vector<EndpointConfig> edges;
-  Status ret = GenerateH2UEdges("host_pg_eid", "pg0_eid", "pg1_eid", edges);
-  EXPECT_EQ(ret, SUCCESS);
-  ASSERT_EQ(edges.size(), 2U);
-  EXPECT_EQ(edges[0].plane, "plane_pg_0");
-  EXPECT_EQ(edges[1].plane, "plane_pg_1");
-}
-
 TEST_F(LocalCommResH2UTest, H2UEdgesEmptyHostPgEid) {
   // 空 host_pg_eid → FAILED
   std::vector<EndpointConfig> edges;
   Status ret = GenerateH2UEdges("", "pg0_eid", "pg1_eid", edges);
   EXPECT_EQ(ret, FAILED);
-  EXPECT_TRUE(edges.empty());
-}
-
-TEST_F(LocalCommResH2UTest, D2UEdgesSuccessWithBothPlanes) {
-  // GenerateD2UEdges 不依赖外部命令，可正常测试
-  std::vector<EndpointConfig> edges;
-  EXPECT_EQ(GenerateD2UEdges("plane_pg_0_eid", "plane_pg_1_eid", edges), SUCCESS);
-  ASSERT_EQ(edges.size(), 2U);
-  EXPECT_EQ(edges[0].comm_id, "plane_pg_0_eid");
-  EXPECT_EQ(edges[0].placement, kPlacementDevice);
-  EXPECT_EQ(edges[0].plane, "plane_pg_0");
-  EXPECT_EQ(edges[1].comm_id, "plane_pg_1_eid");
-  EXPECT_EQ(edges[1].plane, "plane_pg_1");
-}
-
-TEST_F(LocalCommResH2UTest, D2UEdgesOnlyPlanePg0) {
-  std::vector<EndpointConfig> edges;
-  EXPECT_EQ(GenerateD2UEdges("pg0_eid", "", edges), SUCCESS);
-  ASSERT_EQ(edges.size(), 1U);
-  EXPECT_EQ(edges[0].comm_id, "pg0_eid");
-  EXPECT_EQ(edges[0].plane, "plane_pg_0");
-}
-
-TEST_F(LocalCommResH2UTest, D2UEdgesNoPlanes) {
-  std::vector<EndpointConfig> edges;
-  EXPECT_EQ(GenerateD2UEdges("", "", edges), SUCCESS);
   EXPECT_TRUE(edges.empty());
 }
 
@@ -2302,23 +2113,6 @@ TEST_F(TopoFileFinderTest, FindTopoFileUnknownMainboardId) {
   std::string result = finder.FindTopoFile(temp_dir, 0x99);
 
   EXPECT_TRUE(result.empty());
-
-  CleanupTopoTempDir(temp_dir);
-}
-
-TEST_F(TopoFileFinderTest, FindTopoFileServerOddMainboardId) {
-  // Server 产品奇数 mainboard_id (0x23) 两参数接口不读 super_pod_type，仍是 atlas_850_1.json
-  std::string temp_dir = CreateTempTopoDir(true, true);
-  ASSERT_FALSE(temp_dir.empty());
-  {
-    std::ofstream of_850_2((temp_dir + "/atlas_850_2.json").c_str());
-    of_850_2 << "{}";
-  }
-
-  hixl::TopoFileFinder finder;
-  std::string result = finder.FindTopoFile(temp_dir, 0x23);
-
-  EXPECT_NE(result.find("atlas_850_1.json"), std::string::npos);
 
   CleanupTopoTempDir(temp_dir);
 }

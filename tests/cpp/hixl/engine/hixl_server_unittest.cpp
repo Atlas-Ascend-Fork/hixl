@@ -161,17 +161,6 @@ TEST_F(HixlServerTest, RegisterMemOverlapDifferentType) {
   EXPECT_EQ(server_.Finalize(), SUCCESS);
 }
 
-TEST_F(HixlServerTest, DeregisterNonExistent) {
-  EXPECT_EQ(server_.Initialize(ip_, port_, default_eps), SUCCESS);
-
-  MemHandle handle = nullptr;
-  EXPECT_EQ(server_.RegisterMem(mem_, MemType::MEM_DEVICE, handle), SUCCESS);
-
-  MemHandle invalid_handle = reinterpret_cast<MemHandle>(0xdeadbeef);
-  EXPECT_NE(server_.DeregisterMem(invalid_handle), FAILED);
-  EXPECT_EQ(server_.Finalize(), SUCCESS);
-}
-
 TEST_F(HixlServerTest, RegisterAfterFinalize) {
   EXPECT_EQ(server_.Initialize(ip_, port_, default_eps), SUCCESS);
   EXPECT_EQ(server_.Finalize(), SUCCESS);

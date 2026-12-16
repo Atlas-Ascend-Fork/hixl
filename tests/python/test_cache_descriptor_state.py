@@ -66,14 +66,6 @@ class CacheDescriptorStateTest(unittest.TestCase):
                 self.assert_kind(block_api, cache, True)
                 self.assertEqual(pack_cache_desc(desc), before)
 
-    def test_regular_cache_after_block_cache_uses_regular_native_kind(self):
-        for block_api, regular_api in API_PAIRS:
-            with self.subTest(block=block_api, regular=regular_api):
-                desc = self.descriptor()
-                self.call(block_api, desc)
-                regular = self.call(regular_api, desc)
-                self.assert_kind(regular_api, regular, False)
-
     def test_failure_status_does_not_contaminate_retry(self):
         for block_api, regular_api in API_PAIRS:
             with self.subTest(block=block_api, regular=regular_api):

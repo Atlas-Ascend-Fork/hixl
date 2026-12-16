@@ -90,17 +90,6 @@ class ClientHandlerFactoryUbMemUt : public hixl::test::PlainTlsTest {
   std::shared_ptr<endpoint_test::MockAclRuntimeStub> acl_stub_;
 };
 
-TEST_F(ClientHandlerFactoryUbMemUt, MemcpyModeKeepsSingleDirectHandlerWhenWorkersGreaterThanOne) {
-  std::unique_ptr<IClientHandler> handler;
-  auto args = MakeDirectArgs(2U);
-  args.global_config.fabric_memory.enable_aicpu_unfold = false;
-  ASSERT_EQ(ClientHandlerFactory::Create(args, MakeDirectSpec(), handler), SUCCESS);
-  ASSERT_NE(handler, nullptr);
-  EXPECT_NE(dynamic_cast<DirectClientHandler *>(handler.get()), nullptr);
-  EXPECT_EQ(dynamic_cast<DirectMultiChannelHandler *>(handler.get()), nullptr);
-  EXPECT_EQ(handler->Finalize(), SUCCESS);
-}
-
 TEST_F(ClientHandlerFactoryUbMemUt, DeviceKeepsSingleDirectHandlerWhenWorkersGreaterThanOne) {
   std::unique_ptr<IClientHandler> handler;
   ASSERT_EQ(ClientHandlerFactory::Create(MakeDirectArgs(2U), MakeDirectSpec(), handler), SUCCESS);

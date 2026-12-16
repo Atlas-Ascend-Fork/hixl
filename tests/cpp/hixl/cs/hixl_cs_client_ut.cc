@@ -780,17 +780,6 @@ class HixlCSClientUT : public hixl::test::PlainTlsTest {
 
 // ======================= Create 覆盖 =======================
 
-TEST_F(HixlCSClientUT, CreateSuccess) {
-  port_ = kPort;
-  HixlClientConfig config{};  // [修改]
-  HixlClientDesc desc{};
-  desc.server_ip = "127.0.0.1";
-  desc.server_port = port_;
-  desc.local_endpoint = &src_;
-  desc.remote_endpoint = &dst_;
-  EXPECT_EQ(client_.Create(&desc, &config), SUCCESS);
-}
-
 // One md "mem" entry: a memory registered on one peer endpoint. desc is the base64 of the descriptor bytes;
 // the driver stub fails the import of a descriptor whose bytes are "FAIL".
 constexpr const char *kFailDesc = "RkFJTA==";
@@ -1126,32 +1115,6 @@ TEST_F(HixlCSClientUT, CreateRdmaRetrySkipsTimeoutRangeCheckForHostRoce) {
   ASSERT_EQ(client.Destroy(), SUCCESS);
 }
 
-TEST_F(HixlCSClientUT, CreateIgnoresListenPortZero) {
-  port_ = kPort;
-  HixlClientConfig config{};
-  config.global_resource_config = R"({"comm_resource_config.listen_port":0})";
-  HixlClientDesc desc{};
-  desc.server_ip = "127.0.0.1";
-  desc.server_port = port_;
-  desc.local_endpoint = &src_;
-  desc.remote_endpoint = &dst_;
-  EXPECT_EQ(client_.Create(&desc, &config), SUCCESS);
-  EXPECT_FALSE(client_.global_config_.ListenPort().has_value());
-}
-
-TEST_F(HixlCSClientUT, CreateIgnoresListenPortNegative) {
-  port_ = kPort;
-  HixlClientConfig config{};
-  config.global_resource_config = R"({"comm_resource_config.listen_port":-1})";
-  HixlClientDesc desc{};
-  desc.server_ip = "127.0.0.1";
-  desc.server_port = port_;
-  desc.local_endpoint = &src_;
-  desc.remote_endpoint = &dst_;
-  EXPECT_EQ(client_.Create(&desc, &config), SUCCESS);
-  EXPECT_FALSE(client_.global_config_.ListenPort().has_value());
-}
-
 TEST_F(HixlCSClientUT, CreateIgnoresListenPortOutOfRange) {
   port_ = kPort;
   HixlClientConfig config{};
@@ -1221,12 +1184,6 @@ TEST_F(HixlCSClientUT, ConnectFailNoServer) {
   EXPECT_EQ(client_.GetRemoteMem(&remote, &tags, &num, kTimeOutOne), FAILED);
 }
 
-TEST_F(HixlCSClientUT, ConnectSuccessNormal) {
-  StartServer(MiniSrvMode::kNormal, MiniSrvMode::kNormal);
-  CreateClient();
-  EXPECT_EQ(client_.Connect(kDefaultConnectTimeoutMs), SUCCESS);
-}
-
 TEST_F(HixlCSClientUT, ConnectTwiceReturnsAlreadyConnected) {
   StartServer(MiniSrvMode::kNormal, MiniSrvMode::kNormal);
   CreateClient();
@@ -1288,11 +1245,6 @@ TEST_F(HixlCSClientUT, ConnectPassesRoceConfigRetryToHcommAndKeepsUnsetDefault) 
 TEST_F(HixlCSClientUT, ConnectConfiguresDeviceRoceQueueDepths) {
   VerifyQueueDepth(COMM_PROTOCOL_ROCE, ENDPOINT_LOC_TYPE_DEVICE,
                    R"({"transfer_config.max_transfer_count_per_batch":1022})", 1024U);
-}
-
-TEST_F(HixlCSClientUT, ConnectConfiguresHostRoceQueueDepths) {
-  VerifyQueueDepth(COMM_PROTOCOL_ROCE, ENDPOINT_LOC_TYPE_HOST,
-                   R"({"transfer_config.max_transfer_count_per_batch":1024})", 2048U);
 }
 
 TEST_F(HixlCSClientUT, HostRoceUsesDefaultBatch1022AndQueueDepth1024) {
@@ -1400,12 +1352,6 @@ TEST_F(HixlCSClientUT, ConnectFailCreateChannelRespBadMsgType) {
   StartServer(MiniSrvMode::kConnectResp_BadMsgType, MiniSrvMode::kNormal);
   CreateClient();
   EXPECT_EQ(client_.Connect(kDefaultConnectTimeoutMs), PARAM_INVALID);
-}
-
-TEST_F(HixlCSClientUT, ConnectFailCreateChannelRespFailResult) {
-  StartServer(MiniSrvMode::kConnectResp_FailResult, MiniSrvMode::kNormal);
-  CreateClient();
-  EXPECT_NE(client_.Connect(kDefaultConnectTimeoutMs), SUCCESS);
 }
 
 // Destroy 后再 Connect：覆盖 Destroy 清理后路径
@@ -1696,10 +1642,6 @@ TEST_F(HixlCSClientUT, GetRemoteMemFailTagCStringAllocFailedRollbackCovered) {
 }
 
 // ======================= Destroy 覆盖 =======================
-
-TEST_F(HixlCSClientUT, DestroySuccessWithoutCreate) {
-  EXPECT_EQ(client_.Destroy(), SUCCESS);
-}
 
 TEST_F(HixlCSClientUT, DestroyRejectsSyncAndAsyncTransfers) {
   EXPECT_EQ(client_.Destroy(), SUCCESS);

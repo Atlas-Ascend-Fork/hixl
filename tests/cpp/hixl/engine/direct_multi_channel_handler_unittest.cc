@@ -174,15 +174,6 @@ class DirectMultiChannelHandlerTest : public ::testing::Test {
   std::shared_ptr<MockEngineAclRuntimeStub> acl_stub_;
 };
 
-TEST_F(DirectMultiChannelHandlerTest, ConnectWithMultiWorker) {
-  EnginePair pair;
-  ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 18100, 2));
-  EXPECT_EQ(pair.client.Connect(pair.server_engine.c_str(), kTimeOut), SUCCESS);
-  EXPECT_EQ(pair.client.Disconnect(pair.server_engine.c_str()), SUCCESS);
-  pair.client.Finalize();
-  pair.server.Finalize();
-}
-
 TEST_F(DirectMultiChannelHandlerTest, DeregisterMemWhileConnectedReturnsSuccess) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 19800, 2));

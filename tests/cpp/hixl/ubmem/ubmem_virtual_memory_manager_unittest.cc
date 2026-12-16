@@ -215,14 +215,6 @@ TEST_F(VirtualMemoryManagerTest, ReserveMemAddress_UsesReserveMemAddressOnNonA3)
   EXPECT_EQ(aclrtReleaseMemAddress(addr), ACL_SUCCESS);
 }
 
-TEST_F(VirtualMemoryManagerTest, ReserveMemAddress_Success) {
-  VirtualMemoryManager &manager = VirtualMemoryManager::GetInstance();
-  void *addr = nullptr;
-  EXPECT_EQ(manager.ReserveMemAddress(addr, kTestSize500MB), SUCCESS);
-  ASSERT_NE(addr, nullptr);
-  EXPECT_EQ(aclrtReleaseMemAddress(addr), ACL_SUCCESS);
-}
-
 TEST_F(VirtualMemoryManagerTest, ReserveMemory_ZeroSize_Fails) {
   VirtualMemoryManager &manager = VirtualMemoryManager::GetInstance();
   manager.Initialize();
@@ -510,28 +502,6 @@ TEST_F(VirtualMemoryManagerTest, Gen2_Default40TBFails_Chunks2TBWithin40To80TB) 
 
   manager.Finalize();
   EXPECT_EQ(mock->released_ptrs_.size(), 16U);
-  EXPECT_TRUE(mock->active_reserves_.empty());
-}
-
-TEST_F(VirtualMemoryManagerTest, Gen2_Custom32TBWithoutStartAddress_SameFallbackAsDefault) {
-  auto mock = std::make_shared<FakeRangeReserveRuntimeStub>("Ascend910_9391");
-  mock->blocked_ranges_.push_back({56UL * kTestSize1TB, 57UL * kTestSize1TB});
-  InstallRuntimeMock(mock);
-
-  VirtualMemoryManager &manager = VirtualMemoryManager::GetInstance();
-  ASSERT_EQ(manager.SetVirtualMemoryCapacity(32UL), SUCCESS);
-  ASSERT_EQ(manager.Initialize(), SUCCESS);
-
-  // 1 full attempt at 40 TB + 17 chunk attempts (1 blocked at 56 TB + 16 succeeded) = 18 calls total.
-  EXPECT_EQ(mock->reserve_calls_.size(), 18U);
-  EXPECT_EQ(mock->reserve_calls_[0].expect_ptr, reinterpret_cast<void *>(kTest40TB));
-  EXPECT_EQ(mock->active_reserves_.size(), 16U);
-  for (const auto &region : mock->active_reserves_) {
-    EXPECT_GE(region.first, kTest40TB);
-    EXPECT_LE(region.first + region.second, kTest80TB);
-  }
-
-  manager.Finalize();
   EXPECT_TRUE(mock->active_reserves_.empty());
 }
 

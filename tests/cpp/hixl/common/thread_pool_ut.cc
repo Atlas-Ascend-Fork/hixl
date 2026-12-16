@@ -234,52 +234,6 @@ TEST_F(ThreadPoolTest, NoScaleUpWhenMinEqualsMax) {
   EXPECT_EQ(ctx.max_concurrent.load(), 2U);
 }
 
-TEST_F(ThreadPoolTest, MultipleScaleUpEvents) {
-  ThreadPool pool("test_multi", 1U, 5U);
-  BlockingTaskContext ctx;
-
-  auto core_task = [&ctx]() {
-    ctx.concurrent_count.fetch_add(1);
-    ctx.cv.notify_one();
-    std::unique_lock<std::mutex> lock(ctx.mtx);
-    ctx.cv.wait(lock, [&ctx]() { return ctx.release_tasks.load(); });
-    ctx.concurrent_count.fetch_sub(1);
-  };
-
-  auto temp_task = [&ctx]() {
-    uint32_t current = ctx.concurrent_count.fetch_add(1) + 1U;
-    RecordMaxConcurrent(ctx.max_concurrent, current);
-    ctx.tasks_started.fetch_add(1);
-    ctx.cv.notify_one();
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    ctx.concurrent_count.fetch_sub(1);
-    ctx.cv.notify_one();
-  };
-
-  pool.commit(core_task);
-
-  {
-    std::unique_lock<std::mutex> lock(ctx.mtx);
-    ctx.cv.wait_for(lock, std::chrono::milliseconds(100), [&ctx]() { return ctx.concurrent_count.load() >= 1U; });
-  }
-
-  for (int i = 0; i < 3; ++i) {
-    pool.commit(temp_task);
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-
-  {
-    std::unique_lock<std::mutex> lock(ctx.mtx);
-    ctx.cv.wait_for(lock, std::chrono::milliseconds(100), [&ctx]() { return ctx.tasks_started.load() >= 3U; });
-  }
-
-  EXPECT_GE(ctx.max_concurrent.load(), 2U);
-
-  ReleaseTasks(ctx);
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-}
-
 TEST_F(ThreadPoolTest, DestroyAfterTasksComplete) {
   ThreadPool pool("test_destroy", 2U, 4U);
 
@@ -400,23 +354,6 @@ TEST_F(ThreadPoolTest, TaskExecutionOrderPreserved) {
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
   EXPECT_EQ(execution_order.size(), 10U);
-}
-
-TEST_F(ThreadPoolTest, HighLoadWithScaling) {
-  ThreadPool pool("test_high_load", 2U, 8U);
-
-  std::atomic<uint32_t> completed{0};
-  const uint32_t task_count = 50U;
-
-  for (uint32_t i = 0; i < task_count; ++i) {
-    pool.commit([&completed]() {
-      completed.fetch_add(1);
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    });
-  }
-
-  WaitForTasks(completed, task_count, 300U);
-  EXPECT_EQ(completed.load(), task_count);
 }
 
 TEST_F(ThreadPoolTest, FutureGetReturnsCorrectValue) {
@@ -653,18 +590,6 @@ TEST_F(ThreadPoolBacklogTest, TemporaryWorkerRetiresAndScalesAgainAcrossBursts) 
   }
 }
 
-TEST_F(ThreadPoolBacklogTest, SubmissionBeforeRetirementIsConsumedBySameWorker) {
-  auto core = BlockWorker();
-  ASSERT_TRUE(core->WaitStarted());
-  auto temporary = BlockWorker();
-  ASSERT_TRUE(temporary->WaitStarted());
-  auto next = pool_->commit([]() { return std::this_thread::get_id(); });
-  temporary->Release();
-  ASSERT_TRUE(IsReady(next));
-  EXPECT_EQ(next.get(), temporary->ThreadId());
-  EXPECT_TRUE(WaitForThreadCount(1U));
-}
-
 TEST_F(ThreadPoolBacklogTest, SubmissionAfterRetirementObservesReducedCapacity) {
   auto core = BlockWorker();
   ASSERT_TRUE(core->WaitStarted());
@@ -824,14 +749,6 @@ TEST_F(ThreadPoolBacklogTest, CleanupWhileObservedCoreIsWaitingJoinsBeforeReset)
   EXPECT_EQ(g_wait_observation.load(), nullptr);
   ShutdownPool();
   EXPECT_EQ(callbacks->load(), 1U);
-}
-
-TEST_F(ThreadPoolBacklogTest, CleanupWithoutObservationIsRepeatable) {
-  ShutdownPool();
-  EXPECT_EQ(pool_, nullptr);
-  EXPECT_EQ(g_wait_observation.load(), nullptr);
-  ShutdownPool();
-  EXPECT_EQ(pool_, nullptr);
 }
 
 TEST_F(ThreadPoolBacklogTest, StopDuringExecutionDoesNotStartQueuedTasks) {

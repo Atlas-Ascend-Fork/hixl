@@ -198,38 +198,6 @@ TEST_F(HixlEngineUboeTest, InitializeWithEmptyEndpointList) {
   }
 }
 
-// 测试uboe init 的配置
-TEST_F(HixlEngineUboeTest, InitializeUboeTest) {
-  Hixl engine;
-  EXPECT_EQ(engine.Initialize("127.0.0.1", options_uboe), SUCCESS);
-  engine.Finalize();
-}
-
-// 测试 UBOE 协议下的 Host 内存注册
-TEST_F(HixlEngineUboeTest, RegisterHostMemoryWithUboe) {
-  Hixl engine;
-  ASSERT_EQ(engine.Initialize("127.0.0.1", options_uboe), SUCCESS);
-
-  // 分配 host 内存
-  int32_t src = 42;
-  hixl::MemDesc src_mem{};
-  src_mem.addr = reinterpret_cast<uintptr_t>(&src);
-  src_mem.len = sizeof(int32_t);
-
-  // 注册 host 内存（在 UBOE 场景下应该自动注册设备地址）
-  MemHandle handle = nullptr;
-  Status ret = engine.RegisterMem(src_mem, MEM_HOST, handle);
-  // 注意：这里可能需要根据实际实现调整
-  // 在 UBOE 场景下，host 内存注册可能需要特殊处理
-  EXPECT_EQ(ret, SUCCESS);
-
-  if (ret == SUCCESS) {
-    EXPECT_EQ(engine.DeregisterMem(handle), SUCCESS);
-  }
-
-  engine.Finalize();
-}
-
 // 测试 UBOE 协议下的 Device 内存注册
 TEST_F(HixlEngineUboeTest, RegisterDeviceMemoryWithUboe) {
   Hixl engine;

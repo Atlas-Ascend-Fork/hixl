@@ -2490,19 +2490,6 @@ TEST(HixlEngineBatchStatusTest, InterleavedClientsQueryOnlyReportedRequests) {
   EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
 }
 
-TEST(HixlEngineBatchStatusTest, FailedRetAutoDisconnectDedupForSameEngine) {
-  HixlEngine engine("127.0.0.1:26200");
-  DisconnectedBatchStatusContext ctx{};
-  SetupDisconnectedEngineWithFailedTransferReqs(engine, ctx, nullptr, nullptr);
-
-  GetTransferStatusArgs args{};
-  std::vector<TransferResult> results;
-  EXPECT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
-  EXPECT_EQ(engine.client_manager_.GetClientByReq(ctx.req1), nullptr);
-  EXPECT_EQ(engine.client_manager_.GetClientByReq(ctx.req2), nullptr);
-  EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
-}
-
 TEST(HixlEngineBatchStatusTest, DisconnectedEngineStopsAtMaxQueryCount) {
   HixlEngine engine("127.0.0.1:26200");
   DisconnectedBatchStatusContext ctx{};

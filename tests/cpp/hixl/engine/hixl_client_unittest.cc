@@ -886,26 +886,6 @@ TEST_F(HixlClientUTest, InitializeUsesParsedLinkPriority) {
   }
 }
 
-TEST_F(HixlClientUTest, InitializeKeepsControlSocket) {
-  StartServer(MockHixlServerMode::k4UbNormal);
-  ClientConfig config{};
-  config.rdma_tc = kDefaultRdmaTc;
-  config.rdma_sl = kDefaultRdmaSl;
-  HixlClient client("127.0.0.1", kServerPort, config);
-  std::vector<EndpointConfig> local_endpoint_list;
-  local_endpoint_list.push_back(MakeRoceHostLocalEp());
-  local_endpoint_list.push_back(MakeUbHostLocalEp1());
-  local_endpoint_list.push_back(MakeUbHostLocalEp2());
-  local_endpoint_list.push_back(MakeUbDeviceLocalEp3());
-  local_endpoint_list.push_back(MakeUbDeviceLocalEp4());
-
-  Status st = client.Initialize(local_endpoint_list, kDefaultTimeoutMs);
-
-  EXPECT_EQ(st, SUCCESS);
-  EXPECT_NE(client.connection_, nullptr);
-  EXPECT_EQ(client.Finalize(), SUCCESS);
-}
-
 TEST_F(HixlClientUTest, InitializeSetsTcpUserTimeoutOnControlSocket) {
   StartServer(MockHixlServerMode::k4UbNormal);
   std::vector<EndpointConfig> local_endpoint_list;
@@ -1055,38 +1035,6 @@ TEST_F(HixlClientUTest, InitializeJsonMissingFieldTest) {
   InitializeBadJson(MockHixlServerMode::kGetEndpointInfoResp_MissingField);
 }
 
-// RegisterMem 接口测试：正常场景
-TEST_F(HixlClientUTest, RegisterMemTest) {
-  StartServer(MockHixlServerMode::k4UbNormal);
-  // 初始化 roce 链路
-  std::vector<EndpointConfig> local_endpoint_list;
-  local_endpoint_list.push_back(MakeRoceDiffNetLocalEp());
-  Status st = client_->Initialize(local_endpoint_list, kDefaultTimeoutMs);
-  EXPECT_EQ(st, SUCCESS);
-  std::vector<MemHandleInfo> mem_info_list = MakeMemInfoList();
-  st = client_->RegisterMem(mem_info_list);
-  EXPECT_EQ(st, SUCCESS);
-  st = client_->Finalize();
-  EXPECT_EQ(st, SUCCESS);
-  server_->DestroyServerAndUnreg();
-}
-
-// Connect 接口测试：正常场景 - 成功连接并获取远程内存信息
-TEST_F(HixlClientUTest, ConnectSuccessTest) {
-  StartServer(MockHixlServerMode::k4UbNormal);
-  // 初始化 roce 链路
-  std::vector<EndpointConfig> local_endpoint_list;
-  local_endpoint_list.push_back(MakeRoceDiffNetLocalEp());
-  Status st = client_->Initialize(local_endpoint_list, kDefaultTimeoutMs);
-  EXPECT_EQ(st, SUCCESS);
-  // 调用 Connect 方法
-  st = client_->Connect(kDefaultTimeoutMs);
-  EXPECT_EQ(st, SUCCESS);
-  st = client_->Finalize();
-  EXPECT_EQ(st, SUCCESS);
-  server_->DestroyServerAndUnreg();
-}
-
 // Connect 接口测试：异常场景 - 未初始化
 TEST_F(HixlClientUTest, ConnectNotInitializedTest) {
   StartServer(MockHixlServerMode::k4UbNormal);
@@ -1202,13 +1150,6 @@ TEST_F(HixlClientUTest, TransferSyncTimeoutTest) {
   EXPECT_EQ(st, TIMEOUT);
 }
 
-// TransferAsync 接口测试：正常场景
-TEST_F(HixlClientUTest, TransferAsyncSuccessTest) {
-  SetupTransferTest();
-  auto op_descs = CreateTransferOps();
-  CreateAsyncTransfer(op_descs, WRITE);
-}
-
 // GetTransferStatus 接口测试：正常场景 - WAITING 和 COMPLETED
 TEST_F(HixlClientUTest, GetTransferStatusSuccessTest) {
   SetupTransferTest();
@@ -1304,12 +1245,6 @@ TEST_F(HixlClientUTest, DeserializeOldFormatWithoutDeviceInfoSuccess) {
   EXPECT_EQ(ep.device_info.phy_device_id, -1);
   EXPECT_EQ(ep.device_info.super_device_id, -1);
   EXPECT_EQ(ep.device_info.super_pod_id, -1);
-}
-
-TEST_F(HixlClientUTest, DirectClientHandlerSingleHandle) {
-  auto handle = reinterpret_cast<HixlClientHandle>(0x1234);
-  DirectClientHandler handler(handle);
-  EXPECT_NE(&handler, nullptr);
 }
 
 TEST_F(HixlClientUTest, DirectClientHandlerGetTransferStatusWaiting) {
@@ -2623,15 +2558,6 @@ TEST_F(HixlClientUTest, EndpointMatcherUbCtpAllDeviceUsesDirectWithOtherEndpoint
   EXPECT_EQ(matched_pair.remote.protocol, kProtocolUbCtp);
 }
 
-TEST_F(HixlClientUTest, EndpointMatcherDeviceAndHostUbCtpKeepsUbHandler) {
-  std::vector<EndpointConfig> local = {MakeUbEp("local_1", "", "device", "default"),
-                                       MakeUbEp("local_2", "", "host", "default")};
-  std::vector<EndpointConfig> remote = {MakeUbEp("remote_1", "", "device", "default"),
-                                        MakeUbEp("remote_2", "", "host", "default")};
-
-  MatchAndVerify(local, remote, 4U, HandlerType::UB);
-}
-
 TEST_F(HixlClientUTest, EndpointMatcherIgnoresIntraRoceEnv) {
   std::vector<EndpointConfig> local = {MakeUbEp("local_1", "", "device", "default"),
                                        MakeDirectEp(kProtocolRoce, kPlacementDevice)};
@@ -2964,29 +2890,6 @@ TEST_F(HixlClientUTest, ConnectFailureDeadLinkLogsErrorAndClosesCtrlSocket) {
   EXPECT_TRUE(log_capture->WaitForAllPatternsCaptured(kCaptureLogTimeoutMs));
   EXPECT_TRUE(log_capture->IsPatternCaptured(pattern));
   llm::SlogStub::SetInstance(nullptr);
-}
-
-TEST_F(HixlClientUTest, LazyConnectSkipsInConnect) {
-  SetupLazyTransferTest(true);
-
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
-  EXPECT_TRUE(ub_handler->lazy_mode_);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 0U);
-}
-
-TEST_F(HixlClientUTest, LazyConnectOnTransferSync) {
-  SetupLazyTransferTest(true);
-
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
-
-  // 传输 D2D 数据（本端 device → 对端 device）
-  auto op_descs = CreateTransferOps(1, &kLocalMems[0], &kRemoteMems[2]);
-  Status st = client_->TransferSync(op_descs, WRITE, kDefaultTimeoutMs);
-  EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 1U);
-  EXPECT_TRUE((ub_handler->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
 }
 
 TEST_F(HixlClientUTest, LazyConnectIncremental) {

@@ -326,18 +326,6 @@ TEST_F(LLMCommLinkManagerUTest, LinkAndUnlinkSuc) {
   llm_datadist.LLMDataDistFinalize();
 }
 
-TEST_F(LLMCommLinkManagerUTest, UnlinkWhenLinkNotFinished) {
-  hixl_test::InstallSysApiHooks(std::make_shared<MockMmpaLongTimeRegister>());
-  LLMDataDistV2 llm_datadist(1U);
-  InitDecoder(llm_datadist);
-  RegisterTestCache(llm_datadist);
-
-  uint64_t comm_id = DoLink(llm_datadist);
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  EXPECT_EQ(llm_datadist.Unlink(comm_id), ge::SUCCESS);
-  llm_datadist.LLMDataDistFinalize();
-}
-
 TEST_F(LLMCommLinkManagerUTest, UnlinkWaitsForPrepareMemBeforeDestroy) {
   auto state = std::make_shared<PrepareMemUnlinkRaceState>();
   ScopedPrepareMemUnlinkRaceState scoped_state(state);

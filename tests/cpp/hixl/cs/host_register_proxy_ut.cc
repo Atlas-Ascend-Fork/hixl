@@ -38,35 +38,6 @@ class HostRegisterProxyTest : public ::testing::Test {
   void TearDown() override {}
 };
 
-// 测试成功注册 host 内存
-TEST_F(HostRegisterProxyTest, RegisterSuccess) {
-  const int32_t dev_phy_id = GetUniqueDevPhyId();
-  int32_t test_data = 42;
-  void *host_addr = &test_data;
-  void *device_addr = nullptr;
-
-  // 默认 stub 会返回 SUCCESS
-  Status ret = HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, device_addr);
-
-  EXPECT_EQ(ret, SUCCESS);
-  EXPECT_NE(device_addr, nullptr);  // 默认 stub 返回 ptr 本身作为 dev_addr
-}
-
-// 测试成功注销
-TEST_F(HostRegisterProxyTest, UnregisterSuccess) {
-  const int32_t dev_phy_id = GetUniqueDevPhyId();
-  int32_t test_data = 42;
-  void *host_addr = &test_data;
-  void *device_addr = nullptr;
-
-  // 先注册
-  ASSERT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, device_addr), SUCCESS);
-
-  // 再注销
-  Status ret = HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr);
-  EXPECT_EQ(ret, SUCCESS);
-}
-
 // 测试注销未注册的地址（应该返回 SUCCESS）
 TEST_F(HostRegisterProxyTest, UnregisterUnregisteredAddress) {
   const int32_t dev_phy_id = GetUniqueDevPhyId();

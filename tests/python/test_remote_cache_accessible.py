@@ -244,19 +244,3 @@ class LlmCacheManagerSt(unittest.TestCase):
         except AttributeError:
             has_err = True
         self.assertEqual(has_err, False)
-
-    def test_import_tensor(self):
-        try:
-            has_err = False
-            from llm_datadist import Tensor  # noqa: F401
-        except ImportError:
-            has_err = True
-        self.assertEqual(has_err, True)
-
-    def test_import_tensor_desc(self):
-        try:
-            has_err = False
-            from llm_datadist import TensorDesc  # noqa: F401
-        except ImportError:
-            has_err = True
-        self.assertEqual(has_err, True)

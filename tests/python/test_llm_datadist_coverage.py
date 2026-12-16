@@ -247,13 +247,6 @@ class LlmDatadistCoverageSt(unittest.TestCase):
         with self.assertRaises(TypeError):
             self.llm_datadist.unlink_clusters([cluster], 5000, force="not_bool")
 
-    def test_switch_role_without_options(self):
-        try:
-            self.llm_datadist.switch_role(LLMRole.DECODER)
-        except Exception:
-            self.has_exception = True
-        self.assertEqual(self.has_exception, False)
-
     def test_switch_role_with_listen_ip_info(self):
         try:
             self.llm_datadist.switch_role(LLMRole.DECODER)

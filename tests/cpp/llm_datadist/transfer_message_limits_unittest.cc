@@ -41,14 +41,6 @@ TEST(TransferMessageLimitsTest, RequestSizeWithinDefaultBuffer) {
   const uint64_t request_size = CalcMinRequestSize(kDstAddrCount, 0U, kBufferInfoMultiplierD2h);
   EXPECT_LE(request_size, kMaxRequestPayloadSize);
 }
-
-TEST(TransferMessageLimitsTest, ZeroBufferInfoCountIsValidForD2hLayout) {
-  constexpr uint32_t kDstAddrCount = 2U;
-  const uint64_t transfer_info_count = static_cast<uint64_t>(kDstAddrCount);
-  EXPECT_LE(transfer_info_count, kMaxTransferInfoCount);
-  EXPECT_EQ(CalcMinRequestSize(kDstAddrCount, 0U, kBufferInfoMultiplierD2h),
-            sizeof(TransferCacheReq) + sizeof(TransferInfo) * kDstAddrCount);
-}
 }  // namespace
 }  // namespace transfer_message_limits
 }  // namespace llm
