@@ -19,37 +19,30 @@
 #include "client_manager.h"
 
 namespace hixl {
-namespace {
-constexpr int64_t kHeartbeatIntervalMs = 10000;  // 10 seconds
-}
 
-Status ClientManager::Initialize(bool auto_connect, std::optional<uint32_t> max_channel) {
+ClientManager::~ClientManager() = default;
+
+Status ClientManager::Initialize(bool auto_connect, std::optional<uint32_t> max_channel, bool failover_enabled,
+                                 uint32_t failover_pause_seconds) {
   auto_connect_ = auto_connect;
   max_channel_ = max_channel;
   creating_count_ = 0U;
-  stop_signal_.store(false);
   if (max_channel_.has_value()) {
     HIXL_EVENT(
         "[ClientManager] channel pool enabled, max_channel:%u, the least recently used idle channel is "
         "destroyed when the pool is full",
         max_channel_.value());
   }
-  // 开启Auto Connect才会进行心跳检测
-  if (!auto_connect_) {
-    return SUCCESS;
+  // 开启failover后恢复线程会代客户端建链，需要沿用初始化线程的ACL context。
+  if (failover_enabled) {
+    HIXL_CHK_STATUS_RET(recovery_ctx_.GetCurrentContext(), "[ClientManager] capture acl context failed");
   }
-  return StartHeartbeat();
-}
-
-Status ClientManager::StartHeartbeat() {
-  heartbeat_sender_ = std::thread([this]() -> Status {
-    std::unique_lock<std::mutex> lock(cv_mutex_);
-    while (!stop_signal_.load()) {
-      SendHeartbeat();
-      cv_.wait_for(lock, std::chrono::milliseconds(kHeartbeatIntervalMs), [this] { return stop_signal_.load(); });
-    }
-    return SUCCESS;
-  });
+  // 开启Auto Connect才进行心跳检测；开启failover才进行Route恢复。两者都是引擎级单线程。
+  HIXL_EVENT("[ClientManager] health monitor start, heartbeat:%d, recovery:%d, recovery_pause:%u s",
+             static_cast<int32_t>(auto_connect_), static_cast<int32_t>(failover_enabled), failover_pause_seconds);
+  health_monitor_.Start(
+      auto_connect_, failover_enabled, failover_pause_seconds, [this] { SendHeartbeat(); },
+      [this] { RecoverClients(); });
   return SUCCESS;
 }
 
@@ -533,12 +526,28 @@ void ClientManager::SendHeartbeat() {
   }
 }
 
-Status ClientManager::Finalize() {
-  stop_signal_.store(true);
-  cv_.notify_all();
-  if (heartbeat_sender_.joinable()) {
-    heartbeat_sender_.join();
+void ClientManager::RecoverClients() {
+  // The recovery thread is created here, not by the engine, so it does not inherit the engine context.
+  const Status ctx_ret = recovery_ctx_.SetCurrentContext();
+  if (ctx_ret != SUCCESS) {
+    HIXL_LOGE(ctx_ret, "[ClientManager] set acl context on the recovery thread failed");
+    return;
   }
+  std::map<std::string, ClientPtr> clients_copy;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    clients_copy = clients_;
+  }
+  for (const auto &entry : clients_copy) {
+    // Recover() try_locks the client itself, so a transfer in progress is skipped without waiting. An unpolled
+    // asynchronous request must not count as busy here: it does not touch DOWN routes, and a link that always
+    // carries async transfers would otherwise never get its routes back.
+    (void)entry.second->Recover();
+  }
+}
+
+Status ClientManager::Finalize() {
+  health_monitor_.Stop();
   std::map<std::string, ClientPtr> clients;
   {
     std::lock_guard<std::mutex> lock(mutex_);

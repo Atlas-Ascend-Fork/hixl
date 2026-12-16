@@ -51,6 +51,9 @@ set(HIXL_TEST_FILES
         engine/hixl_options_unittest.cc
         engine/client_handler_config_helper_ut.cc
         engine/client_handler_factory_ut.cc
+        engine/endpoint_matcher_route_plans_ut.cc
+        engine/routing_client_handler_ut.cc
+        engine/health_monitor_ut.cc
         engine/transfer_request_manager_ut.cc
         engine/hixl_engine_unittest.cc
         engine/hixl_api_unittest.cc

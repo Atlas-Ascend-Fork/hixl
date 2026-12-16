@@ -25,7 +25,6 @@ HandlerCreateArgs MakeArgs(std::optional<uint8_t> qos, std::optional<uint8_t> tc
   args.server_port = 26666U;
   args.rdma_tc = tc;
   args.rdma_sl = sl;
-  args.handler_type = HandlerCreateArgs::HandlerType::DIRECT;
   args.global_config.comm_resource_config.qos = qos;
   return args;
 }

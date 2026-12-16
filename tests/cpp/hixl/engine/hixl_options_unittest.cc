@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -1690,5 +1691,53 @@ TEST_F(HixlOptionsUTest, ParseConnectConfigAbsentAndPresent) {
   ASSERT_EQ(HixlOptions::Parse(options, present), SUCCESS);
   EXPECT_EQ(*present.GlobalResourceCfg()->listen_info, "10.0.0.12:38521");
   EXPECT_EQ(*present.GlobalResourceCfg()->connect_timeout_ms, 5000);
+}
+
+TEST_F(HixlOptionsUTest, ParseRouteConfigDefaultsUnset) {
+  std::map<AscendString, AscendString> options{{hixl::OPTION_GLOBAL_RESOURCE_CONFIG, R"({"fabric_memory":{}})"}};
+  HixlOptions result;
+  ASSERT_EQ(HixlOptions::Parse(options, result), SUCCESS);
+  const auto &comm = result.GlobalResourceCfgRef()->comm_resource_config;
+  EXPECT_FALSE(comm.failover_enable.has_value());
+  EXPECT_FALSE(comm.failover_pause_seconds.has_value());
+}
+
+TEST_F(HixlOptionsUTest, ParseRouteConfigValues) {
+  const std::vector<std::tuple<const char *, bool, uint32_t>> cases{
+      {R"({"comm_resource_config.failover.enable":true,"comm_resource_config.failover.pause_seconds":1})", true, 1U},
+      {R"({"comm_resource_config.failover.enable":false,"comm_resource_config.failover.pause_seconds":3600})", false,
+       3600U},
+      {R"({"comm_resource_config.failover.enable":true,"comm_resource_config.failover.pause_seconds":86400})", true,
+       86400U},
+      {R"({"comm_resource_config.failover.enable":true,"comm_resource_config.failover.pause_seconds":86401})", true,
+       86401U},
+      {R"({"comm_resource_config.failover.enable":true,"comm_resource_config.failover.pause_seconds":4294967295})",
+       true, 4294967295U},
+  };
+  for (const auto &value : cases) {
+    std::map<AscendString, AscendString> options{{hixl::OPTION_GLOBAL_RESOURCE_CONFIG, std::get<0>(value)}};
+    HixlOptions result;
+    ASSERT_EQ(HixlOptions::Parse(options, result), SUCCESS) << std::get<0>(value);
+    const auto &comm = result.GlobalResourceCfgRef()->comm_resource_config;
+    ASSERT_TRUE(comm.failover_enable.has_value());
+    ASSERT_TRUE(comm.failover_pause_seconds.has_value());
+    EXPECT_EQ(*comm.failover_enable, std::get<1>(value));
+    EXPECT_EQ(*comm.failover_pause_seconds, std::get<2>(value));
+  }
+}
+
+TEST_F(HixlOptionsUTest, ParseRouteConfigRejectsInvalidValues) {
+  for (const char *json : {
+           R"({"comm_resource_config.failover.enable":"false"})",
+           R"({"comm_resource_config.failover.enable":0})",
+           R"({"comm_resource_config.failover.pause_seconds":0})",
+           R"({"comm_resource_config.failover.pause_seconds":4294967296})",
+           R"({"comm_resource_config.failover.pause_seconds":3.5})",
+           R"({"comm_resource_config.failover.pause_seconds":true})",
+       }) {
+    std::map<AscendString, AscendString> options{{hixl::OPTION_GLOBAL_RESOURCE_CONFIG, json}};
+    HixlOptions result;
+    EXPECT_EQ(HixlOptions::Parse(options, result), PARAM_INVALID) << json;
+  }
 }
 }  // namespace hixl

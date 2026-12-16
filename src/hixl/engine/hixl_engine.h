@@ -184,6 +184,8 @@ class HixlEngine : public hixl::Engine {
   Status InitServer();
   Status CheckInitialized() const;
   Status AutoDisconnect(const AscendString &remote_engine, int32_t timeout_in_millis);
+  // failover 关闭：传输失败即断链销毁 client（现状）；开启：client 保留，由路由层标记 DOWN 并恢复。
+  Status HandleTransferFailure(const AscendString &remote_engine, int32_t timeout_in_millis);
   void BuildClientConfig(const AscendString &remote_engine, ClientConfig &config, int32_t timeout_in_millis,
                          bool is_lazy) const;
   void CopyMemInfoListLocked(std::vector<MemHandleInfo> &mem_info_list) const;
@@ -206,6 +208,7 @@ class HixlEngine : public hixl::Engine {
   std::optional<uint8_t> rdma_traffic_class_;
   std::optional<uint8_t> rdma_service_level_;
   std::atomic<bool> auto_connect_{false};
+  bool failover_enabled_{false};
   GlobalResourceConfig global_config_;
   OptionalAclrtContext aclrt_context_;
   bool enable_ubmem_{false};

@@ -44,6 +44,8 @@ constexpr int32_t kMinConnectPoolTaskQueueCapacity = 1;
 constexpr int32_t kMaxConnectPoolTaskQueueCapacity = 65535;
 constexpr int32_t kMinChannelPoolMaxChannel = 1;
 constexpr int32_t kMaxChannelPoolMaxChannel = 512;
+constexpr int32_t kMinFailoverPauseSeconds = 1;
+constexpr int64_t kMaxFailoverPauseSeconds = static_cast<int64_t>(std::numeric_limits<uint32_t>::max());
 constexpr int32_t kMinConnectTimeoutMs = 1;
 constexpr int32_t kMaxConnectTimeoutMs = 3600000;
 constexpr int32_t kMinRdmaTrafficClass = 0;
@@ -73,6 +75,16 @@ Status ParseIntegerFieldInRange(const nlohmann::json &json, const IntegerFieldRa
                            static_cast<long long>(range.min_value), static_cast<long long>(range.max_value), range.unit,
                            static_cast<long long>(val));
   target = static_cast<T>(val);
+  return SUCCESS;
+}
+
+Status ParseBooleanField(const nlohmann::json &json, const char *name, std::optional<bool> &target) {
+  if (!json.contains(name)) {
+    return SUCCESS;
+  }
+  HIXL_CHK_BOOL_RET_STATUS(json.at(name).is_boolean(), PARAM_INVALID, "%s must be a boolean, got type:%s", name,
+                           json.at(name).type_name());
+  target = json.at(name).get<bool>();
   return SUCCESS;
 }
 
@@ -282,6 +294,12 @@ Status ParseCommResourceConfig(const nlohmann::json &json, CommResourceConfigDes
       cfg.nic_topo_path = path;
     }
   }
+  HIXL_CHK_STATUS_RET(ParseBooleanField(json, kGlobalResCfgFailoverEnable, cfg.failover_enable),
+                      "Failed to parse comm_resource_config.failover.enable");
+  IntegerFieldRange pause_range = {kGlobalResCfgFailoverPauseSeconds, kMinFailoverPauseSeconds,
+                                   kMaxFailoverPauseSeconds, " s"};
+  HIXL_CHK_STATUS_RET(ParseIntegerFieldInRange(json, pause_range, cfg.failover_pause_seconds),
+                      "Failed to parse comm_resource_config.failover.pause_seconds");
   return SUCCESS;
 }
 

@@ -18,18 +18,6 @@
 #include "common/hixl_inner_types.h"
 
 namespace hixl {
-enum class CommType : uint32_t {
-  COMM_TYPE_UB_D2D = 0U,
-  COMM_TYPE_UB_H2D = 1U,
-  COMM_TYPE_UB_D2H = 2U,
-  COMM_TYPE_UB_H2H = 3U,
-  COMM_TYPE_ROCE = 4U,
-  COMM_TYPE_HCCS = 5U,
-  COMM_TYPE_UBOE = 6U,
-  COMM_TYPE_UBG = 7U,
-  COMM_TYPE_UBMEM = 8U
-};
-
 enum class DumpLogLevel : uint32_t { EVENT = 0U, ERROR = 1U };
 
 inline TransferStatus ToTransferStatus(HixlCompleteStatus cs) {
@@ -45,36 +33,18 @@ inline TransferStatus ToTransferStatus(HixlCompleteStatus cs) {
   }
 }
 
-inline const char *CommTypeToString(CommType type) {
-  switch (type) {
-    case CommType::COMM_TYPE_UB_D2D:
-      return "UB_D2D";
-    case CommType::COMM_TYPE_UB_H2D:
-      return "UB_H2D";
-    case CommType::COMM_TYPE_UB_D2H:
-      return "UB_D2H";
-    case CommType::COMM_TYPE_UB_H2H:
-      return "UB_H2H";
-    case CommType::COMM_TYPE_ROCE:
-      return "ROCE";
-    case CommType::COMM_TYPE_HCCS:
-      return "HCCS";
-    case CommType::COMM_TYPE_UBOE:
-      return "UBOE";
-    case CommType::COMM_TYPE_UBG:
-      return "UB_RTP";
-    case CommType::COMM_TYPE_UBMEM:
-      return "UBMEM";
-    default:
-      return "UNKNOWN";
-  }
-}
-
 class IClientHandler {
  public:
   virtual ~IClientHandler() = default;
 
   virtual Status Connect(uint32_t timeout_ms) = 0;
+  // Whether the leaf currently holds a connected link, as far as the leaf can tell: it mirrors the result of
+  // its last Connect/Disconnect. The route layer consults it before trusting its own connected flag, so a
+  // link that went down behind the route layer is reconnected. A handler that does not implement it counts
+  // as not connected, which only costs an idempotent Connect.
+  virtual bool IsConnected() const {
+    return false;
+  }
   // 只拆传输通道（hcomm channel 句柄），endpoint 与已注册内存保留；之后可再次 Connect。
   virtual Status Disconnect() = 0;
   virtual Status RegisterMem(const MemHandleInfo &mem_info) = 0;

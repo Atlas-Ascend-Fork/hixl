@@ -218,6 +218,8 @@ options[hixl::OPTION_AUTO_CONNECT] = "1";
 | roce_config.timeout | 数字或十进制数字字符串 | 可选 | RDMA重传超时指数，范围[5, 20]，默认20，优先级高于环境变量`HCCL_RDMA_TIMEOUT`，详见 [roce](#grc_roce)。 |
 | comm_resource_config.multi_channel.num_workers | 数字 | 可选 | 多通道并发传输的worker数，详见 [multi_channel](#grc_multi_channel)。 |
 | comm_resource_config.multi_channel.split_batch_size | 数字 | 可选 | 多通道并发传输的buffer拆分粒度，详见 [multi_channel](#grc_multi_channel)。 |
+| comm_resource_config.failover.enable | 布尔 | 可选 | 传输链路异常时是否切换到其他协议链路重传并保留链路，默认false，详见 [failover](#grc_failover)。 |
+| comm_resource_config.failover.pause_seconds | 数字或十进制数字字符串 | 可选 | 链路异常后重新尝试恢复的间隔时间，单位秒，详见 [failover](#grc_failover)。 |
 | comm_resource_config.nic_topo_path | 字符串 | 可选 | 指定Host RoCE网卡与device设备的亲和关系，详见[nic_topo_path](#grc_nic_topo_path)。 |
 | transfer_config.max_transfer_count_per_batch | 数字或十进制数字字符串 | 可选 | 单个内部传输批次最多包含的buffer数量，详见 [max_transfer_count_per_batch](#grc_transfer_batch)。 |
 | transfer_config.max_inflight_desc | 数字或十进制数字字符串 | 可选 | 传输任务下发时允许同时在途的描述符总数上限，详见 [max_inflight_desc](#grc_max_inflight_desc)。 |
@@ -369,6 +371,28 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
     "comm_resource_config.max_active_channels": "128", //可选，CS场景下设备侧同时活跃传输通道数量，取值范围[1, 8192]，默认128
     "comm_resource_config.multi_channel.num_workers": 1, //可选，多通道并发传输的worker数，取值范围[1, 16]，默认1
     "comm_resource_config.multi_channel.split_batch_size": 128 //可选，多通道并发传输的buffer拆分粒度，取值范围[1, 4294967295]，默认128
+}
+```
+
+<a id="grc_failover"></a>
+
+- **failover.enable / failover.pause_seconds**（`comm_resource_config.failover.enable`、`comm_resource_config.failover.pause_seconds`）：链路异常切换与恢复配置。
+  - 同一个远端引擎存在多种可用协议（例如同实例下的`hccs:device`与`roce:device`）时，优先使用优先级更高的协议链路（同实例下`hccs:device`优先于`roce:device`）。可用协议由[protocol_desc](#grc_protocol_desc)限定，与`protocol_desc`中的书写顺序无关。
+  - 开启failover后，首次建链时若首选协议链路不可用，会尝试其他可用协议链路。
+  - `enable`：取值为布尔值，默认false。配置为false时，传输失败后HIXL断开并销毁该远端引擎的链路，下次传输时重新建链（仅在开启AutoConnect时生效；显式Connect的链路在传输失败后保留）。配置为true时，链路异常时自动切换到其他可用协议链路，本次提交的整个buffer批次重新提交一次；全部可用链路均失败时本次传输返回失败（提交阶段返回NOT_CONNECTED，重传失败时返回最后一次传输的错误码），但保留链路并周期性尝试恢复。
+  - `pause_seconds`：取值范围[1, 4294967295]，单位秒，默认值3600。表示链路异常后重新尝试恢复的间隔时间；存在多条可用链路时，它也是某条链路失败后允许恢复线程再次重连该链路的最短间隔。仅有一条可用链路时，失败后会立即重连该链路并重试一次，不受该参数限制。仅在`enable`为true时生效。
+  - 仅在HixlEngine下生效（配置`protocol_desc`后会选用HixlEngine）；CommEngine不读取本配置。
+  - 异步请求在切换过程中若备用链路尚未建立，查询状态时会先完成建链，最长等待建链超时时间。
+  - 参数类错误（如地址非法）与资源不足（RESOURCE_EXHAUSTED）不会触发链路切换，直接返回错误。
+  - **注意**：切换重传以一次传输接口提交的整个buffer批次为单位。链路异常后，该批次会在下一条可用链路上整体重新提交一次；批次内已经传输成功的buffer不会回滚，并可能被再次写入，即至少一次（at-least-once）语义。由于单边读写对相同地址幂等，重复写入不会破坏数据。
+
+使用示例：
+
+```text
+{
+    "comm_resource_config.protocol_desc": ["hccs:device", "roce:device"], //可选，限定可用的通信协议与通信设备位置范围
+    "comm_resource_config.failover.enable": true, //可选，链路异常时切换到其他可用协议链路重传，默认false
+    "comm_resource_config.failover.pause_seconds": 3600 //可选，链路异常后重新尝试恢复的间隔时间，单位秒，默认3600
 }
 ```
 

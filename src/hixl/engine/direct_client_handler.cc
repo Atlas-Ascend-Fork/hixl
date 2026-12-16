@@ -20,11 +20,12 @@
 
 namespace hixl {
 DirectClientHandler::DirectClientHandler(HixlClientHandle handle, const std::string &local_engine,
-                                         const std::string &remote_engine, const HandlerCreateArgs::EndpointPair &pair)
+                                         const std::string &remote_engine, const EndpointPair &pair)
     : handle_(handle), local_engine_(local_engine), remote_engine_(remote_engine), pair_(pair) {}
 
-Status DirectClientHandler::Create(const HandlerCreateArgs &args, std::unique_ptr<DirectClientHandler> &out) {
-  const auto &pair = args.matched_pairs[0];
+Status DirectClientHandler::Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
+                                   std::unique_ptr<DirectClientHandler> &out) {
+  const auto &pair = spec.pairs[0];
   // HCCS and fabric mem both drive a fixed-size queue whose depth is bounded by
   // kMaxFixedQueueTransferCountPerBatch, so the per-batch descriptor count must stay inside that budget.
   if (pair.local.protocol == kProtocolHccs || pair.type == CommType::COMM_TYPE_UBMEM) {
@@ -60,7 +61,7 @@ Status DirectClientHandler::Create(const HandlerCreateArgs &args, std::unique_pt
 Status DirectClientHandler::Connect(uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (is_connected_) {
-    HIXL_LOGE(ALREADY_CONNECTED, "DirectClientHandler already connected");
+    HIXL_LOGW("DirectClientHandler already connected");
     return ALREADY_CONNECTED;
   }
   Status ret = static_cast<Status>(HixlCSClientConnect(handle_, timeout_ms));
@@ -72,13 +73,20 @@ Status DirectClientHandler::Connect(uint32_t timeout_ms) {
   return ret;
 }
 
+bool DirectClientHandler::IsConnected() const {
+  return is_connected_;
+}
+
 Status DirectClientHandler::Disconnect() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!is_connected_) {
-    return SUCCESS;
+  std::scoped_lock lock(mutex_, complete_handles_mutex_);
+  Status ret = SUCCESS;
+  if (is_connected_) {
+    ret = static_cast<Status>(HixlCSClientDisconnect(handle_));
+    is_connected_ = false;
   }
-  Status ret = static_cast<Status>(HixlCSClientDisconnect(handle_));
-  is_connected_ = false;
+  // The channel released every in-flight completion handle, so the local request table drops them as well;
+  // a link that is already down may still have left entries behind.
+  complete_handles_.clear();
   return ret;
 }
 

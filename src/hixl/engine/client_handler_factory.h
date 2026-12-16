@@ -11,32 +11,42 @@
 #ifndef CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_FACTORY_H_
 #define CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_FACTORY_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
-#include "common/hixl_inner_types.h"
+
 #include "common/ctrl_msg_plugin.h"
+#include "common/hixl_inner_types.h"
 #include "engine/client_handler.h"
 #include "hixl_options.h"
 
 namespace hixl {
+// Which leaf handler implementation carries a route: one single-protocol channel (DIRECT) or the UB group.
+enum class HandlerType { DIRECT, UB };
 
+// One matched pair of endpoints: where the local side and the peer side meet, and the comm type they speak.
+struct EndpointPair {
+  EndpointConfig local;
+  EndpointConfig remote;
+  CommType type;
+};
+
+// What one leaf handler is built from: the implementation to use and the endpoint pairs it connects.
+// The route layer fills one of these per route, so no route concept leaks into the leaf handlers.
+struct HandlerSpec {
+  HandlerType handler_type;
+  std::vector<EndpointPair> pairs;
+};
+
+// Session level parameters shared by every route towards one peer. Filled once by the client layer; it never
+// carries route state, so a single route cannot be described by it alone.
 struct HandlerCreateArgs {
   std::string server_ip;
   uint32_t server_port;
   std::optional<uint8_t> rdma_tc;
   std::optional<uint8_t> rdma_sl;
-
-  enum class HandlerType { DIRECT, UB };
-  HandlerType handler_type;
-
-  struct EndpointPair {
-    EndpointConfig local;
-    EndpointConfig remote;
-    CommType type;
-  };
-  std::vector<EndpointPair> matched_pairs;
   GlobalResourceConfig global_config;
   bool is_lazy = false;
   uint32_t timeout_ms = 0;
@@ -57,7 +67,7 @@ struct HandlerCreateArgs {
 
 class ClientHandlerFactory {
  public:
-  static Status Create(const HandlerCreateArgs &args, std::unique_ptr<IClientHandler> &out);
+  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec, std::unique_ptr<IClientHandler> &out);
 };
 
 }  // namespace hixl

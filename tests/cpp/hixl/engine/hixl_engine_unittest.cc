@@ -41,6 +41,7 @@
 #include "engine/direct_client_handler.h"
 #include "engine/ub_client_handler.h"
 #include "cs/hixl_cs_server.h"
+#include "engine/routing_client_handler.h"
 #undef private
 #include "engine/client_handler.h"
 #include "hixl/hixl_types.h"
@@ -1541,7 +1542,7 @@ class ErrorCountingSlogStub : public llm::SlogStub {
   uint32_t error_count_{0U};
 };
 
-class MockClientHandler : public IClientHandler {
+class MockClientHandler : public IClientHandler, public IRouteRecovery {
  public:
   Status Connect(uint32_t) override {
     ++connect_calls;
@@ -1592,6 +1593,10 @@ class MockClientHandler : public IClientHandler {
     ++finalize_calls;
     return finalize_ret;
   }
+  Status RecoverRoutes() override {
+    ++recover_calls;
+    return recover_ret;
+  }
   void Dump(const char *, DumpLogLevel = DumpLogLevel::EVENT) const override {}
 
   std::map<TransferReq, TransferStatus> status_by_req;
@@ -1603,7 +1608,9 @@ class MockClientHandler : public IClientHandler {
   std::string last_imported_mem_json;
   std::function<void()> import_remote_mem_hook;
   Status finalize_ret = SUCCESS;
+  Status recover_ret = SUCCESS;
   uint32_t finalize_calls = 0U;
+  uint32_t recover_calls = 0U;
   Status register_ret = SUCCESS;
   Status connect_ret = SUCCESS;
   uint32_t connect_calls = 0U;
@@ -1636,11 +1643,17 @@ static bool ClientHasLocalMem(const ClientPtr &client, MemHandle mem_handle) {
   if (client == nullptr || client->client_handler_ == nullptr) {
     return false;
   }
-  auto *direct = dynamic_cast<DirectClientHandler *>(client->client_handler_.get());
+  // HixlClient always holds a RoutingClientHandler; the leaf executor sits on its primary route.
+  IClientHandler *primary = client->client_handler_.get();
+  const auto *routing = dynamic_cast<const RoutingClientHandler *>(primary);
+  if (routing != nullptr) {
+    primary = routing->group_->RouteAt(0U).executor.get();
+  }
+  auto *direct = dynamic_cast<DirectClientHandler *>(primary);
   if (direct != nullptr) {
     return direct->handle_to_mem_handle_.count(mem_handle) != 0U;
   }
-  auto *ub = dynamic_cast<UbClientHandler *>(client->client_handler_.get());
+  auto *ub = dynamic_cast<UbClientHandler *>(primary);
   if (ub != nullptr) {
     return ub->handle_to_mem_record_.count(mem_handle) != 0U;
   }
@@ -1694,15 +1707,78 @@ class ClientManagerTest : public hixl::test::PlainTlsTest {};
 TEST_F(ClientManagerTest, HeartbeatInitializeStartsAndStopsThread) {
   ClientManager manager;
   EXPECT_EQ(manager.Initialize(true), SUCCESS);
-  EXPECT_TRUE(manager.heartbeat_sender_.joinable());
+  EXPECT_TRUE(manager.health_monitor_.HeartbeatRunning());
   EXPECT_EQ(manager.Finalize(), SUCCESS);
 }
 
 TEST_F(ClientManagerTest, HeartbeatInitializeWithoutAutoConnectDoesNotStartThread) {
   ClientManager manager;
   EXPECT_EQ(manager.Initialize(false), SUCCESS);
-  EXPECT_FALSE(manager.heartbeat_sender_.joinable());
+  EXPECT_FALSE(manager.health_monitor_.HeartbeatRunning());
   EXPECT_EQ(manager.Finalize(), SUCCESS);
+}
+
+TEST_F(ClientManagerTest, RecoveryThreadRunsOnlyWhenFailoverEnabled) {
+  ClientManager heartbeat_only;
+  ASSERT_EQ(heartbeat_only.Initialize(true, std::nullopt, false, 1U), SUCCESS);
+  EXPECT_TRUE(heartbeat_only.health_monitor_.HeartbeatRunning());
+  EXPECT_FALSE(heartbeat_only.health_monitor_.RecoveryRunning());
+  ASSERT_EQ(heartbeat_only.Finalize(), SUCCESS);
+  EXPECT_FALSE(heartbeat_only.health_monitor_.HeartbeatRunning());
+
+  // Failover without auto-connect: no heartbeat (as today) but the recovery round still runs.
+  ClientManager recovering;
+  ASSERT_EQ(recovering.Initialize(false, std::nullopt, true, 1U), SUCCESS);
+  EXPECT_FALSE(recovering.health_monitor_.HeartbeatRunning());
+  EXPECT_TRUE(recovering.health_monitor_.RecoveryRunning());
+  ASSERT_EQ(recovering.Finalize(), SUCCESS);
+  EXPECT_FALSE(recovering.health_monitor_.RecoveryRunning());
+}
+
+// The recovery thread does not inherit the context of the thread that initialized the engine, so the manager
+// captures that context and restores it before every recovery round.
+TEST_F(ClientManagerTest, RecoveryRoundRestoresTheContextCapturedAtInitialize) {
+  const auto engine_ctx = reinterpret_cast<aclrtContext>(0x1U);
+  const auto other_ctx = reinterpret_cast<aclrtContext>(0x2U);
+  ASSERT_EQ(aclrtSetCurrentContext(engine_ctx), ACL_SUCCESS);
+  ClientManager manager;
+  ASSERT_EQ(manager.Initialize(false, std::nullopt, true, 1U), SUCCESS);
+  ASSERT_EQ(manager.Finalize(), SUCCESS);  // the round is driven by hand so the check stays single threaded
+
+  // The thread that runs the round starts with a context of its own.
+  ASSERT_EQ(aclrtSetCurrentContext(other_ctx), ACL_SUCCESS);
+  manager.RecoverClients();
+  aclrtContext current = nullptr;
+  ASSERT_EQ(aclrtGetCurrentContext(&current), ACL_SUCCESS);
+  EXPECT_EQ(current, engine_ctx);
+}
+
+// Recovery relies on Recover()'s own try_lock, not on IsBusy(): a link pinned by the eviction thread or carrying
+// unpolled async requests must still get its DOWN routes back, because recovery never touches in-flight requests.
+TEST_F(ClientManagerTest, RecoverClientsRecoversEveryClientRegardlessOfUseCount) {
+  ClientManager manager;
+  ASSERT_EQ(manager.Initialize(false), SUCCESS);
+  auto idle_handler = std::make_unique<MockClientHandler>();
+  auto *idle_handler_ptr = idle_handler.get();
+  auto idle = CreateMockClient(std::move(idle_handler));
+  manager.clients_["127.0.0.1:26300"] = idle;
+  auto pinned_handler = std::make_unique<MockClientHandler>();
+  auto *pinned_handler_ptr = pinned_handler.get();
+  auto pinned = CreateMockClient(std::move(pinned_handler));
+  pinned->AcquireUse();
+  manager.clients_["127.0.0.1:26301"] = pinned;
+
+  manager.RecoverClients();
+  EXPECT_EQ(idle_handler_ptr->recover_calls, 1U);
+  EXPECT_EQ(pinned_handler_ptr->recover_calls, 1U);
+
+  // A failing client is skipped and the round still moves on to the next client.
+  idle_handler_ptr->recover_ret = FAILED;
+  manager.RecoverClients();
+  EXPECT_EQ(idle_handler_ptr->recover_calls, 2U);
+  EXPECT_EQ(pinned_handler_ptr->recover_calls, 2U);
+  pinned->ReleaseUse();
+  ASSERT_EQ(manager.Finalize(), SUCCESS);
 }
 
 TEST_F(ClientManagerTest, GetOrCreateClientReturnsExistingClient) {
@@ -2467,6 +2543,43 @@ TEST(HixlEngineBatchStatusTest, SkipWaitingStillReturnsFailedAfterEngineDisconne
   EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
 }
 
+// failover 开启：传输失败后 client 保留，交给路由层与恢复线程；关闭：维持失败即断链销毁。
+TEST_F(HixlEngineTest, TransferFailureKeepsClientOnlyWhenFailoverEnabled) {
+  HixlEngine engine("127.0.0.1");
+  engine.is_initialized_ = true;
+  engine.auto_connect_ = true;
+  ASSERT_EQ(engine.client_manager_.Initialize(true), SUCCESS);
+  auto client = CreateMockClient();
+  engine.client_manager_.clients_["127.0.0.1:26300"] = client;
+
+  engine.failover_enabled_ = true;
+  EXPECT_EQ(engine.HandleTransferFailure("127.0.0.1:26300", kTimeOut), SUCCESS);
+  EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), client);
+
+  engine.failover_enabled_ = false;
+  EXPECT_EQ(engine.HandleTransferFailure("127.0.0.1:26300", kTimeOut), SUCCESS);
+  EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), nullptr);
+  engine.Finalize();
+}
+
+// failover 开启：批量查询失败后链路仍在，其余请求继续被查询而不是被整批判失败。
+TEST(HixlEngineBatchStatusTest, FailedStatusKeepsEngineWhenFailoverEnabled) {
+  HixlEngine engine("127.0.0.1:26200");
+  DisconnectedBatchStatusContext ctx{};
+  SetupDisconnectedEngineWithFailedTransferReqs(engine, ctx);
+  engine.client_manager_.clients_["127.0.0.1:26300"] = ctx.client;
+  engine.failover_enabled_ = true;
+
+  GetTransferStatusArgs args{};
+  std::vector<TransferResult> results;
+  EXPECT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_EQ(results[0].status, TransferStatus::FAILED);
+  EXPECT_EQ(results[1].status, TransferStatus::FAILED);
+  EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), ctx.client);
+  EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
+}
+
 // auto_connect=1，显式 Connect 后再 transfer — 验证用户主动建链后传输正常
 TEST_F(HixlEngineTest, TestAutoConnectExplicitConnectBeforeTransfer) {
   HixlEngine engine1("127.0.0.1");
@@ -2879,7 +2992,7 @@ TEST_F(HixlEngineTest, InitializeUbMemSucceedsAndRegisterMem) {
   EXPECT_EQ(engine.endpoint_list_[0].protocol, kProtocolUbmem);
   EXPECT_EQ(engine.endpoint_list_[0].placement, kPlacementDevice);
   EXPECT_FALSE(engine.auto_connect_);
-  EXPECT_FALSE(engine.client_manager_.heartbeat_sender_.joinable());
+  EXPECT_FALSE(engine.client_manager_.health_monitor_.HeartbeatRunning());
   std::vector<uint8_t> buf(64, 0);
   MemDesc mem{};
   mem.addr = reinterpret_cast<uintptr_t>(buf.data());
@@ -3007,7 +3120,7 @@ TEST_F(HixlEngineTest, UbMemAutoConnectStartsHeartbeat) {
   ASSERT_EQ(HixlOptions::Parse(options, parsed), SUCCESS);
   ASSERT_EQ(engine.Initialize(parsed), SUCCESS);
   EXPECT_TRUE(engine.auto_connect_);
-  EXPECT_TRUE(engine.client_manager_.heartbeat_sender_.joinable());
+  EXPECT_TRUE(engine.client_manager_.health_monitor_.HeartbeatRunning());
   engine.Finalize();
 }
 
@@ -3156,7 +3269,7 @@ static ClientPtr InjectClient(HixlEngine &engine, const std::string &remote_engi
     client->imported_mem_ = imported->mem;
   }
   // A real link always has endpoint pairs, and roce needs local memory registered per link.
-  HandlerCreateArgs::EndpointPair pair{};
+  EndpointPair pair{};
   pair.local.protocol = kProtocolRoce;
   pair.local.placement = kPlacementHost;
   client->link_pairs_.push_back(pair);

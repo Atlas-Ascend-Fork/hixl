@@ -40,6 +40,11 @@ class MultiChannelDispatcher {
   void DestroyHandles();
 
   void Reset();
+  // Drops the bookkeeping of every asynchronous request. The worker handles themselves were released by the
+  // channel disconnect, so the entries must never be queried again; the worker pool stays usable.
+  void ReleaseInflightRequests() {
+    async_workers_.clear();
+  }
 
   const std::vector<HixlClientHandle> &Handles() const {
     return handles_;

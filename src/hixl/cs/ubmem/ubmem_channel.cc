@@ -63,6 +63,10 @@ Status UbMemChannel::DoConnect(const ChannelDesc &channel_desc, uint32_t timeout
 }
 
 Status UbMemChannel::Disconnect() {
+  // The link is going away, so the transfers already issued for it are abandoned together with their handles.
+  if (engine_ != nullptr) {
+    engine_->AbortPendingHandles();
+  }
   channel_handle_ = 0UL;
   return SUCCESS;
 }

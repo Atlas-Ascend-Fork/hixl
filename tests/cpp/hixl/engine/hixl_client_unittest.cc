@@ -40,6 +40,7 @@
 #include "engine/direct_multi_channel_handler.h"
 #include "engine/ub_client_handler.h"
 #include "engine/ub_multi_channel_handler.h"
+#include "engine/routing_client_handler.h"
 #undef private
 #include "engine/client_handler_factory.h"
 #include "engine/endpoint_generator/endpoint_generator.h"
@@ -79,6 +80,13 @@ static std::vector<uint32_t> kRemoteMems(kMemNum, kNum2);
 
 namespace {
 uint32_t g_client_destroy_count = 0U;
+}
+
+// HixlClient always holds a RoutingClientHandler; tests inspecting a leaf executor reach it through the
+// primary route (hixl_test is built with -fno-access-control, so no test accessor is needed in production code).
+static IClientHandler *PrimaryExecutorOf(const HixlClient &client) {
+  const auto *routing = dynamic_cast<const RoutingClientHandler *>(client.client_handler_.get());
+  return routing != nullptr ? routing->group_->RouteAt(0U).executor.get() : client.client_handler_.get();
 }
 
 extern "C" HixlStatus __real_HixlCSClientDestroy(HixlClientHandle client_handle);
@@ -800,9 +808,9 @@ class HixlClientUTest : public hixl::test::PlainTlsTest {
   }
 
   void MatchAndVerify(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                      size_t expected_pair_count, HandlerCreateArgs::HandlerType expected_type) {
-    std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-    HandlerCreateArgs::HandlerType handler_type;
+                      size_t expected_pair_count, HandlerType expected_type) {
+    std::vector<EndpointPair> matched_pairs;
+    HandlerType handler_type;
     Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
     EXPECT_EQ(st, SUCCESS);
     EXPECT_EQ(handler_type, expected_type);
@@ -811,21 +819,21 @@ class HixlClientUTest : public hixl::test::PlainTlsTest {
 
   void MatchAndVerifyCommType(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
                               CommType expected_comm_type) {
-    std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-    HandlerCreateArgs::HandlerType handler_type;
+    std::vector<EndpointPair> matched_pairs;
+    HandlerType handler_type;
     Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
     EXPECT_EQ(st, SUCCESS);
-    EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::DIRECT);
+    EXPECT_EQ(handler_type, HandlerType::DIRECT);
     ASSERT_EQ(matched_pairs.size(), 1U);
     EXPECT_EQ(matched_pairs[0].type, expected_comm_type);
   }
 
   void MatchSingleDirectAndVerify(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                                  CommType expected_comm_type, HandlerCreateArgs::EndpointPair &matched_pair) {
-    std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-    HandlerCreateArgs::HandlerType handler_type;
+                                  CommType expected_comm_type, EndpointPair &matched_pair) {
+    std::vector<EndpointPair> matched_pairs;
+    HandlerType handler_type;
     ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-    EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::DIRECT);
+    EXPECT_EQ(handler_type, HandlerType::DIRECT);
     ASSERT_EQ(matched_pairs.size(), 1U);
     EXPECT_EQ(matched_pairs[0].type, expected_comm_type);
     matched_pair = matched_pairs[0];
@@ -1322,6 +1330,89 @@ TEST_F(HixlClientUTest, DirectClientHandlerGetTransferStatusWaiting) {
   EXPECT_EQ(handler.complete_handles_.count(req), 1U);
 }
 
+TEST_F(HixlClientUTest, DirectClientHandlerDisconnectDropsInflightRequests) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  const auto req = reinterpret_cast<TransferReq>(0x1234);
+  handler.complete_handles_[req] = reinterpret_cast<CompleteHandle>(0x5678);
+  handler.is_connected_ = true;
+  // The channel released the handle on disconnect, so the handler must not hand it out for another poll.
+  ASSERT_EQ(handler.Disconnect(), SUCCESS);
+  EXPECT_TRUE(handler.complete_handles_.empty());
+  TransferStatus status = TransferStatus::COMPLETED;
+  EXPECT_EQ(handler.GetTransferStatus(req, status), FAILED);
+}
+
+TEST_F(HixlClientUTest, DirectMultiChannelHandlerDisconnectDropsInflightRequests) {
+  DirectMultiChannelHandler handler("local", "remote", EndpointPair{});
+  const auto req = reinterpret_cast<TransferReq>(0x1234);
+  handler.dispatcher_.async_workers_[req] = {};
+  handler.is_connected_ = true;
+  ASSERT_EQ(handler.Disconnect(), SUCCESS);
+  EXPECT_TRUE(handler.dispatcher_.async_workers_.empty());
+}
+
+TEST_F(HixlClientUTest, UbHandlerDisconnectDropsInflightRequestsOfEveryLink) {
+  UbClientHandler handler({}, "local", "remote", {});
+  const auto req = reinterpret_cast<TransferReq>(0x1234);
+  handler.async_workers_[req] = {};
+  handler.connected_types_.insert(CommType::COMM_TYPE_UB_D2D);
+  ASSERT_EQ(handler.Disconnect(), SUCCESS);
+  EXPECT_TRUE(handler.async_workers_.empty());
+  EXPECT_TRUE(handler.connected_types_.empty());
+}
+
+TEST_F(HixlClientUTest, HostChannelDisconnectReleasesInflightCompleteHandles) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  auto *channel = dynamic_cast<HcommHostChannel *>(client.client_channel_.get());
+  ASSERT_NE(channel, nullptr);
+  // Two requests are in flight; the first one even completed without ever being polled.
+  const int32_t first = channel->AcquireFlagIndex();
+  const int32_t second = channel->AcquireFlagIndex();
+  ASSERT_GE(first, 0);
+  ASSERT_GE(second, 0);
+  channel->live_handles_[static_cast<size_t>(first)] = new CompleteHandleInfo{};
+  channel->live_handles_[static_cast<size_t>(second)] = new CompleteHandleInfo{};
+  channel->flag_queue_[static_cast<size_t>(first)] = 1U;
+  ASSERT_EQ(channel->Disconnect(), SUCCESS);
+  EXPECT_EQ(channel->live_handles_[static_cast<size_t>(first)], nullptr);
+  EXPECT_EQ(channel->live_handles_[static_cast<size_t>(second)], nullptr);
+  // A flag left raised would report the next transfer on that index as done.
+  EXPECT_EQ(channel->flag_queue_[static_cast<size_t>(first)], 0U);
+  EXPECT_EQ(channel->top_index_, channel->live_handles_.size());
+  // Both indices are back in the queue, so a later transfer gets one of them instead of running out.
+  EXPECT_EQ(channel->AcquireFlagIndex(), first);
+}
+
+TEST_F(HixlClientUTest, DirectHandlerDropsInflightRequestsEvenWhenTheLinkIsAlreadyDown) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  const auto req = reinterpret_cast<TransferReq>(0x1234);
+  handler.complete_handles_[req] = reinterpret_cast<CompleteHandle>(0x5678);
+  // A failed reconnect leaves the handler disconnected with entries still in its table.
+  ASSERT_EQ(handler.Disconnect(), SUCCESS);
+  EXPECT_TRUE(handler.complete_handles_.empty());
+}
+
+TEST_F(HixlClientUTest, DirectMultiChannelHandlerDropsInflightRequestsEvenWhenTheLinkIsAlreadyDown) {
+  DirectMultiChannelHandler handler("local", "remote", EndpointPair{});
+  handler.dispatcher_.async_workers_[reinterpret_cast<TransferReq>(0x1234)] = {};
+  ASSERT_EQ(handler.Disconnect(), SUCCESS);
+  EXPECT_TRUE(handler.dispatcher_.async_workers_.empty());
+}
+
+TEST_F(HixlClientUTest, UbHandlerImportWithoutALinkToleratesAClosedControlConnection) {
+  // The control connection is closed, so the table cannot be re-read now: the import still succeeds and
+  // the table stays marked as changed, to be re-read when the first link connects.
+  UbClientHandler handler({}, "local", "remote", {});
+  handler.remote_mem_changed_ = false;
+  ASSERT_EQ(handler.ImportRemoteMem("[]", 1000U), SUCCESS);
+  EXPECT_TRUE(handler.remote_mem_changed_);
+}
+
 TEST_F(HixlClientUTest, DirectClientHandlerDeregisterMemMissingHandleSucceeds) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
@@ -1332,7 +1423,7 @@ TEST_F(HixlClientUTest, DirectClientHandlerDeregisterMemMissingHandleSucceeds) {
 TEST_F(HixlClientUTest, DirectClientHandlerSkipsHccsClientRegWhenLocalOnly) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  HandlerCreateArgs::EndpointPair pair{};
+  EndpointPair pair{};
   pair.type = CommType::COMM_TYPE_HCCS;
   DirectClientHandler handler(static_cast<HixlClientHandle>(&client), "", "", pair);
   int32_t buf = 0;
@@ -1346,7 +1437,7 @@ TEST_F(HixlClientUTest, DirectClientHandlerSkipsHccsClientRegWhenLocalOnly) {
 TEST_F(HixlClientUTest, DirectClientHandlerSkipsUbmemClientRegWhenLocalOnly) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  HandlerCreateArgs::EndpointPair pair{};
+  EndpointPair pair{};
   pair.type = CommType::COMM_TYPE_UBMEM;
   DirectClientHandler handler(static_cast<HixlClientHandle>(&client), "", "", pair);
   int32_t buf = 0;
@@ -1360,7 +1451,7 @@ TEST_F(HixlClientUTest, DirectClientHandlerSkipsUbmemClientRegWhenLocalOnly) {
 TEST_F(HixlClientUTest, DirectClientHandlerStillRegistersRoceWhenLocalOnly) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  HandlerCreateArgs::EndpointPair pair{};
+  EndpointPair pair{};
   pair.type = CommType::COMM_TYPE_ROCE;
   DirectClientHandler handler(static_cast<HixlClientHandle>(&client), "", "", pair);
   int32_t buf = 0;
@@ -1560,15 +1651,16 @@ TEST_F(HixlClientUTest, UbClientHandlerCreateReleasesHandlesWhenLaterPairFails) 
   args.server_port = kServerPort;
   args.rdma_tc = kDefaultRdmaTc;
   args.rdma_sl = kDefaultRdmaSl;
-  args.handler_type = HandlerCreateArgs::HandlerType::UB;
-  args.matched_pairs = {
+  HandlerSpec spec{};
+  spec.handler_type = HandlerType::UB;
+  spec.pairs = {
       {MakeRoceHostLocalEp(), MakeRoceHostRemoteEp(), CommType::COMM_TYPE_ROCE},
       {EndpointConfig{}, EndpointConfig{}, CommType::COMM_TYPE_UB_D2D},
   };
 
   std::unique_ptr<UbClientHandler> handler;
   g_client_destroy_count = 0U;
-  const Status ret = UbClientHandler::Create(args, handler);
+  const Status ret = UbClientHandler::Create(args, spec, handler);
   const uint32_t destroy_count = g_client_destroy_count;
   g_client_destroy_count = 0U;
 
@@ -1739,8 +1831,8 @@ TEST_F(HixlClientUTest, UbClientHandlerRegisterMemSameHandleIsIdempotent) {
 
 TEST_F(HixlClientUTest, UbClientHandlerDumpIncludesEndpointPair) {
   auto handle = reinterpret_cast<HixlClientHandle>(0x1234);
-  HandlerCreateArgs::EndpointPair pair{MakeUbEp("local_eid", "remote_eid", "device"),
-                                       MakeUbEp("remote_eid", "local_eid", "device"), CommType::COMM_TYPE_UB_D2D};
+  EndpointPair pair{MakeUbEp("local_eid", "remote_eid", "device"), MakeUbEp("remote_eid", "local_eid", "device"),
+                    CommType::COMM_TYPE_UB_D2D};
   UbClientHandler handler({{pair.type, handle}}, "local_engine", "remote_engine", {{pair.type, pair}});
   auto log_capture = std::make_shared<llm::LogCaptureStub>();
   const std::string local_pattern = "local_endpoint:{EndpointConfig{protocol: ub_ctp, comm_id: local_eid";
@@ -1974,12 +2066,12 @@ TEST_F(HixlClientUTest, EndpointMatcherDstEidPriorityTest) {
                                        MakeUbEp("eid_x", "remote_1", "device"),
                                        MakeUbEp("host_local", "", "host", "host_plane")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type,
                                               MakeLinkPriorityConfig(LinkType::PEER2PEER));
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::UB);
+  EXPECT_EQ(handler_type, HandlerType::UB);
   // The configured direct pair fills the D2D slot before the CLOS wildcard.
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "eid_x");
@@ -2008,10 +2100,10 @@ TEST_F(HixlClientUTest, EndpointMatcherPrefersPg0InGeneratorOrderTest) {
                                         MakeUbEp("remote_host_pg0", "", "host", "plane_pg_0"),
                                         MakeUbEp("remote_host_pg1", "", "host", "plane_pg_1")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::UB);
+  EXPECT_EQ(handler_type, HandlerType::UB);
   ASSERT_EQ(matched_pairs.size(), 4U);
   for (const auto &pair : matched_pairs) {
     EXPECT_EQ(pair.local.plane, "plane_pg_0");
@@ -2027,10 +2119,10 @@ TEST_F(HixlClientUTest, EndpointMatcherPrefersPg0WhenPg1ComesFirstTest) {
       MakeUbEp("remote_device_pg1", "", "device", "plane_pg_1"), MakeUbEp("remote_host_pg1", "", "host", "plane_pg_1"),
       MakeUbEp("remote_device_pg0", "", "device", "plane_pg_0"), MakeUbEp("remote_host_pg0", "", "host", "plane_pg_0")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::UB);
+  EXPECT_EQ(handler_type, HandlerType::UB);
   ASSERT_EQ(matched_pairs.size(), 4U);
   std::map<CommType, size_t> type_counts;
   for (const auto &pair : matched_pairs) {
@@ -2052,8 +2144,8 @@ TEST_F(HixlClientUTest, EndpointMatcherPreservesOrderWithinSameDstAndPlanePriori
     }
     std::vector<EndpointConfig> remote = {MakeUbEp("remote_device", "", "device", "plane_pg_0")};
 
-    std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-    HandlerCreateArgs::HandlerType handler_type;
+    std::vector<EndpointPair> matched_pairs;
+    HandlerType handler_type;
     ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
     ASSERT_EQ(matched_pairs.size(), 1U);
     EXPECT_EQ(matched_pairs[0].local.comm_id, "local_device_0");
@@ -2075,11 +2167,11 @@ TEST_F(HixlClientUTest, EndpointMatcherLinkPrioritySelectsD2DWithoutChangingOthe
       remote.push_back(MakeUbEp("remote_host", "", "host", "mesh"));
     }
     for (const auto priority : {LinkType::PEER2NET, LinkType::PEER2PEER}) {
-      std::vector<HandlerCreateArgs::EndpointPair> pairs;
-      HandlerCreateArgs::HandlerType handler;
+      std::vector<EndpointPair> pairs;
+      HandlerType handler;
       ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, MakeLinkPriorityConfig(priority)),
                 SUCCESS);
-      EXPECT_EQ(handler, with_host ? HandlerCreateArgs::HandlerType::UB : HandlerCreateArgs::HandlerType::DIRECT);
+      EXPECT_EQ(handler, with_host ? HandlerType::UB : HandlerType::DIRECT);
       // The mesh device peer targets local_direct, so this fixture has no H2D pair.
       ASSERT_EQ(pairs.size(), with_host ? 3U : 1U);
       for (const auto &pair : pairs) {
@@ -2090,8 +2182,8 @@ TEST_F(HixlClientUTest, EndpointMatcherLinkPrioritySelectsD2DWithoutChangingOthe
         }
       }
     }
-    std::vector<HandlerCreateArgs::EndpointPair> pairs;
-    HandlerCreateArgs::HandlerType handler;
+    std::vector<EndpointPair> pairs;
+    HandlerType handler;
     ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
     EXPECT_EQ(pairs.front().local.comm_id, "local_pg0");
   }
@@ -2106,8 +2198,8 @@ TEST_F(HixlClientUTest, EndpointMatcherLinkPriorityFallsBackWhenPreferredTypeCan
       std::vector<EndpointConfig> remote =
           only_pg ? std::vector<EndpointConfig>{MakeUbEp("remote_pg1", "", "device", "plane_pg_1")}
                   : std::vector<EndpointConfig>{MakeUbEp("remote_direct", "local_direct", "device", "mesh")};
-      std::vector<HandlerCreateArgs::EndpointPair> pairs;
-      HandlerCreateArgs::HandlerType handler;
+      std::vector<EndpointPair> pairs;
+      HandlerType handler;
       ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, MakeLinkPriorityConfig(priority)),
                 SUCCESS);
       ASSERT_EQ(pairs.size(), 1U);
@@ -2138,8 +2230,8 @@ TEST_F(HixlClientUTest, EndpointMatcherLogsPreferredLinkStatusAndBothCandidateCo
       auto capture = std::make_shared<llm::LogCaptureStub>();
       capture->AddCapturePattern("EndpointMatcher D2D priority:");
       capture->SetLevelInfo();
-      std::vector<HandlerCreateArgs::EndpointPair> pairs;
-      HandlerCreateArgs::HandlerType handler;
+      std::vector<EndpointPair> pairs;
+      HandlerType handler;
       llm::SlogStub::SetInstance(capture);
       const Status ret =
           EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, MakeLinkPriorityConfig(priority));
@@ -2176,8 +2268,8 @@ TEST_F(HixlClientUTest, EndpointMatcherLinkPriorityUsesOnlyAvailableTypeAndKeeps
       remote.insert(remote.begin(), MakeUbEp("remote_pg1", "", "device", "plane_pg_1"));
     }
     for (const auto priority : {LinkType::PEER2NET, LinkType::PEER2PEER}) {
-      std::vector<HandlerCreateArgs::EndpointPair> pairs;
-      HandlerCreateArgs::HandlerType handler;
+      std::vector<EndpointPair> pairs;
+      HandlerType handler;
       ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, MakeLinkPriorityConfig(priority)),
                 SUCCESS);
       ASSERT_EQ(pairs.size(), 1U);
@@ -2198,8 +2290,8 @@ TEST_F(HixlClientUTest, EndpointMatcherClassifiesLinksWithoutFixedPlaneNames) {
       auto capture = std::make_shared<llm::LogCaptureStub>();
       capture->AddCapturePattern("EndpointMatcher D2D priority:");
       capture->SetLevelInfo();
-      std::vector<HandlerCreateArgs::EndpointPair> pairs;
-      HandlerCreateArgs::HandlerType handler;
+      std::vector<EndpointPair> pairs;
+      HandlerType handler;
       auto config = MakeLinkPriorityConfig(priority);
       config.channel_pool.max_channel = 100U;
       llm::SlogStub::SetInstance(capture);
@@ -2236,8 +2328,8 @@ TEST_F(HixlClientUTest, EndpointMatcherSelectsValidClosOrDirectEndpointsByPriori
   for (const auto *priority : {"default", "PEER2NET", "PEER2PEER"}) {
     SCOPED_TRACE(priority);
     const bool direct = std::string(priority) == "PEER2PEER";
-    std::vector<HandlerCreateArgs::EndpointPair> pairs;
-    HandlerCreateArgs::HandlerType handler;
+    std::vector<EndpointPair> pairs;
+    HandlerType handler;
     Status ret;
     if (std::string(priority) == "default") {
       ret = EndpointMatcher::MatchEndpoints(local, remote, pairs, handler);
@@ -2247,7 +2339,7 @@ TEST_F(HixlClientUTest, EndpointMatcherSelectsValidClosOrDirectEndpointsByPriori
     }
     ASSERT_EQ(ret, SUCCESS);
     ASSERT_EQ(pairs.size(), 1U);
-    EXPECT_EQ(handler, HandlerCreateArgs::HandlerType::DIRECT);
+    EXPECT_EQ(handler, HandlerType::DIRECT);
     EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_UB_D2D);
     EXPECT_EQ(pairs[0].local.comm_id, direct ? "local_direct" : "local_pg0");
     EXPECT_EQ(pairs[0].remote.comm_id, direct ? "remote_direct" : "remote_pg0");
@@ -2263,8 +2355,8 @@ TEST_F(HixlClientUTest, EndpointMatcherFallsBackToPg1WhenPg0DoesNotMatchTest) {
                                        MakeUbEp("local_pg0", "", "device", "plane_pg_0")};
   std::vector<EndpointConfig> remote = {MakeUbEp("remote_pg1", "", "device", "plane_pg_1")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "local_pg1");
@@ -2280,8 +2372,8 @@ TEST_F(HixlClientUTest, EndpointMatcherUsesPgPlaneWhenDirectEidsDoNotMatch) {
                                         MakeUbEp("remote_pg", "", "device", "plane_pg_0")};
 
   for (const auto priority : {LinkType::PEER2NET, LinkType::PEER2PEER}) {
-    std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-    HandlerCreateArgs::HandlerType handler_type;
+    std::vector<EndpointPair> matched_pairs;
+    HandlerType handler_type;
     ASSERT_EQ(
         EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type, MakeLinkPriorityConfig(priority)),
         SUCCESS);
@@ -2298,8 +2390,8 @@ TEST_F(HixlClientUTest, EndpointMatcherDoesNotUseUbCtpAcrossSuperPods) {
   std::vector<EndpointConfig> remote = {MakeUbEp("remote_pg", "", "device", "plane_pg_0")};
   remote[0].net_instance_id = "superpod2-2";
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), PARAM_INVALID);
   EXPECT_TRUE(matched_pairs.empty());
 }
@@ -2310,7 +2402,7 @@ TEST_F(HixlClientUTest, EndpointMatcherAllDstEidEmptyTest) {
                                         MakeUbEp("remote_2", "", "host", "default")};
   std::vector<EndpointConfig> local = {MakeUbEp("local_1", "", "device", "default"),
                                        MakeUbEp("local_2", "", "host", "default")};
-  MatchAndVerify(local, remote, 4U, HandlerCreateArgs::HandlerType::UB);
+  MatchAndVerify(local, remote, 4U, HandlerType::UB);
 }
 
 // 所有local dst_eid都非空时排序也不影响匹配结果
@@ -2319,7 +2411,7 @@ TEST_F(HixlClientUTest, EndpointMatcherAllDstEidNonEmptyTest) {
                                         MakeUbEp("remote_2", "l2_eid", "host")};
   std::vector<EndpointConfig> local = {MakeUbEp("l1_eid", "remote_1", "device"),
                                        MakeUbEp("l2_eid", "remote_2", "host")};
-  MatchAndVerify(local, remote, 2U, HandlerCreateArgs::HandlerType::UB);
+  MatchAndVerify(local, remote, 2U, HandlerType::UB);
 }
 
 TEST_F(HixlClientUTest, EndpointExchangeExpandsCommonHostForDeviceToHostMatchTest) {
@@ -2334,8 +2426,8 @@ TEST_F(HixlClientUTest, EndpointExchangeExpandsCommonHostForDeviceToHostMatchTes
 
   std::vector<EndpointConfig> local = {MakeUbEp("eid-middle", "", kPlacementDevice, "plane-a")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "eid-middle");
@@ -2348,8 +2440,8 @@ TEST_F(HixlClientUTest, EndpointMatcherKeepsPhysicalCommonHostForHostToDeviceMat
   std::vector<EndpointConfig> local = {
       MakeUbEp("common-host-eid", "eid-first;eid-middle;eid-last", kPlacementHost, "plane-a")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "common-host-eid");
@@ -2361,10 +2453,10 @@ TEST_F(HixlClientUTest, EndpointMatcherSameServerHostUbCreatesLoopbackH2H) {
   std::vector<EndpointConfig> local = {MakeUbHostEpWithServerId("local_host_eid", "server-0")};
   std::vector<EndpointConfig> remote = {MakeUbHostEpWithServerId("remote_host_eid", "server-0")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::UB);
+  EXPECT_EQ(handler_type, HandlerType::UB);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].type, CommType::COMM_TYPE_UB_H2H);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "remote_host_eid");
@@ -2375,10 +2467,10 @@ TEST_F(HixlClientUTest, EndpointMatcherDifferentServerHostUbKeepsNormalMatching)
   std::vector<EndpointConfig> local = {MakeUbHostEpWithServerId("local_host_eid", "server-0")};
   std::vector<EndpointConfig> remote = {MakeUbHostEpWithServerId("remote_host_eid", "server-1")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::UB);
+  EXPECT_EQ(handler_type, HandlerType::UB);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].type, CommType::COMM_TYPE_UB_H2H);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "local_host_eid");
@@ -2389,10 +2481,10 @@ TEST_F(HixlClientUTest, EndpointMatcherEmptyServerIdHostUbKeepsNormalMatching) {
   std::vector<EndpointConfig> local = {MakeUbHostEpWithServerId("local_host_eid", "server-0")};
   std::vector<EndpointConfig> remote = {MakeUbHostEpWithServerId("remote_host_eid", "")};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::UB);
+  EXPECT_EQ(handler_type, HandlerType::UB);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].type, CommType::COMM_TYPE_UB_H2H);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "local_host_eid");
@@ -2431,11 +2523,11 @@ TEST_F(HixlClientUTest, EndpointMatcherSameInstanceUbPreemptsDirectPriority) {
       MakeUbEp("remote_1", "", "device", "default"), MakeUbEp("remote_2", "", "host", "default"),
       MakeDirectEp(kProtocolHccs, kPlacementDevice), MakeDirectEp(kProtocolUboe, kPlacementDevice)};
 
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::UB);
+  EXPECT_EQ(handler_type, HandlerType::UB);
   ASSERT_EQ(matched_pairs.size(), 4U);
 }
 
@@ -2475,7 +2567,7 @@ TEST_F(HixlClientUTest, EndpointMatcherSameInstancePrefersUbBeforeScaleOut) {
   std::vector<EndpointConfig> remote = {
       MakeUbEp("remote_1", "local_1", "device"), MakeUbEp("remote_2", "local_2", "host"),
       MakeDirectEp(kProtocolUbRtp, "superpod1-1"), MakeDirectEp(kProtocolRoce, "superpod1-1")};
-  MatchAndVerify(local, remote, 2U, HandlerCreateArgs::HandlerType::UB);
+  MatchAndVerify(local, remote, 2U, HandlerType::UB);
 }
 
 TEST_F(HixlClientUTest, EndpointMatcherDirectMatchRequiresSamePlacement) {
@@ -2489,8 +2581,8 @@ TEST_F(HixlClientUTest, EndpointMatcherDirectMatchRequiresSamePlacement) {
   };
   std::vector<EndpointConfig> local = {makeEp(kProtocolRoce, kPlacementDevice)};
   std::vector<EndpointConfig> remote = {makeEp(kProtocolRoce, kPlacementHost)};
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
   EXPECT_EQ(st, PARAM_INVALID);
   EXPECT_TRUE(matched_pairs.empty());
@@ -2500,7 +2592,7 @@ TEST_F(HixlClientUTest, EndpointMatcherPureDeviceUbCtpUsesDirectHandler) {
   std::vector<EndpointConfig> local = {MakeUbEp("local_1", "remote_1", "device")};
   std::vector<EndpointConfig> remote = {MakeUbEp("remote_1", "local_1", "device")};
 
-  HandlerCreateArgs::EndpointPair matched_pair;
+  EndpointPair matched_pair;
   MatchSingleDirectAndVerify(local, remote, CommType::COMM_TYPE_UB_D2D, matched_pair);
   EXPECT_EQ(matched_pair.local.protocol, kProtocolUbCtp);
   EXPECT_EQ(matched_pair.remote.protocol, kProtocolUbCtp);
@@ -2512,7 +2604,7 @@ TEST_F(HixlClientUTest, EndpointMatcherDeviceUbCtpDirectUsesGroupMatchResult) {
   std::vector<EndpointConfig> remote = {MakeUbEp("remote_direct", "other_local", "device"),
                                         MakeUbEp("remote_pg", "", "device", "plane_pg_0")};
 
-  HandlerCreateArgs::EndpointPair matched_pair;
+  EndpointPair matched_pair;
   MatchSingleDirectAndVerify(local, remote, CommType::COMM_TYPE_UB_D2D, matched_pair);
   EXPECT_EQ(matched_pair.local.comm_id, "local_pg");
   EXPECT_EQ(matched_pair.remote.comm_id, "remote_pg");
@@ -2525,7 +2617,7 @@ TEST_F(HixlClientUTest, EndpointMatcherUbCtpAllDeviceUsesDirectWithOtherEndpoint
   std::vector<EndpointConfig> remote = {MakeUbEp("remote_1", "local_1", "device"),
                                         MakeDirectEp(kProtocolUboe, kPlacementDevice)};
 
-  HandlerCreateArgs::EndpointPair matched_pair;
+  EndpointPair matched_pair;
   MatchSingleDirectAndVerify(local, remote, CommType::COMM_TYPE_UB_D2D, matched_pair);
   EXPECT_EQ(matched_pair.local.protocol, kProtocolUbCtp);
   EXPECT_EQ(matched_pair.remote.protocol, kProtocolUbCtp);
@@ -2537,7 +2629,7 @@ TEST_F(HixlClientUTest, EndpointMatcherDeviceAndHostUbCtpKeepsUbHandler) {
   std::vector<EndpointConfig> remote = {MakeUbEp("remote_1", "", "device", "default"),
                                         MakeUbEp("remote_2", "", "host", "default")};
 
-  MatchAndVerify(local, remote, 4U, HandlerCreateArgs::HandlerType::UB);
+  MatchAndVerify(local, remote, 4U, HandlerType::UB);
 }
 
 TEST_F(HixlClientUTest, EndpointMatcherIgnoresIntraRoceEnv) {
@@ -2547,11 +2639,11 @@ TEST_F(HixlClientUTest, EndpointMatcherIgnoresIntraRoceEnv) {
                                         MakeDirectEp(kProtocolRoce, kPlacementDevice)};
 
   EnvGuard env_guard("HCCL_INTRA_ROCE_ENABLE", "1");
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
   Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(handler_type, HandlerCreateArgs::HandlerType::DIRECT);
+  EXPECT_EQ(handler_type, HandlerType::DIRECT);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].type, CommType::COMM_TYPE_UB_D2D);
   EXPECT_EQ(matched_pairs[0].local.protocol, kProtocolUbCtp);
@@ -2578,8 +2670,8 @@ TEST_F(HixlClientUTest, EndpointMatcherCrossInstanceFailureLogsEndpointDetails) 
   remote.placement = kPlacementHost;
   std::vector<EndpointConfig> local_eps = {local};
   std::vector<EndpointConfig> remote_eps = {remote};
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
+  std::vector<EndpointPair> matched_pairs;
+  HandlerType handler_type;
 
   Status st = EndpointMatcher::MatchEndpoints(local_eps, remote_eps, matched_pairs, handler_type);
 
@@ -2877,7 +2969,7 @@ TEST_F(HixlClientUTest, ConnectFailureDeadLinkLogsErrorAndClosesCtrlSocket) {
 TEST_F(HixlClientUTest, LazyConnectSkipsInConnect) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
   EXPECT_TRUE(ub_handler->lazy_mode_);
   EXPECT_EQ(ub_handler->connected_types_.size(), 0U);
@@ -2886,7 +2978,7 @@ TEST_F(HixlClientUTest, LazyConnectSkipsInConnect) {
 TEST_F(HixlClientUTest, LazyConnectOnTransferSync) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
 
   // 传输 D2D 数据（本端 device → 对端 device）
@@ -2900,7 +2992,7 @@ TEST_F(HixlClientUTest, LazyConnectOnTransferSync) {
 TEST_F(HixlClientUTest, LazyConnectIncremental) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
 
   // 首次：D2D 传输
@@ -2921,7 +3013,7 @@ TEST_F(HixlClientUTest, LazyConnectIncremental) {
 TEST_F(HixlClientUTest, LazyConnectSkipsAlreadyConnected) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
 
   // 首次 D2D 传输
@@ -2940,7 +3032,7 @@ TEST_F(HixlClientUTest, LazyConnectSkipsAlreadyConnected) {
 TEST_F(HixlClientUTest, LazyConnectOnTransferAsync) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
 
   auto op_descs = CreateTransferOps(1, &kLocalMems[0], &kRemoteMems[2]);
@@ -2965,7 +3057,7 @@ TEST_F(HixlClientUTest, LazyConnectNoRemoteMem) {
   st = client_->Initialize(local_list, kDefaultTimeoutMs, true);
   EXPECT_EQ(st, SUCCESS);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
   // remote_segments_ 应为空（对端无注册内存）
   EXPECT_EQ(ub_handler->remote_segments_.size(), 0U);
@@ -2992,7 +3084,7 @@ TEST_F(HixlClientUTest, LazyConnectNoMatchingEndpoint) {
   st = client_->Connect(kDefaultTimeoutMs);
   EXPECT_EQ(st, SUCCESS);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
   // handles_ 仅含匹配到的 2 种类型，H2D 自然缺失
   EXPECT_LT(ub_handler->handles_.size(), 4U);
@@ -3010,7 +3102,7 @@ TEST_F(HixlClientUTest, LazyConnectNoMatchingEndpoint) {
 TEST_F(HixlClientUTest, ExplicitConnectAfterLazyConnect) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
   EXPECT_TRUE(ub_handler->lazy_mode_);
   // 首次 Connect（SetupLazyTransferTest 内部）延迟建链
@@ -3035,7 +3127,7 @@ TEST_F(HixlClientUTest, DirectHandlerDoubleConnectReturnsAlreadyConnected) {
   SetupTransferTest(false);
 
   // 首次 Connect 成功
-  auto *direct_handler = dynamic_cast<DirectClientHandler *>(client_->client_handler_.get());
+  auto *direct_handler = dynamic_cast<DirectClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(direct_handler, nullptr);
   EXPECT_TRUE(client_->is_connected_);
 
@@ -3048,7 +3140,7 @@ TEST_F(HixlClientUTest, DirectHandlerDoubleConnectReturnsAlreadyConnected) {
 TEST_F(HixlClientUTest, UbNonLazyHandlerDoubleConnect) {
   SetupTransferTest(true, false);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(client_->client_handler_.get());
+  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
   ASSERT_NE(ub_handler, nullptr);
   EXPECT_FALSE(ub_handler->lazy_mode_);
   // 首次 Connect 已全量建链
@@ -3065,11 +3157,11 @@ TEST_F(HixlClientUTest, EndpointMatcherSameSuperPodPrefersUbmemOverHccs) {
   EndpointConfig remote_ubmem = MakeDirectEp(kProtocolUbmem, "5");
   EndpointConfig local_hccs = MakeDirectEp(kProtocolHccs, "5");
   EndpointConfig remote_hccs = MakeDirectEp(kProtocolHccs, "5");
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType type{};
+  std::vector<EndpointPair> pairs;
+  HandlerType type{};
   ASSERT_EQ(EndpointMatcher::MatchEndpoints({local_hccs, local_ubmem}, {remote_hccs, remote_ubmem}, pairs, type),
             SUCCESS);
-  EXPECT_EQ(type, HandlerCreateArgs::HandlerType::DIRECT);
+  EXPECT_EQ(type, HandlerType::DIRECT);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_UBMEM);
   EXPECT_EQ(pairs[0].local.protocol, kProtocolUbmem);
@@ -3080,8 +3172,8 @@ TEST_F(HixlClientUTest, EndpointMatcherSameSuperPodRejectsHostUbmem) {
   local.placement = kPlacementHost;
   EndpointConfig remote = MakeDirectEp(kProtocolUbmem, "5");
   remote.placement = kPlacementHost;
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType type{};
+  std::vector<EndpointPair> pairs;
+  HandlerType type{};
   EXPECT_EQ(EndpointMatcher::MatchEndpoints({local}, {remote}, pairs, type), PARAM_INVALID);
   EXPECT_TRUE(pairs.empty());
 }
@@ -3091,13 +3183,13 @@ TEST_F(HixlClientUTest, EndpointMatcherCrossSuperPodSkipsUbmemAndUsesRoceDevice)
   EndpointConfig remote_ubmem = MakeDirectEp(kProtocolUbmem, "6");
   EndpointConfig local_roce = MakeDirectEp(kProtocolRoce, "5");
   EndpointConfig remote_roce = MakeDirectEp(kProtocolRoce, "6");
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType type{};
+  std::vector<EndpointPair> pairs;
+  HandlerType type{};
   EXPECT_EQ(EndpointMatcher::MatchEndpoints({local_ubmem}, {remote_ubmem}, pairs, type), PARAM_INVALID);
   pairs.clear();
   ASSERT_EQ(EndpointMatcher::MatchEndpoints({local_ubmem, local_roce}, {remote_ubmem, remote_roce}, pairs, type),
             SUCCESS);
-  EXPECT_EQ(type, HandlerCreateArgs::HandlerType::DIRECT);
+  EXPECT_EQ(type, HandlerType::DIRECT);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_ROCE);
 }
@@ -3107,12 +3199,12 @@ TEST_F(HixlClientUTest, EndpointMatcherMixedProtocolUsesNetInstanceToSelectProto
   const auto remote_ubmem = MakeDirectEp(kProtocolUbmem, "superpod-1");
   const auto local_roce = MakeDirectEp(kProtocolRoce, "superpod-1");
   const auto remote_roce = MakeDirectEp(kProtocolRoce, "superpod-1");
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType type{};
+  std::vector<EndpointPair> pairs;
+  HandlerType type{};
 
   ASSERT_EQ(EndpointMatcher::MatchEndpoints({local_roce, local_ubmem}, {remote_roce, remote_ubmem}, pairs, type),
             SUCCESS);
-  EXPECT_EQ(type, HandlerCreateArgs::HandlerType::DIRECT);
+  EXPECT_EQ(type, HandlerType::DIRECT);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_UBMEM);
 
@@ -3128,14 +3220,14 @@ TEST_F(HixlClientUTest, EndpointMatcherMixedProtocolUsesNetInstanceToSelectProto
   ASSERT_EQ(EndpointMatcher::MatchEndpoints({cross_local_roce, cross_local_ubmem},
                                             {cross_remote_roce, cross_remote_ubmem}, pairs, type),
             SUCCESS);
-  EXPECT_EQ(type, HandlerCreateArgs::HandlerType::DIRECT);
+  EXPECT_EQ(type, HandlerType::DIRECT);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_ROCE);
 }
 
 TEST_F(HixlClientUTest, EndpointMatcherUbMemRejectsEmptyEndpoints) {
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType type{};
+  std::vector<EndpointPair> pairs;
+  HandlerType type{};
   EXPECT_EQ(EndpointMatcher::MatchEndpoints({}, {}, pairs, type), PARAM_INVALID);
 }
 
@@ -3145,8 +3237,8 @@ class UbMultiChannelHandlerUTest : public HixlClientUTest {};
 
 static std::unique_ptr<UbMultiChannelHandler> MakeUbMultiHandler(
     const std::map<CommType, std::pair<HixlCSClient *, HixlCSClient *>> &clients) {
-  auto handler = hixl::MakeUnique<UbMultiChannelHandler>("local_engine", "remote_engine",
-                                                         std::map<CommType, HandlerCreateArgs::EndpointPair>{});
+  auto handler =
+      hixl::MakeUnique<UbMultiChannelHandler>("local_engine", "remote_engine", std::map<CommType, EndpointPair>{});
   for (const auto &[type, pair] : clients) {
     MultiChannelDispatcher &dispatcher = handler->dispatchers_[type];
     dispatcher.handles_ = {static_cast<HixlClientHandle>(pair.first), static_cast<HixlClientHandle>(pair.second)};

@@ -23,10 +23,12 @@ namespace hixl {
 
 class DirectClientHandler : public IClientHandler {
  public:
-  static Status Create(const HandlerCreateArgs &args, std::unique_ptr<DirectClientHandler> &out);
+  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
+                       std::unique_ptr<DirectClientHandler> &out);
   ~DirectClientHandler() override = default;
 
   Status Connect(uint32_t timeout_ms) override;
+  bool IsConnected() const override;
   Status Disconnect() override;
   Status RegisterMem(const MemHandleInfo &mem_info) override;
   Status DeregisterMem(MemHandle mem_handle) override;
@@ -39,14 +41,13 @@ class DirectClientHandler : public IClientHandler {
 
  public:
   explicit DirectClientHandler(HixlClientHandle handle, const std::string &local_engine = "",
-                               const std::string &remote_engine = "",
-                               const HandlerCreateArgs::EndpointPair &pair = HandlerCreateArgs::EndpointPair{});
+                               const std::string &remote_engine = "", const EndpointPair &pair = EndpointPair{});
 
  private:
   HixlClientHandle handle_;
   std::string local_engine_;
   std::string remote_engine_;
-  HandlerCreateArgs::EndpointPair pair_{};
+  EndpointPair pair_{};
   bool is_connected_{false};
   std::vector<MemHandle> mem_handles_;
   std::map<MemHandle, MemHandle> handle_to_mem_handle_;

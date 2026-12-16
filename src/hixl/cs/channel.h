@@ -83,6 +83,8 @@ class Channel {
   virtual Status StepServerHandshake(const std::vector<uint8_t> &in_payload, std::vector<uint8_t> &out_payload,
                                      bool &done);
   // Tears down the transport handle but keeps the channel initialized, so a failed Connect can be retried.
+  // Every completion handle handed out before the call is released: those transfers are abandoned and their
+  // handles must not be queried afterwards.
   virtual Status Disconnect() = 0;
   // Full teardown: transport handle plus any per-connection resources owned by the channel.
   virtual Status Destroy() = 0;

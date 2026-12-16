@@ -43,6 +43,14 @@ Status HcommHostChannel::Initialize(const ChannelContext &ctx) {
   return InitFlagQueue();
 }
 
+Status HcommHostChannel::Disconnect() {
+  const Status ret = HcommChannel::Disconnect();
+  // The transport handle is gone, so no data-plane transfer can raise a completion flag any more. Every
+  // handle handed out before this point is abandoned and its flag index returns to the queue.
+  ReleaseAllLiveHandles();
+  return ret;
+}
+
 Status HcommHostChannel::Destroy() {
   ReleaseLegacyHandles();
   if (flag_mem_handle_ != nullptr) {
@@ -281,25 +289,39 @@ Status HcommHostChannel::QueryCompleteStatus(void *complete_handle, HixlComplete
   return CheckStatusHost(*handle, *status);
 }
 
+void HcommHostChannel::ReleaseAllLiveHandles() {
+  uint32_t live_cnt = 0U;
+  for (const CompleteHandleInfo *handle : live_handles_) {
+    live_cnt += handle != nullptr ? 1U : 0U;
+  }
+  if (live_cnt == 0U) {
+    return;
+  }
+  HIXL_LOGW("[HcommHostChannel] %u in-flight complete_handle(s) are released without a terminal poll.", live_cnt);
+  for (CompleteHandleInfo *&handle : live_handles_) {
+    delete handle;
+    handle = nullptr;
+  }
+  // A flag left raised by an unpolled transfer would report the next transfer on that index as done.
+  if (flag_queue_ != nullptr) {
+    for (size_t i = 0U; i < kFlagQueueSize; ++i) {
+      flag_queue_[i] = kFlagResetValue;
+    }
+  }
+  for (size_t i = 0U; i < available_indices_.size(); ++i) {
+    available_indices_[i] = static_cast<uint32_t>(i);
+  }
+  top_index_ = available_indices_.size();
+}
+
 void HcommHostChannel::ReleaseLegacyHandles() {
   uint32_t live_cnt = 0U;
-  for (size_t i = 0U; i < live_handles_.size(); ++i) {
-    if (live_handles_[i] != nullptr) {
-      live_cnt += 1U;
-    }
+  for (const CompleteHandleInfo *handle : live_handles_) {
+    live_cnt += handle != nullptr ? 1U : 0U;
   }
   if (live_cnt > 0U) {
     HIXL_LOGW("[HcommHostChannel] Destroy: %u legacy complete_handle still live. Force releasing them.", live_cnt);
-    for (size_t i = 0U; i < live_handles_.size(); ++i) {
-      if (live_handles_[i] != nullptr) {
-        delete live_handles_[i];
-        live_handles_[i] = nullptr;
-      }
-    }
-    for (size_t i = 0U; i < available_indices_.size(); ++i) {
-      available_indices_[i] = static_cast<uint32_t>(i);
-    }
-    top_index_ = available_indices_.size();
+    ReleaseAllLiveHandles();
   }
 }
 

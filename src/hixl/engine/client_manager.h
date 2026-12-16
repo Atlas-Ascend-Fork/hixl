@@ -21,11 +21,12 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 #include "hixl_client.h"
 #include "common/hixl_inner_types.h"
+#include "common/optional_aclrt_context.h"
+#include "engine/health_monitor.h"
 
 namespace hixl {
 using ClientPtr = std::shared_ptr<HixlClient>;
@@ -38,14 +39,17 @@ struct TransferReqInfo {
 class ClientManager {
  public:
   ClientManager() = default;
-  ~ClientManager() = default;
+  ~ClientManager();
   /**
    * @brief 初始化client管理器
    * @param [in] auto_connect 是否使能自动建链，使能后启动心跳线程
    * @param [in] max_channel 链路池允许的最大链路个数，未配置时不限制链路个数
+   * @param [in] failover_enabled 是否使能异常 failover，使能后启动恢复线程重连 DOWN 的 Route
+   * @param [in] failover_pause_seconds 恢复线程每轮扫描之间的暂停（秒）
    * @return 成功:SUCCESS, 失败:其它.
    */
-  Status Initialize(bool auto_connect, std::optional<uint32_t> max_channel = std::nullopt);
+  Status Initialize(bool auto_connect, std::optional<uint32_t> max_channel = std::nullopt,
+                    bool failover_enabled = false, uint32_t failover_pause_seconds = kDefaultFailoverPauseSeconds);
   Status Finalize();
   Status GetOrCreateClient(const ClientConfig &config, const std::vector<MemHandleInfo> &mem_info_list,
                            int32_t timeout_in_millis, ClientPtr &client_ptr, bool *transfer_use = nullptr);
@@ -80,7 +84,9 @@ class ClientManager {
     std::unique_lock<std::mutex> guard;
   };
 
-  Status StartHeartbeat();
+  void SendHeartbeat();
+  // One recovery round: every idle client reconnects the routes whose probe is due.
+  void RecoverClients();
   Status CreateClient(const ClientConfig &config, ClientPtr &client_ptr) const;
   // 未配置 max_channel 时不占名额。占到名额时 reserved 为 true，并且持有该远端的
   // client_lock，调用方建链结束后释放名额；client_lock 同时持有 mutex 所有权。
@@ -109,7 +115,6 @@ class ClientManager {
   Status ReportPoolExhausted(const std::string &remote_engine, const ChannelAdmit &admit) const;
   Status FinishEvict(const std::string &remote_engine, const std::vector<std::string> &victims);
   std::shared_ptr<std::mutex> GetClientMutex(const std::string &remote_engine);
-  void SendHeartbeat();
   void EraseTransferReqLocked(const TransferReq &req);
   void EraseReqIndexByClient(const ClientPtr &client);
 
@@ -125,10 +130,10 @@ class ClientManager {
   std::mutex client_mutexes_mutex_;
   std::unordered_map<std::string, std::weak_ptr<std::mutex>> client_mutexes_;
 
-  std::thread heartbeat_sender_;
-  std::atomic<bool> stop_signal_{false};
-  std::mutex cv_mutex_;
-  std::condition_variable cv_;
+  // Engine-level heartbeat and route recovery loops; a round touches every client in a copied snapshot.
+  HealthMonitor health_monitor_;
+  // ACL context of the initializing thread, restored on the recovery thread before it reconnects routes.
+  OptionalAclrtContext recovery_ctx_;
   bool auto_connect_{false};
 
   std::mutex req_index_mutex_;

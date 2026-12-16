@@ -85,6 +85,44 @@ static_assert(sizeof(HixlTransferContextSyncEntry) == 128U, "HixlTransferContext
 static_assert(sizeof(HixlTransferContextSyncParam) == 128U, "HixlTransferContextSyncParam ABI must stay 128 bytes.");
 
 namespace hixl {
+
+// Comm type of one endpoint pair; the transport layer keys channels and log messages by it.
+enum class CommType : uint32_t {
+  COMM_TYPE_UB_D2D = 0U,
+  COMM_TYPE_UB_H2D = 1U,
+  COMM_TYPE_UB_D2H = 2U,
+  COMM_TYPE_UB_H2H = 3U,
+  COMM_TYPE_ROCE = 4U,
+  COMM_TYPE_HCCS = 5U,
+  COMM_TYPE_UBOE = 6U,
+  COMM_TYPE_UBG = 7U,
+  COMM_TYPE_UBMEM = 8U
+};
+
+inline const char *CommTypeToString(CommType type) {
+  switch (type) {
+    case CommType::COMM_TYPE_UB_D2D:
+      return "UB_D2D";
+    case CommType::COMM_TYPE_UB_H2D:
+      return "UB_H2D";
+    case CommType::COMM_TYPE_UB_D2H:
+      return "UB_D2H";
+    case CommType::COMM_TYPE_UB_H2H:
+      return "UB_H2H";
+    case CommType::COMM_TYPE_ROCE:
+      return "ROCE";
+    case CommType::COMM_TYPE_HCCS:
+      return "HCCS";
+    case CommType::COMM_TYPE_UBOE:
+      return "UBOE";
+    case CommType::COMM_TYPE_UBG:
+      return "UB_RTP";
+    case CommType::COMM_TYPE_UBMEM:
+      return "UBMEM";
+    default:
+      return "UNKNOWN";
+  }
+}
 class ProfStart;
 
 constexpr const char *kProtocolRoce = "roce";

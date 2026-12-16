@@ -20,12 +20,12 @@
 namespace hixl {
 
 DirectMultiChannelHandler::DirectMultiChannelHandler(const std::string &local_engine, const std::string &remote_engine,
-                                                     const HandlerCreateArgs::EndpointPair &pair)
+                                                     const EndpointPair &pair)
     : local_engine_(local_engine), remote_engine_(remote_engine), pair_(pair) {}
 
-Status DirectMultiChannelHandler::Create(const HandlerCreateArgs &args,
+Status DirectMultiChannelHandler::Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
                                          std::unique_ptr<DirectMultiChannelHandler> &out) {
-  const auto &pair = args.matched_pairs[0];
+  const auto &pair = spec.pairs[0];
   EndpointDesc local_endpoint{};
   EndpointDesc remote_endpoint{};
   HixlClientDesc desc{};
@@ -46,32 +46,51 @@ Status DirectMultiChannelHandler::Create(const HandlerCreateArgs &args,
   return SUCCESS;
 }
 
+Status DirectMultiChannelHandler::DisconnectWorkersLocked(const std::vector<HixlClientHandle> &handles, size_t count) {
+  Status first_error = SUCCESS;
+  for (size_t i = 0U; i < count && i < handles.size(); ++i) {
+    const Status ret = static_cast<Status>(HixlCSClientDisconnect(handles[i]));
+    if (ret != SUCCESS && first_error == SUCCESS) {
+      first_error = ret;
+    }
+  }
+  return first_error;
+}
+
 Status DirectMultiChannelHandler::Connect(uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (is_connected_) {
-    HIXL_LOGE(ALREADY_CONNECTED, "DirectMultiChannelHandler already connected");
+    HIXL_LOGW("DirectMultiChannelHandler already connected");
     return ALREADY_CONNECTED;
   }
-  for (HixlClientHandle handle : dispatcher_.Handles()) {
-    Status ret = static_cast<Status>(HixlCSClientConnect(handle, timeout_ms));
-    HIXL_CHK_STATUS_RET(ret, "DirectMultiChannelHandler connect failed, ret: %d", ret);
+  const auto &handles = dispatcher_.Handles();
+  for (size_t i = 0U; i < handles.size(); ++i) {
+    const Status ret = static_cast<Status>(HixlCSClientConnect(handles[i], timeout_ms));
+    if (ret == SUCCESS) {
+      continue;
+    }
+    HIXL_LOGE(ret, "DirectMultiChannelHandler connect failed, worker:%zu, ret: %d", i, ret);
+    // A later worker refused the connection: release the workers this call already connected.
+    DisconnectWorkersLocked(handles, i);
+    return ret;
   }
   is_connected_ = true;
   return SUCCESS;
 }
 
+bool DirectMultiChannelHandler::IsConnected() const {
+  return is_connected_;
+}
+
 Status DirectMultiChannelHandler::Disconnect() {
   std::lock_guard<std::mutex> lock(mutex_);
+  // A failed reconnect leaves entries behind as well, so the request table is dropped whether or not the
+  // workers are connected.
+  dispatcher_.ReleaseInflightRequests();
   if (!is_connected_) {
     return SUCCESS;
   }
-  Status first_error = SUCCESS;
-  for (HixlClientHandle handle : dispatcher_.Handles()) {
-    const Status ret = static_cast<Status>(HixlCSClientDisconnect(handle));
-    if (ret != SUCCESS && first_error == SUCCESS) {
-      first_error = ret;
-    }
-  }
+  Status first_error = DisconnectWorkersLocked(dispatcher_.Handles(), dispatcher_.Handles().size());
   is_connected_ = false;
   return first_error;
 }

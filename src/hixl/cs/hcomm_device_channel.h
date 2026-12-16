@@ -79,6 +79,7 @@ class HcommDeviceChannel : public HcommChannel {
   ~HcommDeviceChannel() override;
 
   Status Initialize(const ChannelContext &ctx) override;
+  Status Disconnect() override;
   Status Destroy() override;
   Status QueryCompleteStatus(void *complete_handle, HixlCompleteStatus *status) override;
   Status SetRemoteMemInfo(const CommMem &trans_flag) override;

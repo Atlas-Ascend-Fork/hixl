@@ -23,6 +23,7 @@
 #include "engine/client_handler_factory.h"
 #include "engine/endpoint_generator/endpoint_generator.h"
 #include "engine/endpoint_matcher.h"
+#include "engine/routing_client_handler.h"
 #include "profiling/prof_reporter.h"
 #include "nlohmann/json.hpp"
 
@@ -70,32 +71,34 @@ Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_
   HIXL_CHK_STATUS_RET(RecvEndpointInfoResp(connection_, remote_endpoint_list, timeout_ms),
                       "HixlClient receive GetEndpointInfoResp failed, connection:%s", connection_->Desc().c_str());
   HIXL_CHK_BOOL_RET_STATUS(!remote_endpoint_list.empty(), FAILED, "HixlClient received empty remote_endpoint_list");
-  std::vector<HandlerCreateArgs::EndpointPair> matched_pairs;
-  HandlerCreateArgs::HandlerType handler_type;
-  HIXL_CHK_STATUS_RET(EndpointMatcher::MatchEndpoints(local_endpoint_list, remote_endpoint_list, matched_pairs,
-                                                      handler_type, global_config_),
-                      "EndpointMatcher::MatchEndpoints failed");
-  link_pairs_ = matched_pairs;
-  HIXL_EVENT("[HixlClient] link selected, local_engine:%s, remote_engine:%s, handler:%s, pair_count:%zu",
-             local_engine_.c_str(), remote_engine_.c_str(), EndpointMatcher::HandlerTypeToString(handler_type),
-             matched_pairs.size());
+  std::vector<RoutePlan> plans;
+  HIXL_CHK_STATUS_RET(
+      EndpointMatcher::MatchRoutePlans(local_endpoint_list, remote_endpoint_list, plans, global_config_),
+      "EndpointMatcher::MatchRoutePlans failed, local_engine:%s, remote_engine:%s, local_endpoints:%zu, "
+      "remote_endpoints:%zu",
+      local_engine_.c_str(), remote_engine_.c_str(), local_endpoint_list.size(), remote_endpoint_list.size());
+  link_pairs_ = plans[0].pairs;
+  HIXL_EVENT(
+      "[HixlClient] link selected, local_engine:%s, remote_engine:%s, handler:%s, pair_count:%zu, route_count:%zu",
+      local_engine_.c_str(), remote_engine_.c_str(), EndpointMatcher::HandlerTypeToString(plans[0].executor_kind),
+      plans[0].pairs.size(), plans.size());
   LogLinkPairs("link");
   HandlerCreateArgs args{};
   args.server_ip = server_ip_;
   args.server_port = server_port_;
   args.rdma_tc = rdma_tc_;
   args.rdma_sl = rdma_sl_;
-  args.handler_type = handler_type;
-  args.matched_pairs = std::move(matched_pairs);
   args.global_config = global_config_;
   args.is_lazy = is_lazy;
   args.timeout_ms = timeout_ms;
   args.connection = connection_;
   args.local_engine = local_engine_;
   args.remote_engine = remote_engine_;
-  HIXL_CHK_STATUS_RET(ClientHandlerFactory::Create(args, client_handler_),
-                      "ClientHandlerFactory create handler failed");
-  HIXL_CHECK_NOTNULL(client_handler_, "ClientHandlerFactory create handler failed");
+  HIXL_CHK_STATUS_RET(RoutingClientHandler::Create(args, plans, client_handler_),
+                      "RoutingClientHandler create handler failed, local_engine:%s, remote_engine:%s, route_count:%zu",
+                      local_engine_.c_str(), remote_engine_.c_str(), plans.size());
+  HIXL_CHECK_NOTNULL(client_handler_, "RoutingClientHandler create handler failed, local_engine:%s, remote_engine:%s",
+                     local_engine_.c_str(), remote_engine_.c_str());
   HIXL_DISMISS_GUARD(close_ctrl_socket);
   return SUCCESS;
 }
@@ -494,6 +497,21 @@ Status HixlClient::RecvNotifyAck(const CtrlMsgPluginPtr &connection, int32_t tim
 Status HixlClient::CheckAlive() {
   std::lock_guard<std::mutex> lock(mutex_);
   return CheckAliveLocked();
+}
+
+Status HixlClient::Recover() {
+  // The recovery loop must never wait behind a long transfer: if this client is in use, its DOWN routes are
+  // retried in a later round instead.
+  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return SUCCESS;
+  }
+  if (is_finalized_ || client_handler_ == nullptr) {
+    return SUCCESS;
+  }
+  // Only a handler that owns routes has anything to recover; a leaf handler answers no.
+  auto *recoverable = dynamic_cast<IRouteRecovery *>(client_handler_.get());
+  return recoverable == nullptr ? SUCCESS : recoverable->RecoverRoutes();
 }
 
 bool HixlClient::IsCtrlSocketWritable() const {

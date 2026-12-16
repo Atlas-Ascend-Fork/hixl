@@ -42,6 +42,8 @@ class UbMemEngine {
   Status SubmitSync(bool is_get, uint32_t list_num, const HixlOneSideOpDesc *desc_list, uint32_t timeout_ms);
   Status CheckStatus(void *query_handle, HixlCompleteStatus &status);
   void Finalize();
+  // Abandons every in-flight transfer and releases its completion handle; the engine stays usable.
+  void AbortPendingHandles();
 
   struct UbMemCompleteHandle {
     uint32_t magic;
@@ -86,7 +88,6 @@ class UbMemEngine {
   Status LaunchAicpuChunks(bool is_get, UbMemCompleteHandle &handle, uint32_t timeout_ms) const;
   Status LaunchUbMemKernel(aclrtFuncHandle func, const char *kernel_name, UbMemCompleteHandle &handle, void *args,
                            size_t args_size, uint32_t task_count, bool wait_notify) const;
-  void AbortPendingHandles();
   void AbortUbMemSlot(const TransferPool::SlotHandle &slot) const;
 
   int32_t device_id_;

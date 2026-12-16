@@ -220,6 +220,8 @@ options[hixl::OPTION_AUTO_CONNECT] = "1";
 | roce_config.timeout | Number or decimal digit string | Optional | RDMA retransmission timeout exponent, in [5, 20], default 20. Takes precedence over the `HCCL_RDMA_TIMEOUT` environment variable. See [roce](#grc_roce). |
 | comm_resource_config.multi_channel.num_workers | Number | Optional | Worker count for concurrent multichannel transfers. See [multi_channel](#grc_multi_channel). |
 | comm_resource_config.multi_channel.split_batch_size | Number | Optional | Buffer splitting granularity for concurrent multichannel transfers. See [multi_channel](#grc_multi_channel). |
+| comm_resource_config.failover.enable | Boolean | Optional | Whether a failed link switches to another available protocol link and the link is kept. Default: false. See [failover](#grc_failover). |
+| comm_resource_config.failover.pause_seconds | Number or decimal integer string | Optional | Pause between recovery attempts after a link failure, in seconds. See [failover](#grc_failover). |
 | comm_resource_config.nic_topo_path | String | Optional | Specifies the affinity between Host RoCE NICs and Devices. See [nic_topo_path](#grc_nic_topo_path). |
 | transfer_config.max_transfer_count_per_batch | Number or decimal digit string | Optional | Maximum number of buffers in an internal transfer batch. See [max_transfer_count_per_batch](#grc_transfer_batch). |
 | fabric_memory.max_capacity | Number or numeric string | Optional | Virtual memory pool size. See [fabric_memory](#grc_fabric_memory). |
@@ -370,6 +372,28 @@ Example:
     "comm_resource_config.max_active_channels": "128", //Optional. Concurrently active device transfer channels in CS scenarios, in [1, 8192]. Default: 128.
     "comm_resource_config.multi_channel.num_workers": 1, //Optional. Worker count for concurrent multichannel transfers, in [1, 16]. Default: 1.
     "comm_resource_config.multi_channel.split_batch_size": 128 //Optional. Buffer splitting granularity for concurrent multichannel transfers, in [1, 4294967295]. Default: 128.
+}
+```
+
+<a id="grc_failover"></a>
+
+- **failover.enable / failover.pause_seconds** (`comm_resource_config.failover.enable`, `comm_resource_config.failover.pause_seconds`): link failover and recovery settings.
+  - When one remote engine offers several protocols (for example `hccs:device` and `roce:device` within the same instance), HIXL prefers the higher-priority protocol link (`hccs:device` before `roce:device` within the same instance). The available protocols are limited by [protocol_desc](#grc_protocol_desc), independent of the order in `protocol_desc`.
+  - With failover enabled, when the preferred protocol link is unavailable at the first connect, the other available protocol links are tried.
+  - `enable`: the value is a boolean and the default is false. When it is false, a failed transfer makes HIXL disconnect and destroy the link to that remote engine, and the link is created again on the next transfer (only with AutoConnect enabled; a link created by an explicit Connect is kept after a failed transfer). When it is true, a failed link switches to another available protocol link and the whole buffer batch of the call is submitted once more on that link. When no available link succeeds, the transfer fails (NOT_CONNECTED at submission time, or the error of the last transfer when the re-submission fails) but the link is kept and recovered periodically.
+  - `pause_seconds`: value range [1, 4294967295], in seconds, default 3600. It is the interval between recovery attempts after a link failure. With several available links it is also the shortest interval before the recovery thread reconnects a failed link. With a single available link, a failure reconnects that link at once and retries once, regardless of this value. It takes effect only when `enable` is true.
+  - It takes effect only under HixlEngine (configuring `protocol_desc` selects HixlEngine). CommEngine does not read this setting.
+  - When an asynchronous request triggers a switch and the backup link is not established yet, the status query establishes it first and may wait for up to the connect timeout.
+  - Parameter errors (such as an invalid address) and RESOURCE_EXHAUSTED do not trigger a failover and are returned directly.
+  - **Note**: failover re-submits the whole buffer batch of one transfer API call. After a link failure the batch is submitted once more on the next available link. Buffers of the batch that already succeeded are not rolled back and may be written again, that is, at-least-once semantics. One-sided reads and writes are idempotent for the same address, so the repeated write does not corrupt the data.
+
+Example:
+
+```text
+{
+    "comm_resource_config.protocol_desc": ["hccs:device", "roce:device"], //Optional. Limits the available protocols and device placements.
+    "comm_resource_config.failover.enable": true, //Optional. A failed link is retried on another available protocol link. Default: false.
+    "comm_resource_config.failover.pause_seconds": 3600 //Optional. Interval between recovery attempts after a link failure, in seconds. Default: 3600.
 }
 ```
 

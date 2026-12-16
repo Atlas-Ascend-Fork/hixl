@@ -17,7 +17,7 @@
 namespace hixl {
 
 UbMultiChannelHandler::UbMultiChannelHandler(const std::string &local_engine, const std::string &remote_engine,
-                                             std::map<CommType, HandlerCreateArgs::EndpointPair> link_pairs)
+                                             std::map<CommType, EndpointPair> link_pairs)
     : UbClientHandler({}, local_engine, remote_engine, std::move(link_pairs)) {}
 
 Status UbMultiChannelHandler::CreateHandlesForType(CommType type, const HixlClientDesc &desc,
@@ -30,9 +30,10 @@ Status UbMultiChannelHandler::CreateHandlesForType(CommType type, const HixlClie
   return SUCCESS;
 }
 
-Status UbMultiChannelHandler::Create(const HandlerCreateArgs &args, std::unique_ptr<UbMultiChannelHandler> &out) {
-  auto handler = MakeUnique<UbMultiChannelHandler>(args.local_engine, args.remote_engine,
-                                                   std::map<CommType, HandlerCreateArgs::EndpointPair>{});
+Status UbMultiChannelHandler::Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
+                                     std::unique_ptr<UbMultiChannelHandler> &out) {
+  auto handler =
+      MakeUnique<UbMultiChannelHandler>(args.local_engine, args.remote_engine, std::map<CommType, EndpointPair>{});
   HIXL_CHK_BOOL_RET_STATUS(handler != nullptr, FAILED,
                            "UbMultiChannelHandler create failed: MakeUnique returned nullptr");
 
@@ -44,7 +45,7 @@ Status UbMultiChannelHandler::Create(const HandlerCreateArgs &args, std::unique_
   };
   HIXL_DISMISSABLE_GUARD(cleanup, cleanup_fn);
 
-  HIXL_CHK_STATUS_RET(handler->InitLinkPairs(args), "UbMultiChannelHandler create links failed");
+  HIXL_CHK_STATUS_RET(handler->InitLinkPairs(args, spec), "UbMultiChannelHandler create links failed");
   HIXL_CHK_STATUS_RET(handler->InitRemoteState(args), "UbMultiChannelHandler init remote state failed");
   HIXL_DISMISS_GUARD(cleanup);
   out = std::move(handler);
@@ -85,6 +86,14 @@ Status UbMultiChannelHandler::CheckSubReqStatus(const SubReq &sub, TransferStatu
                            "local_engine:%s, remote_engine:%s",
                            CommTypeToString(sub.type), local_engine_.c_str(), remote_engine_.c_str());
   return it->second.CheckStatus(sub.req, sub_status);
+}
+
+void UbMultiChannelHandler::ReleaseInflightRequestsLocked() {
+  UbClientHandler::ReleaseInflightRequestsLocked();
+  for (auto &[type, dispatcher] : dispatchers_) {
+    (void)type;
+    dispatcher.ReleaseInflightRequests();
+  }
 }
 
 void UbMultiChannelHandler::ClearTransferStateLocked() {

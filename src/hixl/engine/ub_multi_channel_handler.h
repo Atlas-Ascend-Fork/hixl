@@ -25,11 +25,12 @@ namespace hixl {
 
 class UbMultiChannelHandler : public UbClientHandler {
  public:
-  static Status Create(const HandlerCreateArgs &args, std::unique_ptr<UbMultiChannelHandler> &out);
+  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
+                       std::unique_ptr<UbMultiChannelHandler> &out);
   ~UbMultiChannelHandler() override = default;
 
   UbMultiChannelHandler(const std::string &local_engine, const std::string &remote_engine,
-                        std::map<CommType, HandlerCreateArgs::EndpointPair> link_pairs);
+                        std::map<CommType, EndpointPair> link_pairs);
 
  protected:
   std::vector<HixlClientHandle> GetHandlesForType(CommType type) const override;
@@ -40,6 +41,7 @@ class UbMultiChannelHandler : public UbClientHandler {
                             bool is_async, TransferReq &req) override;
   Status CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status) override;
   void ClearTransferStateLocked() override;
+  void ReleaseInflightRequestsLocked() override;
   void DestroyHandlesLocked() override;
 
  private:

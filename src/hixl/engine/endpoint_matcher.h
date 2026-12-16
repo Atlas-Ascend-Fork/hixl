@@ -18,6 +18,7 @@
 #include "engine/client_handler.h"
 #include "engine/client_handler_factory.h"
 #include "engine/hixl_options.h"
+#include "engine/route_types.h"
 
 namespace hixl {
 
@@ -52,14 +53,18 @@ class EndpointMatcher {
  public:
   // ---------- Primary matching API ----------
   static Status MatchEndpoints(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                               std::vector<HandlerCreateArgs::EndpointPair> &matched_pairs,
-                               HandlerCreateArgs::HandlerType &handler_type,
+                               std::vector<EndpointPair> &matched_pairs, HandlerType &handler_type,
                                const GlobalResourceConfig &global_config = {});
+
+  // Collects every transport the endpoint lists can provide, ordered by match rule priority. plans[0] is the
+  // transport MatchEndpoints selects; the remaining plans are the failover targets.
+  static Status MatchRoutePlans(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
+                                std::vector<RoutePlan> &plans, const GlobalResourceConfig &global_config = {});
 
   // ---------- Type utility functions ----------
   static CommType ParseCommType(const std::string &local, const std::string &remote);
   static bool IsUbProtocol(const std::string &protocol);
-  static const char *HandlerTypeToString(HandlerCreateArgs::HandlerType type);
+  static const char *HandlerTypeToString(HandlerType type);
 
   // ---------- Endpoint lookup tools ----------
   static void BuildMatchMap(const std::vector<EndpointConfig> &endpoints, std::map<MatchKey, EndpointConfig> &out);
@@ -69,41 +74,42 @@ class EndpointMatcher {
 
   static bool IsCrossInstance(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote);
 
+  // Shared by MatchEndpoints and MatchRoutePlans: resolves the link priority and validates both endpoint lists.
+  static Status PrepareMatch(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
+                             const GlobalResourceConfig &global_config, LinkType &priority);
+
   static std::map<MatchKey, EndpointConfig>::const_iterator FindMatchingKey(
       const std::map<MatchKey, EndpointConfig> &map, const MatchKey &query);
 
   static Status TryMatchSingle(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
                                const std::string &protocol, const std::string &placement, CommType type,
-                               std::vector<HandlerCreateArgs::EndpointPair> &pairs);
+                               std::vector<EndpointPair> &pairs);
 
   static Status TryMatchGroup(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                              std::vector<HandlerCreateArgs::EndpointPair> &pairs, LinkType priority);
+                              std::vector<EndpointPair> &pairs, LinkType priority);
 
   static void MatchD2D(const std::vector<EndpointConfig> &local, const std::map<MatchKey, EndpointConfig> &peers,
-                       LinkType priority, std::vector<HandlerCreateArgs::EndpointPair> &pairs);
+                       LinkType priority, std::vector<EndpointPair> &pairs);
 
   static Status TryMatchUbCtpD2DOnlyByGroup(const std::vector<EndpointConfig> &local,
-                                            const std::vector<EndpointConfig> &remote,
-                                            std::vector<HandlerCreateArgs::EndpointPair> &pairs, LinkType priority);
+                                            const std::vector<EndpointConfig> &remote, std::vector<EndpointPair> &pairs,
+                                            LinkType priority);
 
   static Status TryMatchH2rHLoopback(const EndpointConfig &local, const std::vector<EndpointConfig> &remote,
                                      std::map<CommType, bool> &expected, uint32_t &count,
-                                     std::vector<HandlerCreateArgs::EndpointPair> &pairs);
+                                     std::vector<EndpointPair> &pairs);
 
   static Status TryOneMatchRule(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                                std::vector<HandlerCreateArgs::EndpointPair> &pairs,
-                                HandlerCreateArgs::HandlerType &handler_type, LinkType priority, const MatchRule &rule);
+                                std::vector<EndpointPair> &pairs, HandlerType &handler_type, LinkType priority,
+                                const MatchRule &rule, bool log_selected = true);
 
   static Status TryMatchByPriority(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                                   std::vector<HandlerCreateArgs::EndpointPair> &pairs,
-                                   HandlerCreateArgs::HandlerType &handler_type, LinkType priority);
+                                   std::vector<EndpointPair> &pairs, HandlerType &handler_type, LinkType priority);
 
-  static void LogMatchedEndpoints(const std::vector<HandlerCreateArgs::EndpointPair> &pairs,
-                                  HandlerCreateArgs::HandlerType handler_type);
+  static void LogMatchedEndpoints(const std::vector<EndpointPair> &pairs, HandlerType handler_type);
 
   static Status TryMatchUb(const EndpointConfig &local, const std::map<MatchKey, EndpointConfig> &peers,
-                           std::map<CommType, bool> &expected, uint32_t &count,
-                           std::vector<HandlerCreateArgs::EndpointPair> &pairs);
+                           std::map<CommType, bool> &expected, uint32_t &count, std::vector<EndpointPair> &pairs);
 };
 }  // namespace hixl
 

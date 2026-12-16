@@ -127,12 +127,14 @@ Status FetchRemoteMemInfo(const CtrlMsgPluginPtr &connection, uint32_t timeout_m
   HIXL_CHK_STATUS_RET(connection->Recv(&resp_header, sizeof(resp_header), timeout_ms),
                       "[UbClientHandler] Failed to recv mem info header, connection:%s", connection->Desc().c_str());
   HIXL_CHK_BOOL_RET_STATUS(resp_header.magic == kMagicNumber, PARAM_INVALID,
-                           "[UbClientHandler] Invalid magic in mem info resp, connection:%s: 0x%X",
-                           connection->Desc().c_str(), resp_header.magic);
+                           "[UbClientHandler] Invalid magic in mem info resp, connection:%s, got:0x%X, expected:0x%X",
+                           connection->Desc().c_str(), resp_header.magic, kMagicNumber);
   HIXL_CHK_BOOL_RET_STATUS(
       resp_header.body_size > sizeof(CtrlMsgType) && resp_header.body_size <= kMaxRecvMemInfoBodySize, PARAM_INVALID,
-      "[UbClientHandler] Invalid body_size=%" PRIu64 " in mem info resp, connection:%s", resp_header.body_size,
-      connection->Desc().c_str());
+      "[UbClientHandler] Invalid body_size=%" PRIu64 " in mem info resp, valid range:(%zu, %" PRIu64
+      "], "
+      "connection:%s",
+      resp_header.body_size, sizeof(CtrlMsgType), kMaxRecvMemInfoBodySize, connection->Desc().c_str());
 
   std::vector<uint8_t> body(resp_header.body_size);
   HIXL_CHK_STATUS_RET(connection->Recv(body.data(), resp_header.body_size, timeout_ms),
@@ -176,6 +178,10 @@ Status UbClientHandler::RefreshRemoteState(uint32_t timeout_ms) {
   if (!remote_mem_changed_) {
     return SUCCESS;
   }
+  if (ctrl_connection_ == nullptr) {
+    HIXL_LOGW("[UbClientHandler] remote memory table is not refreshed, control connection is closed");
+    return NOT_CONNECTED;
+  }
   std::vector<MemInfo> remote_mem_info;
   HIXL_CHK_STATUS_RET(FetchRemoteMemInfo(ctrl_connection_, timeout_ms, remote_mem_info),
                       "[UbClientHandler] Failed to fetch remote mem info");
@@ -190,6 +196,20 @@ Status UbClientHandler::ImportRemoteMem(const std::string &mem_json, uint32_t ti
   std::lock_guard<std::mutex> lock(handle_mutex_);
   // Each link keeps only the descriptors of its own peer endpoint; a repeated import is idempotent.
   Status first_error = SUCCESS;
+  if (connected_types_.empty()) {
+    // No link is up, so there is nothing to hand to the CS layer. The peer table is re-read right away when
+    // the control connection answers; when it does not, the table stays marked as changed and is re-read
+    // when the first link connects. Either way the import itself succeeds.
+    remote_mem_changed_ = true;
+    const Status refresh = RefreshRemoteState(timeout_ms);
+    if (refresh != SUCCESS) {
+      HIXL_LOGW(
+          "[UbClientHandler] peer memory table is not re-read after this import, it is re-read when the first "
+          "link connects, ret:%d",
+          refresh);
+    }
+    return SUCCESS;
+  }
   for (const auto &type : connected_types_) {
     const auto it = handles_.find(type);
     if (it == handles_.end()) {
@@ -205,22 +225,39 @@ Status UbClientHandler::ImportRemoteMem(const std::string &mem_json, uint32_t ti
   return first_error != SUCCESS ? first_error : refresh_ret;
 }
 
+bool UbClientHandler::IsConnected() const {
+  return !connected_types_.empty();
+}
+
 Status UbClientHandler::Disconnect() {
   std::lock_guard<std::mutex> lock(handle_mutex_);
   Status first_error = SUCCESS;
-  for (const auto &entry : handles_) {
-    const Status ret = static_cast<Status>(HixlCSClientDisconnect(entry.second));
-    if (ret != SUCCESS && first_error == SUCCESS) {
-      first_error = ret;
+  // Every client of this handler is disconnected, including the workers the multi-channel subclass keeps in
+  // its dispatchers.
+  for (const auto &entry : GetAllLinkHandles()) {
+    for (HixlClientHandle handle : entry.second) {
+      const Status ret = static_cast<Status>(HixlCSClientDisconnect(handle));
+      if (ret != SUCCESS && first_error == SUCCESS) {
+        first_error = ret;
+      }
     }
   }
   connected_types_.clear();
   connect_triggered_ = false;
   remote_mem_changed_ = true;
+  {
+    // The clients released every in-flight completion handle, so the requests tracked for them go too.
+    std::scoped_lock state_lock(complete_handles_mutex_, sync_submit_mutex_);
+    ReleaseInflightRequestsLocked();
+  }
   return first_error;
 }
 
 void UbClientHandler::ClearTransferStateLocked() {
+  async_workers_.clear();
+}
+
+void UbClientHandler::ReleaseInflightRequestsLocked() {
   async_workers_.clear();
 }
 
@@ -261,8 +298,7 @@ std::map<CommType, std::vector<HixlClientHandle>> UbClientHandler::GetAllLinkHan
 }
 
 UbClientHandler::UbClientHandler(std::map<CommType, HixlClientHandle> handles, const std::string &local_engine,
-                                 const std::string &remote_engine,
-                                 std::map<CommType, HandlerCreateArgs::EndpointPair> link_pairs)
+                                 const std::string &remote_engine, std::map<CommType, EndpointPair> link_pairs)
     : handles_(std::move(handles)),
       local_engine_(local_engine),
       remote_engine_(remote_engine),
@@ -278,9 +314,9 @@ Status UbClientHandler::CreateHandlesForType(CommType type, const HixlClientDesc
   return SUCCESS;
 }
 
-Status UbClientHandler::InitLinkPairs(const HandlerCreateArgs &args) {
+Status UbClientHandler::InitLinkPairs(const HandlerCreateArgs &args, const HandlerSpec &spec) {
   const std::string global_resource_config = ClientHandlerConfigHelper::BuildGlobalResourceConfig(args);
-  for (const auto &pair : args.matched_pairs) {
+  for (const auto &pair : spec.pairs) {
     EndpointDesc le{};
     EndpointDesc re{};
     HixlClientDesc desc{};
@@ -297,9 +333,10 @@ Status UbClientHandler::InitLinkPairs(const HandlerCreateArgs &args) {
   return SUCCESS;
 }
 
-Status UbClientHandler::Create(const HandlerCreateArgs &args, std::unique_ptr<UbClientHandler> &out) {
+Status UbClientHandler::Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
+                               std::unique_ptr<UbClientHandler> &out) {
   out = MakeUnique<UbClientHandler>(std::map<CommType, HixlClientHandle>{}, args.local_engine, args.remote_engine,
-                                    std::map<CommType, HandlerCreateArgs::EndpointPair>{});
+                                    std::map<CommType, EndpointPair>{});
   HIXL_CHECK_NOTNULL(out, "UbClientHandler create failed");
 
   // 若后续步骤失败，通过 Finalize 释放已建资源，避免泄漏
@@ -309,7 +346,7 @@ Status UbClientHandler::Create(const HandlerCreateArgs &args, std::unique_ptr<Ub
     }
   });
 
-  HIXL_CHK_STATUS_RET(out->InitLinkPairs(args), "UbClientHandler create links failed");
+  HIXL_CHK_STATUS_RET(out->InitLinkPairs(args, spec), "UbClientHandler create links failed");
   HIXL_CHK_STATUS_RET(out->InitRemoteState(args), "UbClientHandler init remote state failed");
   HIXL_DISMISS_GUARD(finalize_guard);
   return SUCCESS;
@@ -325,8 +362,10 @@ Status UbClientHandler::Connect(uint32_t timeout_ms) {
 
   // 非 lazy 模式：直接连接全部链路
   if (!lazy_mode_) {
-    HIXL_CHK_BOOL_RET_STATUS(connected_types_.empty(), ALREADY_CONNECTED,
-                             "[UbClientHandler] All links already connected");
+    if (!connected_types_.empty()) {
+      HIXL_LOGW("[UbClientHandler] All links already connected");
+      return ALREADY_CONNECTED;
+    }
     return ConnectHandles(all_handles, timeout_ms);
   }
 
@@ -337,7 +376,7 @@ Status UbClientHandler::Connect(uint32_t timeout_ms) {
     return SUCCESS;
   }
 
-  HIXL_LOGE(ALREADY_CONNECTED, "[UbClientHandler] Auto-connect mode already triggered");
+  HIXL_LOGW("[UbClientHandler] Auto-connect mode already triggered");
   return ALREADY_CONNECTED;
 }
 
@@ -361,6 +400,17 @@ Status UbClientHandler::EnsureLinksConnected(const std::vector<CommType> &types,
   }
   if (pending.empty()) {
     return SUCCESS;
+  }
+  // Imports that arrived while no link was up only marked the table dirty: read it before the first link
+  // connects, so a standby route does not start with the table it saw at Create.
+  const Status refresh_ret = RefreshRemoteState(timeout_ms);
+  if (refresh_ret != SUCCESS) {
+    // The control connection may be gone exactly because the link is being failed over: the first link is
+    // still established on the last known table rather than refusing to take over.
+    HIXL_LOGW(
+        "[UbClientHandler] failed to refresh remote state before connecting the first link, using the last known "
+        "table, ret:%d",
+        refresh_ret);
   }
   return ConnectHandles(pending, timeout_ms);
 }
@@ -559,8 +609,8 @@ Status UbClientHandler::DeregisterMem(MemHandle mem_handle) {
     record.handles.erase(client);
   }
   HIXL_CHK_BOOL_RET_STATUS(first_err == SUCCESS, first_err,
-                           "[UbClientHandler] DeregisterMem partial failure, mem_handle:%p, addr:0x%lx, len:%lu bytes, "
-                           "remaining_comm_types:%zu",
+                           "[UbClientHandler] DeregisterMem partial failure, mem_handle:%p, addr:0x%lx, "
+                           "len:%lu bytes, remaining_comm_types:%zu",
                            mem_handle, record.addr, record.len, record.handles.size());
   RemoveLocalRange(record.addr, record.len, record.type);
   handle_to_mem_record_.erase(handle_it);

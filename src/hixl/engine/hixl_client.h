@@ -129,6 +129,13 @@ class HixlClient {
   Status CheckAlive();
 
   /**
+   * @brief 重连已 DOWN 且探测到期的 Route。仅 failover 开启时有效，由 ClientManager 恢复线程周期调用。
+   *        链路正被占用时跳过，不阻塞恢复线程。
+   * @return 操作结果状态码
+   */
+  Status Recover();
+
+  /**
    * @brief 本次传输占用这条链路。只在链路池开启时由 ClientManager 调用。
    */
   void AcquireUse();
@@ -179,7 +186,7 @@ class HixlClient {
   bool is_finalized_{false};
   CtrlMsgPluginPtr connection_;
   std::unique_ptr<IClientHandler> client_handler_;
-  std::vector<HandlerCreateArgs::EndpointPair> link_pairs_;
+  std::vector<EndpointPair> link_pairs_;
   mutable std::mutex mutex_;  // 所有方法串行执行，不支持并发调用
   // 链路池开启时，一次传输从取到 client 到调用返回之间的占用。未开启时保持 0，不参与判断。
   std::atomic<uint32_t> use_count_{0};

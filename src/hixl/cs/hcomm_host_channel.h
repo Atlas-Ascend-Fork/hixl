@@ -36,6 +36,7 @@ class HcommHostChannel : public HcommChannel {
   ~HcommHostChannel() override;
 
   Status Initialize(const ChannelContext &ctx) override;
+  Status Disconnect() override;
   Status Destroy() override;
   Status QueryCompleteStatus(void *complete_handle, HixlCompleteStatus *status) override;
 
@@ -57,6 +58,7 @@ class HcommHostChannel : public HcommChannel {
                            uint64_t len) const;
   Status BatchTransferTask(bool is_get, uint32_t list_num, const HixlOneSideOpDesc *desc_list) const;
   void ReleaseLegacyHandles();
+  void ReleaseAllLiveHandles();
 
   // Only the client data plane uses the queue, so its bookkeeping is sized lazily in InitFlagQueue.
   // The server reuses this type for its per-connection channels but never calls Initialize.

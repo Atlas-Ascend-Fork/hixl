@@ -56,6 +56,11 @@ constexpr const char *kGlobalResCfgChannelPoolMaxChannel = "channel_pool.max_cha
 constexpr const char *kGlobalResCfgLocalCommResPath = "local_comm_res_path";
 constexpr const char *kGlobalResCfgTopoFilePath = "topo_file_path";
 constexpr const char *kGlobalResCfgNicTopoPath = "comm_resource_config.nic_topo_path";
+constexpr const char *kGlobalResCfgFailoverEnable = "comm_resource_config.failover.enable";
+constexpr const char *kGlobalResCfgFailoverPauseSeconds = "comm_resource_config.failover.pause_seconds";
+
+// Recovery thread pause between two scan rounds, in seconds.
+constexpr uint32_t kDefaultFailoverPauseSeconds = 3600U;
 
 struct ConnectPoolConfig {
   std::optional<int32_t> thread_num;
@@ -81,6 +86,9 @@ struct CommResourceConfigDesc {
   std::optional<uint32_t> multi_channel_split_batch_size;
   std::optional<std::string> nic_topo_path;
   std::optional<std::vector<LinkType>> link_priority;
+  // true: a failed Route is marked DOWN and the transfer is re-submitted on the next candidate Route.
+  std::optional<bool> failover_enable;
+  std::optional<uint32_t> failover_pause_seconds;
 };
 
 struct TransferConfig {

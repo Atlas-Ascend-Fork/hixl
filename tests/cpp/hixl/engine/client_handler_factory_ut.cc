@@ -55,14 +55,19 @@ HandlerCreateArgs MakeDirectArgs(uint32_t workers) {
   HandlerCreateArgs args{};
   args.server_ip = "127.0.0.1";
   args.server_port = 26662U;
-  args.handler_type = HandlerCreateArgs::HandlerType::DIRECT;
-  HandlerCreateArgs::EndpointPair pair{};
+  args.global_config.comm_resource_config.multi_worker_num = workers;
+  return args;
+}
+
+HandlerSpec MakeDirectSpec() {
+  HandlerSpec spec{};
+  spec.handler_type = HandlerType::DIRECT;
+  EndpointPair pair{};
   pair.local = MakeUbMemEp();
   pair.remote = MakeUbMemEp();
   pair.type = CommType::COMM_TYPE_UBMEM;
-  args.matched_pairs.push_back(pair);
-  args.global_config.comm_resource_config.multi_worker_num = workers;
-  return args;
+  spec.pairs.push_back(pair);
+  return spec;
 }
 }  // namespace
 
@@ -89,7 +94,7 @@ TEST_F(ClientHandlerFactoryUbMemUt, MemcpyModeKeepsSingleDirectHandlerWhenWorker
   std::unique_ptr<IClientHandler> handler;
   auto args = MakeDirectArgs(2U);
   args.global_config.fabric_memory.enable_aicpu_unfold = false;
-  ASSERT_EQ(ClientHandlerFactory::Create(args, handler), SUCCESS);
+  ASSERT_EQ(ClientHandlerFactory::Create(args, MakeDirectSpec(), handler), SUCCESS);
   ASSERT_NE(handler, nullptr);
   EXPECT_NE(dynamic_cast<DirectClientHandler *>(handler.get()), nullptr);
   EXPECT_EQ(dynamic_cast<DirectMultiChannelHandler *>(handler.get()), nullptr);
@@ -98,7 +103,7 @@ TEST_F(ClientHandlerFactoryUbMemUt, MemcpyModeKeepsSingleDirectHandlerWhenWorker
 
 TEST_F(ClientHandlerFactoryUbMemUt, DeviceKeepsSingleDirectHandlerWhenWorkersGreaterThanOne) {
   std::unique_ptr<IClientHandler> handler;
-  ASSERT_EQ(ClientHandlerFactory::Create(MakeDirectArgs(2U), handler), SUCCESS);
+  ASSERT_EQ(ClientHandlerFactory::Create(MakeDirectArgs(2U), MakeDirectSpec(), handler), SUCCESS);
   ASSERT_NE(handler, nullptr);
   EXPECT_NE(dynamic_cast<DirectClientHandler *>(handler.get()), nullptr);
   EXPECT_EQ(dynamic_cast<DirectMultiChannelHandler *>(handler.get()), nullptr);
@@ -158,15 +163,20 @@ class ClientHandlerFactoryUbUt : public hixl::test::PlainTlsTest {
     HandlerCreateArgs args{};
     args.server_ip = "127.0.0.1";
     args.server_port = 26663U;
-    args.handler_type = HandlerCreateArgs::HandlerType::UB;
-    HandlerCreateArgs::EndpointPair pair{};
-    pair.local = MakeUbCtpEp();
-    pair.remote = MakeUbCtpEp();
-    pair.type = CommType::COMM_TYPE_UB_D2D;
-    args.matched_pairs.push_back(pair);
     args.global_config.comm_resource_config.multi_worker_num = workers;
     args.timeout_ms = 5000U;
     return args;
+  }
+
+  HandlerSpec MakeUbSpec() {
+    HandlerSpec spec{};
+    spec.handler_type = HandlerType::UB;
+    EndpointPair pair{};
+    pair.local = MakeUbCtpEp();
+    pair.remote = MakeUbCtpEp();
+    pair.type = CommType::COMM_TYPE_UB_D2D;
+    spec.pairs.push_back(pair);
+    return spec;
   }
 
   std::shared_ptr<endpoint_test::MockAclRuntimeStub> acl_stub_;
@@ -190,7 +200,7 @@ TEST_F(ClientHandlerFactoryUbUt, WorkersGreaterThanOneCreatesUbMultiChannelHandl
   std::unique_ptr<IClientHandler> handler;
   auto args = MakeUbArgs(2U);
   args.connection = test::Connection(fds[0]);
-  const Status create_ret = ClientHandlerFactory::Create(args, handler);
+  const Status create_ret = ClientHandlerFactory::Create(args, MakeUbSpec(), handler);
   server.join();
   ASSERT_EQ(create_ret, SUCCESS);
   ASSERT_NE(handler, nullptr);
@@ -217,7 +227,7 @@ TEST_F(ClientHandlerFactoryUbUt, SingleWorkerFallsBackToUbClientHandler) {
   std::unique_ptr<IClientHandler> handler;
   auto args = MakeUbArgs(1U);
   args.connection = test::Connection(fds[0]);
-  const Status create_ret = ClientHandlerFactory::Create(args, handler);
+  const Status create_ret = ClientHandlerFactory::Create(args, MakeUbSpec(), handler);
   server.join();
   ASSERT_EQ(create_ret, SUCCESS);
   ASSERT_NE(handler, nullptr);

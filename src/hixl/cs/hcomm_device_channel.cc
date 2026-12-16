@@ -129,6 +129,12 @@ Status HcommDeviceChannel::SetRemoteMemInfo(const CommMem &trans_flag) {
   return EnsureDeviceRemoteFlagInited();
 }
 
+Status HcommDeviceChannel::Disconnect() {
+  // The link is going away, so the kernels already issued for it are abandoned together with their handles.
+  AbortAllPendingDeviceHandles();
+  return HcommChannel::Disconnect();
+}
+
 Status HcommDeviceChannel::Destroy() {
   AbortAllPendingDeviceHandles();
   ReleaseDeviceResources();

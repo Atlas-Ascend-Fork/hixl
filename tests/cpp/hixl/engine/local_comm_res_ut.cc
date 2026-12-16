@@ -1643,8 +1643,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16SelectsBothMappedEnds) {
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_skip", "npu:2", 7, 15),
                                         MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
   const int calls_before = DcmiStubDeviceInfoCalls();
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
   EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before);
   ASSERT_EQ(pairs.size(), 1U);
@@ -1672,8 +1672,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16LosesToConfiguredLink) {
   EndpointConfig remote_fm16 = MakeFm16Endpoint("eid_fm16", "npu:0", 7, 15);
   std::vector<EndpointConfig> local = {local_fm16, local_mesh, local_clos};
   std::vector<EndpointConfig> remote = {remote_fm16, remote_mesh, remote_clos};
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "clos_local");
@@ -1693,8 +1693,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16IgnoresPlane) {
   remote_ep.plane = "plane_pg_1";
   std::vector<EndpointConfig> local = {local_ep};
   std::vector<EndpointConfig> remote = {remote_ep};
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
@@ -1704,8 +1704,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16IgnoresPlane) {
 TEST_F(LocalCommResGenerateTest, MatchFm16ServerIndexOne) {
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:0", 7, 15)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:15", 0, 0)};
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
@@ -1740,8 +1740,8 @@ TEST_F(LocalCommResGenerateTest, MatchRejectsOutOfRangeFm16DstEid) {
     }
   } restore_slog;
   llm::SlogStub::SetInstance(slog);
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
   (void)restore_slog;
   EXPECT_TRUE(pairs.empty());
@@ -1762,8 +1762,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16MissingRemoteLocalId) {
   DcmiStubSetServerIndex(0);
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:1", 0, 0)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, -1)};
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
   EXPECT_TRUE(pairs.empty());
 }
@@ -1773,8 +1773,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16UsesStampedLocalIdWhenServerIndexIsBad
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:15", 0, 0)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
   const int calls_before = DcmiStubDeviceInfoCalls();
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
   EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before);
   ASSERT_EQ(pairs.size(), 1U);
@@ -1785,8 +1785,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16UsesStampedLocalIdWhenServerIndexIsBad
 TEST_F(LocalCommResGenerateTest, MatchFm16MissingLocalLocalId) {
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:15", 0, -1)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
   EXPECT_TRUE(pairs.empty());
 }
@@ -1794,8 +1794,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16MissingLocalLocalId) {
 TEST_F(LocalCommResGenerateTest, MatchFm16DstMismatchLogsNoPeer) {
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:15", 0, 0)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:1", 7, 15)};
-  std::vector<HandlerCreateArgs::EndpointPair> pairs;
-  HandlerCreateArgs::HandlerType handler = HandlerCreateArgs::HandlerType::DIRECT;
+  std::vector<EndpointPair> pairs;
+  HandlerType handler = HandlerType::DIRECT;
   EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
   EXPECT_TRUE(pairs.empty());
 }

@@ -18,6 +18,7 @@
 #include "common/hixl_utils.h"
 #include "engine/engine_md.h"
 #include "engine/endpoint_generator/endpoint_generator.h"
+#include "engine/route_types.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/llm_utils.h"
@@ -178,7 +179,10 @@ Status HixlEngine::Initialize(const HixlOptions &options) {
   rdma_traffic_class_ = options.RdmaTrafficClass();
   rdma_service_level_ = options.RdmaServiceLevel();
   auto_connect_ = options.AutoConnect().value_or(false);
-  HIXL_CHK_STATUS_RET(client_manager_.Initialize(auto_connect_, global_config_.channel_pool.max_channel),
+  const RouteGroupConfig route_config = ResolveRouteConfig(global_config_.comm_resource_config);
+  failover_enabled_ = route_config.failover_enable;
+  HIXL_CHK_STATUS_RET(client_manager_.Initialize(auto_connect_, global_config_.channel_pool.max_channel,
+                                                 failover_enabled_, route_config.failover_pause_seconds),
                       "[HixlEngine] Failed to initialize client manager");
   HIXL_DISMISS_GUARD(ctx_fail_guard);
   HIXL_DISMISS_GUARD(tls_guard);
@@ -327,7 +331,7 @@ Status HixlEngine::TransferSync(const AscendString &remote_engine, TransferOp op
   if (ret != SUCCESS) {
     HIXL_LOGE(ret, "[HixlEngine] Failed to TransferSync, local_engine:%s, remote_engine:%s, timeout:%d ms",
               local_engine_.c_str(), remote_engine.GetString(), timeout_in_millis);
-    HIXL_CHK_STATUS_RET(AutoDisconnect(remote_engine.GetString(), connect_timeout),
+    HIXL_CHK_STATUS_RET(HandleTransferFailure(remote_engine.GetString(), connect_timeout),
                         "[HixlEngine] Failed to disconnect on error.");
     return ret;
   }
@@ -355,7 +359,7 @@ Status HixlEngine::TransferAsync(const AscendString &remote_engine, TransferOp o
   if (trans_status != SUCCESS) {
     HIXL_LOGE(trans_status, "[HixlEngine] Failed to TransferAsync, local_engine:%s, remote_engine:%s",
               local_engine_.c_str(), remote_engine.GetString());
-    HIXL_CHK_STATUS_RET(AutoDisconnect(remote_engine, GetConnectTimeoutMs()),
+    HIXL_CHK_STATUS_RET(HandleTransferFailure(remote_engine, GetConnectTimeoutMs()),
                         "[HixlEngine] Failed to disconnect on error.");
     return trans_status;
   }
@@ -377,7 +381,7 @@ Status HixlEngine::GetTransferStatus(const TransferReq &req, TransferStatus &sta
     HIXL_LOGE(ret, "[HixlEngine] Failed to get status through client, local_engine:%s, req:%p, status:%d",
               local_engine_.c_str(), req, static_cast<int32_t>(status));
     client_manager_.EraseTransferReq(req);
-    HIXL_CHK_STATUS_RET(AutoDisconnect(AscendString(client->GetRemoteEngine().c_str()), GetConnectTimeoutMs()),
+    HIXL_CHK_STATUS_RET(HandleTransferFailure(AscendString(client->GetRemoteEngine().c_str()), GetConnectTimeoutMs()),
                         "[HixlEngine] Failed to disconnect on error.");
     return ret;
   }
@@ -417,7 +421,8 @@ Status HixlEngine::GetTransferStatus(const GetTransferStatusArgs &args, std::vec
     if (ret != SUCCESS) {
       HIXL_LOGE(ret, "[HixlEngine] Failed to get status through client, local_engine:%s, req:%p, status:%d",
                 local_engine_.c_str(), req, static_cast<int32_t>(status));
-      if (disconnected_engines.insert(remote_engine).second) {
+      // failover keeps the engine's client, so its remaining requests are still polled instead of being failed.
+      if (!failover_enabled_ && disconnected_engines.insert(remote_engine).second) {
         (void)AutoDisconnect(AscendString(remote_engine.c_str()), GetConnectTimeoutMs());
       }
     }
@@ -574,6 +579,15 @@ Status HixlEngine::AutoDisconnect(const AscendString &remote_engine, int32_t tim
                         "[HixlEngine] Failed to disconnect on error, remote_engine:%s, timeout:%d ms",
                         remote_engine.GetString(), timeout_in_millis);
   }
+  return SUCCESS;
+}
+
+Status HixlEngine::HandleTransferFailure(const AscendString &remote_engine, int32_t timeout_in_millis) {
+  if (!failover_enabled_) {
+    return AutoDisconnect(remote_engine, timeout_in_millis);
+  }
+  // The route layer already marked the failed route DOWN and re-submitted the data on another route;
+  // the client stays so its remaining routes and the recovery loop can continue to serve it.
   return SUCCESS;
 }
 }  // namespace hixl

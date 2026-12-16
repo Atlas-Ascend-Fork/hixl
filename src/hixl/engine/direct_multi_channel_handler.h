@@ -27,10 +27,12 @@ namespace hixl {
 
 class DirectMultiChannelHandler final : public IClientHandler {
  public:
-  static Status Create(const HandlerCreateArgs &args, std::unique_ptr<DirectMultiChannelHandler> &out);
+  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
+                       std::unique_ptr<DirectMultiChannelHandler> &out);
   ~DirectMultiChannelHandler() override = default;
 
   Status Connect(uint32_t timeout_ms) override;
+  bool IsConnected() const override;
   Status Disconnect() override;
   Status RegisterMem(const MemHandleInfo &mem_info) override;
   Status DeregisterMem(MemHandle mem_handle) override;
@@ -52,9 +54,11 @@ class DirectMultiChannelHandler final : public IClientHandler {
 
  public:
   explicit DirectMultiChannelHandler(const std::string &local_engine = "", const std::string &remote_engine = "",
-                                     const HandlerCreateArgs::EndpointPair &pair = HandlerCreateArgs::EndpointPair{});
+                                     const EndpointPair &pair = EndpointPair{});
 
  private:
+  // Disconnects the first count workers and reports the first error.
+  static Status DisconnectWorkersLocked(const std::vector<HixlClientHandle> &handles, size_t count);
   MultiChannelDispatcher dispatcher_;
   Status UnregOneMemHandle(HixlClientHandle handle, MemHandle mh, MemHandle mem_handle) const;
   void EraseMemHandle(HixlClientHandle handle, MemHandle mh);
@@ -62,7 +66,7 @@ class DirectMultiChannelHandler final : public IClientHandler {
   std::map<MemHandle, std::vector<std::pair<HixlClientHandle, MemHandle>>> handle_to_mem_handles_;
   std::string local_engine_;
   std::string remote_engine_;
-  HandlerCreateArgs::EndpointPair pair_{};
+  EndpointPair pair_{};
   bool is_connected_{false};
   mutable std::mutex mutex_;
 };

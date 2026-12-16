@@ -26,13 +26,13 @@ namespace hixl {
 // 生命周期操作与传输操作；类内锁仅用于共享记账的一致性保护。
 class UbClientHandler : public IClientHandler {
  public:
-  static Status Create(const HandlerCreateArgs &args, std::unique_ptr<UbClientHandler> &out);
+  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec, std::unique_ptr<UbClientHandler> &out);
   explicit UbClientHandler(std::map<CommType, HixlClientHandle> handles, const std::string &local_engine = "",
-                           const std::string &remote_engine = "",
-                           std::map<CommType, HandlerCreateArgs::EndpointPair> link_pairs = {});
+                           const std::string &remote_engine = "", std::map<CommType, EndpointPair> link_pairs = {});
   ~UbClientHandler() override = default;
 
   Status Connect(uint32_t timeout_ms) override;
+  bool IsConnected() const override;
   Status Disconnect() override;
   Status RegisterMem(const MemHandleInfo &mem_info) override;
   Status DeregisterMem(MemHandle mem_handle) override;
@@ -70,11 +70,13 @@ class UbClientHandler : public IClientHandler {
 
   // ---- Finalize（调用方已持锁）----
   virtual void ClearTransferStateLocked();
+  // 在途异步请求记账随断链释放：底层已回收完成句柄，这些请求不得再被查询
+  virtual void ReleaseInflightRequestsLocked();
   virtual void DestroyHandlesLocked();
 
   // ==================== 公共实现（基类与子类共用）====================
   /** 只建句柄，不建连接 */
-  Status InitLinkPairs(const HandlerCreateArgs &args);
+  Status InitLinkPairs(const HandlerCreateArgs &args, const HandlerSpec &spec);
   /** Create 尾段：lazy 字段 + 对端段表 */
   Status InitRemoteState(const HandlerCreateArgs &args);
   // 重连前用控制连接重拉对端内存映射（remote_segments_ 只在 Create 时建过）
@@ -105,7 +107,7 @@ class UbClientHandler : public IClientHandler {
   std::map<CommType, HixlClientHandle> handles_;
   std::string local_engine_;
   std::string remote_engine_;
-  std::map<CommType, HandlerCreateArgs::EndpointPair> link_pairs_;
+  std::map<CommType, EndpointPair> link_pairs_;
   std::map<CommType, std::vector<MemHandle>> mem_handles_;
   std::map<MemHandle, AddrMemRecord> handle_to_mem_record_;
   std::vector<SegmentPtr> local_segments_;

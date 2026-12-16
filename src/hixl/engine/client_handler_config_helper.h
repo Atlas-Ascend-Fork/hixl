@@ -28,8 +28,8 @@ class ClientHandlerConfigHelper {
     return SerializeGlobalResourceConfigForClient(args.global_config, args.rdma_tc, args.rdma_sl);
   }
 
-  static Status FillClientDesc(const HandlerCreateArgs &args, const HandlerCreateArgs::EndpointPair &pair,
-                               EndpointDesc &local_endpoint, EndpointDesc &remote_endpoint, HixlClientDesc &desc) {
+  static Status FillClientDesc(const HandlerCreateArgs &args, const EndpointPair &pair, EndpointDesc &local_endpoint,
+                               EndpointDesc &remote_endpoint, HixlClientDesc &desc) {
     HIXL_CHK_STATUS_RET(EndpointGenerator::ConvertToEndpointDesc(pair.local, local_endpoint),
                         "ConvertToEndpointDesc failed for local endpoint");
     HIXL_CHK_STATUS_RET(EndpointGenerator::ConvertToEndpointDesc(pair.remote, remote_endpoint),
