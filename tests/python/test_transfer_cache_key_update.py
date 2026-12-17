@@ -54,6 +54,25 @@ class TransferCacheKeyUpdateTest(unittest.TestCase):
         self.assertIs(config.cache_key, key)
         self.assertEqual(config.src_batch_index, 0)
 
+    def test_rejects_none_cache_key(self):
+        key = CacheKeyByIdAndIndex(7, 2)
+        config = TransferWithCacheKeyConfig(key, range(0, 1), range(0, 1), 0)
+
+        with self.assertRaises(TypeError):
+            config.cache_key = None
+
+        self.assertIs(config.cache_key, key)
+        self.assertEqual(config.dst_cluster_id, 7)
+
+    def test_updates_dst_cluster_id_when_rebound(self):
+        config = TransferWithCacheKeyConfig(
+            CacheKeyByIdAndIndex(7, 2), range(0, 1), range(0, 1), 0
+        )
+        rebound = CacheKeyByIdAndIndex(99, 3)
+        config.cache_key = rebound
+        self.assertIs(config.cache_key, rebound)
+        self.assertEqual(config.dst_cluster_id, 99)
+
 
 if __name__ == "__main__":
     unittest.main()
