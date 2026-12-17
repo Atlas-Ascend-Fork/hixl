@@ -2,6 +2,8 @@
 
 This document summarizes HIXL communication performance data across different Ascend platforms, organized by platform chapters.
 
+> **Note**: The communication benchmark initializes the target buffer with a non-zero pattern by default to avoid read-bandwidth measurements being affected by zero-data-related hardware optimizations.
+>
 > **Note**: When an NPU accesses host memory that is not on the same host chip/NUMA node as the NPU, the data must be forwarded over the inter-chip interconnect, which introduces extra latency and reduces bandwidth. If the NPU topology has affinity differences and the test scenario involves host memory, CPU affinity should be set so that host memory is allocated on the NUMA node local to the NPU to avoid this loss. To measure peak performance, refer to [Host Affinity Configuration Guide](https://gitcode.com/cann/hixl/wiki/Host%E4%BA%B2%E5%92%8C%E6%80%A7%E8%AE%BE%E7%BD%AE%E8%AF%B4%E6%98%8E.md).
 
 ---
@@ -219,27 +221,27 @@ This document summarizes HIXL communication performance data across different As
 
 | **Block** | **D2rD** | **rD2D** | **D2rH** | **rH2D** | **H2rH** | **rH2H** | **H2rD** | **rD2H** |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 16K | 18.306 | 18.397 | 13.067 | 16.242 | 17.496 | 17.236 | 17.755 | 17.185 |
-| 32K | 22.746 | 22.904 | 19.151 | 21.906 | 20.084 | 20.038 | 22.818 | 19.917 |
-| 64K | 23.404 | 23.519 | 18.889 | 22.448 | 20.567 | 20.517 | 23.467 | 20.341 |
-| 128K | 23.520 | 23.655 | 18.233 | 22.162 | 20.683 | 20.660 | 23.603 | 20.425 |
-| 256K | 23.565 | 23.730 | 18.272 | 22.149 | 20.714 | 20.713 | 23.709 | 20.467 |
-| 512K | 23.597 | 23.746 | 18.299 | 21.407 | 20.752 | 20.745 | 23.732 | 20.504 |
-| 1M | 23.596 | 23.740 | 18.257 | 18.675 | 20.749 | 20.740 | 23.718 | 20.519 |
-| 2M | 23.731 | 23.898 | 18.375 | 19.065 | 20.821 | 20.838 | 23.873 | 20.582 |
+| 16K | 20.604 | 20.491 | 18.393 | 19.872 | 18.375 | 17.658 | 19.764 | 17.555 |
+| 32K | 22.391 | 22.358 | 19.716 | 21.483 | 19.723 | 19.608 | 21.413 | 19.313 |
+| 64K | 23.039 | 22.955 | 20.214 | 22.063 | 19.147 | 20.137 | 22.021 | 19.964 |
+| 128K | 23.586 | 23.552 | 20.624 | 22.566 | 20.612 | 20.575 | 21.035 | 20.484 |
+| 256K | 23.667 | 23.602 | 20.704 | 22.650 | 20.693 | 20.646 | 22.614 | 20.625 |
+| 512K | 23.723 | 23.663 | 20.732 | 22.686 | 20.746 | 20.687 | 22.680 | 20.657 |
+| 1M | 23.743 | 23.707 | 20.760 | 22.693 | 20.763 | 20.701 | 22.697 | 20.705 |
+| 2M | 23.837 | 23.793 | 20.822 | 22.789 | 20.837 | 20.792 | 22.787 | 19.145 |
 
 #### HCCS (hixl_cs)
 
 | **Block** | **D2rD** | **rD2D** | **D2rH** | **rH2D** | **H2rH** | **rH2H** | **H2rD** | **rD2H** |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 16K | 8.903 | 10.265 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
-| 32K | 12.778 | 15.453 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
-| 64K | 15.780 | 19.748 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
-| 128K | 17.787 | 22.810 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
-| 256K | 19.018 | 24.752 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
-| 512K | 19.680 | 25.752 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
-| 1M | 20.031 | 26.281 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
-| 2M | 20.284 | 26.814 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
+| 16K | 9.092 | 9.402 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
+| 32K | 12.647 | 12.930 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
+| 64K | 15.653 | 15.062 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
+| 128K | 17.832 | 17.941 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
+| 256K | 19.024 | 19.099 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
+| 512K | 19.698 | 19.729 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
+| 1M | 20.052 | 20.063 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
+| 2M | 20.336 | 20.340 | Not supported | Not supported | Not supported | Not supported | Not supported | Not supported |
 
 <!-- hixl-perf:start a2_single -->
 <img src="../docs/en/figures/benchmark_perf_a2_single.png" alt="Ascend A2 Single-Machine bandwidth charts">

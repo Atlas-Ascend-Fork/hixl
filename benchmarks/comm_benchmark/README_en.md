@@ -168,6 +168,8 @@ From the **Initiator** perspective:
 
 Full list: run `build/benchmarks/comm_benchmark/hixl_comm_bench` with no args to print usage.
 
+To keep read measurements independent of zero-data optimizations, the target initializes its
+registered buffer with the non-zero pattern `'S'` before each run regardless of `--data_verify`.
 Read verification is disabled by default, and CSV/JSONL reports `consistency=not_checked`.
 For a correctness run, add `--data_verify=true` to the single-machine launcher command, or to
 both target and initiator commands on separate machines (the command printed by the target

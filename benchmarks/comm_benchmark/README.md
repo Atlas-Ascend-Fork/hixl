@@ -168,7 +168,7 @@ for i in {0..7}; do hccn_tool -i $i -tls -s enable 0; done
 
 完整列表见：`build/benchmarks/comm_benchmark/hixl_comm_bench`（无参数时打印 usage）。
 
-默认不执行 read 数据校验，CSV/JSONL 的 `consistency` 为 `not_checked`。要运行正确性测试，
+为保证读性能测量不受全零数据相关优化影响，target 会在每轮测试开始前用非零图案 `'S'` 初始化注册 buffer，该初始化与 `--data_verify` 无关。默认不执行 read 数据校验，CSV/JSONL 的 `consistency` 为 `not_checked`。要运行正确性测试，
 在单机启动命令中加 `--data_verify=true`；双机时 target 和 initiator 的启动命令都要加该参数
 （target 打印的 initiator 命令会自动携带它）。开启后，每轮 read 校验结果为 `pass` 或 `fail`，
 校验操作位于传输计时窗口之外，但会延迟下一轮传输，因此建议分别运行性能测试和正确性测试。

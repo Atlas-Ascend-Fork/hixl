@@ -128,7 +128,7 @@ HIXL memory is allocated by users or frameworks, and the allocation method affec
 | A3 HCCS | About 160-165 GB/s | H2rD about 60 GB/s, rD2H about 54 GB/s | A3 HCCS supports H2rD/rD2H |
 | A3 RoCE | About 24 GB/s | About 24 GB/s | Cross-machine scenarios |
 | Ascend 950PR&950DT UB_RTP / UBOE | About 43-45 GB/s | About 35-38 GB/s | Single machine and SuperPoD |
-| A2 HCCS | About 20-27 GB/s | Host directions not supported | A2 HCCS supports D2D only |
+| A2 HCCS | About 20 GB/s | Host directions not supported | A2 HCCS supports D2D only |
 | A2 RoCE | About 24 GB/s | About 18-24 GB/s | Host directions require RoCE |
 
 Conclusions:

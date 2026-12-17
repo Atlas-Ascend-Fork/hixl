@@ -128,7 +128,7 @@ HIXL 的内存由用户或框架申请，申请方式会影响可用链路和最
 | A3 HCCS | 约 160-165 GB/s | H2rD 约 60 GB/s，rD2H 约 54 GB/s | A3 HCCS 支持 H2rD/rD2H |
 | A3 RoCE | 约 24 GB/s | 约 24 GB/s | 跨机场景 |
 | Ascend 950PR&950DT UB_RTP / UBOE | 约 43-45 GB/s | 约 35-38 GB/s | 单机和超节点 |
-| A2 HCCS | 约 20-27 GB/s | 不支持 Host 方向 | A2 HCCS 仅 D2D |
+| A2 HCCS | 约 20 GB/s | 不支持 Host 方向 | A2 HCCS 仅 D2D |
 | A2 RoCE | 约 24 GB/s | 约 18-24 GB/s | Host 方向需要 RoCE |
 
 结论：

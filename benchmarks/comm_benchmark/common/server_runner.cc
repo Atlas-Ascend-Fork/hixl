@@ -27,7 +27,7 @@ using hixl::UbMemAllocator;
 
 namespace {
 
-// Read verification fill pattern: server fills 'S'.
+// Non-zero target buffer fill pattern.
 constexpr uint8_t kServerFillPattern = static_cast<uint8_t>('S');
 
 const char *RecentErrMsg() {
@@ -272,10 +272,9 @@ int ServerRunner::Run() {
   if (!AllocServerBufferForRun()) {
     return -1;
   }
-  if (cfg_.data_verify &&
-      !FillBufferPattern(buffer_, static_cast<size_t>(cfg_.buffer_size), kServerFillPattern, is_host_)) {
-    BENCH_LOGW("target fill buffer with '%c' failed, read verification may report false mismatches\n",
-               static_cast<int32_t>(kServerFillPattern));
+  if (!FillBufferPattern(buffer_, static_cast<size_t>(cfg_.buffer_size), kServerFillPattern, is_host_)) {
+    BENCH_LOGE("target fill buffer with '%c' failed\n", static_cast<int32_t>(kServerFillPattern));
+    return -1;
   }
   std::string host;
   uint16_t port = 0;
