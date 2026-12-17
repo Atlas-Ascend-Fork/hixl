@@ -212,6 +212,24 @@ class RoutingClientTransportUt : public ::testing::Test {
 };
 }  // namespace
 
+TEST_F(RoutingClientTransportUt, ProtocolDescOrderDecidesThePrimaryRoute) {
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolHccs, "0"), MakeEp(kProtocolRoce, "192.168.1.10")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolHccs, "1"), MakeEp(kProtocolRoce, "192.168.1.11")};
+  args_.global_config.comm_resource_config.protocol_desc = std::vector<std::string>{"roce:device", "hccs:device"};
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans_, args_.global_config), SUCCESS);
+  Build(true);
+  ASSERT_EQ(Routing()->group_->Size(), 2U);
+  EXPECT_EQ(Routing()->group_->RouteAt(0U).key.protocol, "roce:device");
+  EXPECT_EQ(Routing()->group_->RouteAt(0U).state, RouteState::ACTIVE);
+  EXPECT_EQ(Routing()->group_->RouteAt(1U).key.protocol, "hccs:device");
+  EXPECT_EQ(Routing()->group_->RouteAt(1U).state, RouteState::STANDBY);
+
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
+  EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 1U);
+  EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 0U);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
+}
+
 TEST_F(RoutingClientTransportUt, SingleRoutePassthroughBuildsOnlyThePrimaryTransport) {
   Build(false);
   EXPECT_EQ(factory_calls_, 1U);

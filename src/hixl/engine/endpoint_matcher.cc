@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <set>
+#include <utility>
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
@@ -160,6 +162,64 @@ static bool AreUbCtpEndpointsAllDevice(const std::vector<EndpointConfig> &endpoi
     return !IsUbCtpEndpoint(endpoint) || endpoint.placement == kPlacementDevice;
   });
 }
+
+namespace {
+// A protocol_desc entry maps to the rules for that transport. The device-only ub_ctp rule is ordered only when
+// ub_ctp:device is configured, and it always stays ahead of the group rule at the same position.
+bool RuleMatchesProtocolDesc(const MatchRule *rule, const std::string &entry, bool has_ub_device) {
+  const auto split_pos = entry.find(':');
+  const std::string protocol = entry.substr(0U, split_pos);
+  if (protocol == kProtocolUbCtp) {
+    if (rule->rule_type == MatchRuleType::GROUP) {
+      return true;
+    }
+    return has_ub_device && rule == &kSameInstanceUbCtpDeviceOnlyRule;
+  }
+  if (protocol == kProtocolUbmem) {
+    return rule->protocol != nullptr && rule->protocol == kProtocolUbmem && rule->placement == kPlacementDevice;
+  }
+  if (split_pos == std::string::npos) {
+    return false;
+  }
+  return rule->protocol != nullptr && rule->protocol == protocol && rule->placement == entry.substr(split_pos + 1U);
+}
+
+// The rules the selection tries: the device-only rule when it applies, then the rule table of the instance
+// relation. A non-empty protocol_desc reorders them by its writing order; rules with no configured entry do not
+// take part in selection.
+std::vector<const MatchRule *> OrderedCandidates(const std::vector<EndpointConfig> &local,
+                                                 const std::vector<EndpointConfig> &remote, bool cross_instance,
+                                                 const std::vector<std::string> &protocol_desc) {
+  std::vector<const MatchRule *> candidates;
+  if (!cross_instance && AreUbCtpEndpointsAllDevice(local) && AreUbCtpEndpointsAllDevice(remote)) {
+    candidates.push_back(&kSameInstanceUbCtpDeviceOnlyRule);
+  }
+  const MatchRule *rules = cross_instance ? kCrossInstanceRules : kSameInstanceRules;
+  const size_t rule_count = cross_instance ? sizeof(kCrossInstanceRules) / sizeof(kCrossInstanceRules[0])
+                                           : sizeof(kSameInstanceRules) / sizeof(kSameInstanceRules[0]);
+  for (size_t i = 0; i < rule_count; ++i) {
+    candidates.push_back(&rules[i]);
+  }
+  if (protocol_desc.empty()) {
+    return candidates;
+  }
+  const std::string ub_device_entry = EndpointGeneratorBase::BuildProtocolDescKey(kProtocolUbCtp, kPlacementDevice);
+  const bool has_ub_device =
+      std::find(protocol_desc.begin(), protocol_desc.end(), ub_device_entry) != protocol_desc.end();
+  std::vector<const MatchRule *> ordered;
+  ordered.reserve(candidates.size());
+  std::vector<bool> added(candidates.size(), false);
+  for (const auto &entry : protocol_desc) {
+    for (size_t i = 0; i < candidates.size(); ++i) {
+      if (!added[i] && RuleMatchesProtocolDesc(candidates[i], entry, has_ub_device)) {
+        ordered.push_back(candidates[i]);
+        added[i] = true;
+      }
+    }
+  }
+  return ordered;
+}
+}  // namespace
 
 const char *EndpointMatcher::TransportKindToString(TransportKind type) {
   switch (type) {
@@ -394,19 +454,12 @@ Status EndpointMatcher::TryOneMatchRule(const std::vector<EndpointConfig> &local
 
 Status EndpointMatcher::TryMatchByPriority(const std::vector<EndpointConfig> &local,
                                            const std::vector<EndpointConfig> &remote, std::vector<EndpointPair> &pairs,
-                                           TransportKind &transport_kind, LinkType priority) {
+                                           TransportKind &transport_kind, LinkType priority,
+                                           const std::vector<std::string> &protocol_desc) {
   const bool cross_instance = IsCrossInstance(local, remote);
-  if (!cross_instance && AreUbCtpEndpointsAllDevice(local) && AreUbCtpEndpointsAllDevice(remote)) {
-    if (TryOneMatchRule(local, remote, pairs, transport_kind, priority, kSameInstanceUbCtpDeviceOnlyRule) == SUCCESS) {
-      return SUCCESS;
-    }
-  }
-
-  const MatchRule *rules = cross_instance ? kCrossInstanceRules : kSameInstanceRules;
-  const size_t rule_count = cross_instance ? sizeof(kCrossInstanceRules) / sizeof(kCrossInstanceRules[0])
-                                           : sizeof(kSameInstanceRules) / sizeof(kSameInstanceRules[0]);
-  for (size_t i = 0; i < rule_count; ++i) {
-    if (TryOneMatchRule(local, remote, pairs, transport_kind, priority, rules[i]) == SUCCESS) {
+  const auto candidates = OrderedCandidates(local, remote, cross_instance, protocol_desc);
+  for (const MatchRule *rule : candidates) {
+    if (TryOneMatchRule(local, remote, pairs, transport_kind, priority, *rule) == SUCCESS) {
       return SUCCESS;
     }
   }
@@ -427,9 +480,26 @@ void EndpointMatcher::LogMatchedEndpoints(const std::vector<EndpointPair> &pairs
 
 Status EndpointMatcher::PrepareMatch(const std::vector<EndpointConfig> &local,
                                      const std::vector<EndpointConfig> &remote,
-                                     const GlobalResourceConfig &global_config, LinkType &priority) {
+                                     const GlobalResourceConfig &global_config, LinkType &priority,
+                                     std::vector<std::string> &protocol_desc) {
   const auto &priorities = global_config.comm_resource_config.link_priority;
   priority = priorities.has_value() && !priorities->empty() ? priorities->front() : LinkType::PEER2NET;
+  const auto &desc = global_config.comm_resource_config.protocol_desc;
+  // HCCL_INTRA_ROCE_ENABLE=1 restricts transfers to RoCE; protocol_desc is then neither validated nor ordered.
+  protocol_desc = IsIntraRoceEnabled() ? std::vector<std::string>{} : desc.value_or(std::vector<std::string>{});
+  if (!protocol_desc.empty()) {
+    std::string order;
+    for (const auto &entry : protocol_desc) {
+      order.append(order.empty() ? "" : ",").append(entry);
+    }
+    std::set<std::string> desc_set;
+    HIXL_CHK_STATUS_RET(EndpointGeneratorBase::ParseProtocolDesc(protocol_desc, desc_set),
+                        "EndpointMatcher invalid protocol_desc:%s, expect ub_ctp, ubmem or protocol:placement",
+                        order.c_str());
+    if (protocol_desc.size() > 1U) {
+      HIXL_EVENT("EndpointMatcher protocol_desc order:%s", order.c_str());
+    }
+  }
   HIXL_CHK_BOOL_RET_STATUS(!local.empty() && !remote.empty(), PARAM_INVALID,
                            "EndpointMatcher requires non-empty local and remote endpoints");
   HIXL_CHK_STATUS_RET(ValidateFm16DstEids(local), "EndpointMatcher invalid local FM16 dst_eid");
@@ -445,25 +515,13 @@ Status EndpointMatcher::MatchEndpoints(const std::vector<EndpointConfig> &local,
                                        std::vector<EndpointPair> &matched_pairs, TransportKind &transport_kind,
                                        const GlobalResourceConfig &global_config) {
   LinkType priority = LinkType::PEER2NET;
-  HIXL_CHK_STATUS_RET(PrepareMatch(local, remote, global_config, priority), "EndpointMatcher prepare match failed");
-  return TryMatchByPriority(local, remote, matched_pairs, transport_kind, priority);
+  std::vector<std::string> protocol_desc;
+  HIXL_CHK_STATUS_RET(PrepareMatch(local, remote, global_config, priority, protocol_desc),
+                      "EndpointMatcher prepare match failed");
+  return TryMatchByPriority(local, remote, matched_pairs, transport_kind, priority, protocol_desc);
 }
 
 namespace {
-// Walks the same rule list as TryMatchByPriority, in the same order, and keeps every rule that matches.
-void AppendCandidateRules(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                          bool cross_instance, std::vector<const MatchRule *> &candidates) {
-  if (!cross_instance && AreUbCtpEndpointsAllDevice(local) && AreUbCtpEndpointsAllDevice(remote)) {
-    candidates.push_back(&kSameInstanceUbCtpDeviceOnlyRule);
-  }
-  const MatchRule *rules = cross_instance ? kCrossInstanceRules : kSameInstanceRules;
-  const size_t rule_count = cross_instance ? sizeof(kCrossInstanceRules) / sizeof(kCrossInstanceRules[0])
-                                           : sizeof(kSameInstanceRules) / sizeof(kSameInstanceRules[0]);
-  for (size_t i = 0; i < rule_count; ++i) {
-    candidates.push_back(&rules[i]);
-  }
-}
-
 std::string PlanProtocol(const MatchRule &rule) {
   if (rule.protocol == nullptr) {
     return "ub_group";
@@ -477,10 +535,11 @@ Status EndpointMatcher::MatchRoutePlans(const std::vector<EndpointConfig> &local
                                         const GlobalResourceConfig &global_config) {
   plans.clear();
   LinkType priority = LinkType::PEER2NET;
-  HIXL_CHK_STATUS_RET(PrepareMatch(local, remote, global_config, priority), "EndpointMatcher prepare match failed");
+  std::vector<std::string> protocol_desc;
+  HIXL_CHK_STATUS_RET(PrepareMatch(local, remote, global_config, priority, protocol_desc),
+                      "EndpointMatcher prepare match failed");
   const bool cross_instance = IsCrossInstance(local, remote);
-  std::vector<const MatchRule *> candidates;
-  AppendCandidateRules(local, remote, cross_instance, candidates);
+  const auto candidates = OrderedCandidates(local, remote, cross_instance, protocol_desc);
   std::vector<EndpointPair> pairs;
   TransportKind transport_kind = TransportKind::DIRECT;
   bool device_only_matched = false;

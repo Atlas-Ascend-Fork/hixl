@@ -546,7 +546,7 @@ TCP 上传的不是已经 `EndpointCreate` 得到的 handle，而是生成阶段
 
 ### 5.1 同实例，且两边的 ub_ctp 全是 device
 
-先试一条专用规则，成功就不再看后面的表。它要求配出恰好一对，并且双方都是 `ub_ctp`、类型是 D2D。transport 用 DIRECT，链路类型是 `UB_D2D`。空 `protocol_desc` 的 V2 默认结果通常走这里，所以 device UB 会先于 ScaleOut 的 UBoE / UB_RTP。配不出这一对，才进入 5.2。
+`protocol_desc` 为空时，这条专用规则先于后面的表尝试；`protocol_desc` 非空时，只有配置了 `ub_ctp:device`，它才会按三个 `ub_ctp` 取值中最早的位置参与排序。它要求两边 UB CTP 全是 device、配出恰好一对，并且双方都是 `ub_ctp`、类型是 D2D。transport 用 DIRECT，链路类型是 `UB_D2D`。空 `protocol_desc` 的 V2 默认结果通常走这里，所以 device UB 会先于 ScaleOut 的 UBoE / UB_RTP。配不出这一对，才继续按 5.2 的规则顺序尝试。
 
 D2D 怎么从多条 `ub_ctp` 里留一对，见 5.3。`link_priority` 只在这里起作用，缺省 `PEER2NET`，不改变 5.2 的协议顺序。
 
@@ -569,6 +569,8 @@ D2D 怎么从多条 `ub_ctp` 里留一对，见 5.3。`link_priority` 只在这�
 | 7   | `roce:host`                  | DIRECT  | 一条 `ROCE`              |
 
 跨实例没有前三行。从高到低是 `uboe:device`、`ub_rtp:device`、`roce:device`、`roce:host`，transport 都是 DIRECT。所以跨 SuperPoD 时 ScaleOut 先于 RoCE；同实例时 device UB 先于 ScaleOut。
+
+`protocol_desc` 非空时，只使用有配置项对应的行，并按书写顺序尝试：`protocol:placement` 对应协议和位置都相同的那一行，`ubmem` 对应 ubmem 行。`ub_ctp`、`ub_ctp:device` 和 `ub_ctp:host` 都对应第 2 行；配置中出现 `ub_ctp:device` 时，5.1 的专用规则也按这三个取值中最早的位置参与排序，并先于第 2 行尝试。没有被任何取值对应的行不参与选边；如果没有任何规则命中，建链失败。`protocol_desc` 为空时按表中的顺序。
 
 `num_workers > 1` 时，DIRECT 和 UB 都改用对应的 multi-channel transport。ubmem 即使 worker 数大于 1 仍走单通道 Direct transport。
 
@@ -743,18 +745,18 @@ sequenceDiagram
     Match->>Match: 只比较两边第一条 net_instance_id
 
     alt 第一条相同，同实例
-        opt 两边 ub_ctp 全是 device，且能配出一对 D2D
-            Match->>Match: 直接选 UB_D2D，不再看优先级表
-            Note over Match: link_priority 只决定这条 D2D<br/>缺省 PEER2NET，dst_eid 非空是 mesh
+        alt protocol_desc 为空
+            Match->>Match: 内置顺序：device-only ub_ctp，再 ubmem，ub_ctp 组，hccs:device
+            Match->>Match: 再 uboe:device，ub_rtp:device，roce:device，roce:host
+        else protocol_desc 非空
+            Match->>Match: 按 protocol_desc 书写顺序重排规则后选择
+            Note over Match: 未写到的规则不参与选边<br/>配置 ub_ctp:device 时 device-only 规则先于 UB 组尝试
         end
-        opt 上面没有配出
-            Match->>Match: ubmem，然后 ub_ctp 组，再 hccs:device
-            Match->>Match: uboe:device，ub_rtp:device，roce:device，roce:host
-            Note over Match: 某一行两边都有就停<br/>UB 组最多 D2D、H2D、D2H、H2H 四对
-        end
+        Note over Match: 某一行两边都有就停<br/>UB 组最多 D2D、H2D、D2H、H2H 四对
+        Note over Match: link_priority 只决定选中的 D2D 边<br/>缺省 PEER2NET，dst_eid 非空是 mesh
     else 第一条不同，跨实例
         Match->>Match: 跳过 ub_ctp、HCCS、ubmem
-        Match->>Match: uboe:device，ub_rtp:device，roce:device，roce:host
+        Match->>Match: 按 protocol_desc 书写顺序（为空时内置顺序）尝试 uboe:device，ub_rtp:device，roce:device，roce:host
     end
 
     alt 一条规则都没配上

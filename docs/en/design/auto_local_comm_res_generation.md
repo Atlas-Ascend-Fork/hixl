@@ -546,7 +546,7 @@ Auto-generated ScaleOut and UB CTP both use `superpod_<super_pod_id>` from DCMI 
 
 ### 5.1 Same Instance, and Every ub_ctp Edge on Both Sides Is device
 
-A dedicated rule runs first. If it succeeds, the later table is not used. It requires exactly one pair, both sides `ub_ctp`, and the type D2D. The transport is DIRECT, and the link type is `UB_D2D`. The default V2 result of an empty `protocol_desc` usually takes this path, so device UB is tried before ScaleOut UBoE or UB_RTP. If this pair cannot be formed, continue at 5.2.
+When `protocol_desc` is empty, this dedicated rule runs before the later table. When `protocol_desc` is not empty, the rule takes part in the 5.2 ordering only if `ub_ctp:device` is configured, using the earliest position of the three ub_ctp entries. It requires every UB CTP endpoint on both sides to be device and exactly one pair, both sides `ub_ctp`, and the type D2D. The transport is DIRECT, and the link type is `UB_D2D`. The default V2 result of an empty `protocol_desc` usually takes this path, so device UB is tried before ScaleOut UBoE or UB_RTP. If this pair cannot be formed, continue at 5.2.
 
 How D2D keeps one pair out of many `ub_ctp` edges is in 5.3. `link_priority` matters only here. The default is `PEER2NET`. It does not change the protocol order in 5.2.
 
@@ -569,6 +569,8 @@ Same instance:
 | 7 | `roce:host` | DIRECT | One `ROCE` |
 
 A cross-instance link has no first three rows. From high to low it is `uboe:device`, `ub_rtp:device`, `roce:device`, and `roce:host`. Every transport is DIRECT. Across SuperPoDs, ScaleOut comes before RoCE. In the same instance, device UB comes before ScaleOut.
+
+When `protocol_desc` is not empty, only rows that have a configured entry are used, in writing order: `protocol:placement` stands for the row with the same protocol and placement, and `ubmem` stands for the ubmem row. `ub_ctp`, `ub_ctp:device`, and `ub_ctp:host` all stand for row 2; when `ub_ctp:device` is present, the dedicated rule in 5.1 also takes the earliest position of the three and is tried before row 2. Rows that no entry stands for do not take part in selection; if no rule matches, connection establishment fails. An empty `protocol_desc` keeps the table order.
 
 When `num_workers > 1`, both DIRECT and UB switch to the matching multi-channel transport. ubmem still uses the single-channel Direct transport even when the worker count is greater than 1.
 
@@ -743,18 +745,18 @@ sequenceDiagram
     Match->>Match: Compare only the first net_instance_id on each side
 
     alt The first entries match. Same instance
-        opt Every ub_ctp edge on both sides is device, and one D2D pair matches
-            Match->>Match: Select UB_D2D and do not consult the priority table
-            Note over Match: link_priority decides only this D2D edge<br/>The default is PEER2NET. A non-empty dst_eid means mesh
+        alt protocol_desc is empty
+            Match->>Match: Built-in order: device-only ub_ctp, then ubmem, the ub_ctp group, and hccs:device
+            Match->>Match: Then uboe:device, ub_rtp:device, roce:device, and roce:host
+        else protocol_desc is not empty
+            Match->>Match: Reorder the rules by the protocol_desc writing order, then select
+            Note over Match: Unlisted rules do not take part<br/>With ub_ctp:device configured, the device-only rule goes before the UB group
         end
-        opt The rule above does not match
-            Match->>Match: ubmem, then the ub_ctp group, then hccs:device
-            Match->>Match: uboe:device, ub_rtp:device, roce:device, roce:host
-            Note over Match: Stop when one row is present on both sides<br/>A UB group keeps at most four pairs: D2D, H2D, D2H, and H2H
-        end
+        Note over Match: Stop when one row is present on both sides<br/>A UB group keeps at most four pairs: D2D, H2D, D2H, and H2H
+        Note over Match: link_priority decides only the selected D2D edge<br/>The default is PEER2NET. A non-empty dst_eid means mesh
     else The first entries differ. Cross instance
         Match->>Match: Skip ub_ctp, HCCS, and ubmem
-        Match->>Match: uboe:device, ub_rtp:device, roce:device, roce:host
+        Match->>Match: Try uboe:device, ub_rtp:device, roce:device, and roce:host in protocol_desc order (or the built-in order when empty)
     end
 
     alt No rule matches

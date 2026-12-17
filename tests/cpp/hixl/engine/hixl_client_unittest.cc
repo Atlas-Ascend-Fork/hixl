@@ -886,6 +886,39 @@ TEST_F(HixlClientUTest, InitializeUsesParsedLinkPriority) {
   }
 }
 
+TEST_F(HixlClientUTest, InitializeUsesProtocolDescOrder) {
+  auto local_hccs = MakeDirectEp(kProtocolHccs, "superpod1-1");
+  auto local_roce = MakeDirectEp(kProtocolRoce, "superpod1-1");
+  auto remote_hccs = MakeDirectEp(kProtocolHccs, "superpod1-1");
+  auto remote_roce = MakeDirectEp(kProtocolRoce, "superpod1-1");
+  for (auto *ep : {&local_hccs, &local_roce}) {
+    ep->device_info.phy_device_id = 0;
+  }
+  for (auto *ep : {&remote_hccs, &remote_roce}) {
+    ep->device_info.phy_device_id = 1;
+  }
+  local_hccs.comm_id = "0";
+  remote_hccs.comm_id = "1";
+  ASSERT_EQ(server_->CreateServer({remote_hccs, remote_roce}), SUCCESS);
+  ASSERT_EQ(server_->SetEndpointResponse({remote_hccs, remote_roce}), SUCCESS);
+  server_->ListenServer();
+  const std::pair<const char *, const char *> cases[] = {
+      {R"({"comm_resource_config.protocol_desc":["roce:device","hccs:device"]})", kProtocolRoce},
+      {R"({"comm_resource_config.protocol_desc":["hccs:device","roce:device"]})", kProtocolHccs}};
+  for (const auto &entry : cases) {
+    SCOPED_TRACE(entry.second);
+    HixlOptions options;
+    ASSERT_EQ(HixlOptions::Parse({{OPTION_GLOBAL_RESOURCE_CONFIG, entry.first}}, options), SUCCESS);
+    ClientConfig config{};
+    config.global_config = options.GlobalResourceCfg().value();
+    HixlClient client("127.0.0.1", kServerPort, config);
+    ASSERT_EQ(client.Initialize({local_hccs, local_roce}, kDefaultTimeoutMs, true), SUCCESS);
+    ASSERT_EQ(client.link_pairs_.size(), 1U);
+    EXPECT_EQ(client.link_pairs_[0].local.protocol, entry.second);
+    EXPECT_EQ(client.Finalize(), SUCCESS);
+  }
+}
+
 TEST_F(HixlClientUTest, InitializeSetsTcpUserTimeoutOnControlSocket) {
   StartServer(MockHixlServerMode::k4UbNormal);
   std::vector<EndpointConfig> local_endpoint_list;

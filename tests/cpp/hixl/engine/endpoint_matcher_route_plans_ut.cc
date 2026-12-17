@@ -8,8 +8,10 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstdlib>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -169,6 +171,196 @@ TEST(EndpointMatcherRoutePlansUt, PartialMatchKeepsOnlyTheSharedProtocols) {
   std::vector<RoutePlan> plans;
   ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans), SUCCESS);
   EXPECT_EQ(PlanProtocols(plans), std::vector<std::string>{"hccs:device"});
+}
+
+GlobalResourceConfig MakeProtocolDescConfig(std::vector<std::string> protocol_desc) {
+  GlobalResourceConfig config;
+  config.comm_resource_config.protocol_desc = std::move(protocol_desc);
+  return config;
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderDecidesSameInstancePriority) {
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolHccs, "0"), MakeEp(kProtocolRoce, "192.168.1.10")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolHccs, "1"), MakeEp(kProtocolRoce, "192.168.1.11")};
+  const std::vector<std::string> roce_first{"roce:device", "hccs:device"};
+  const std::vector<std::string> hccs_first{"hccs:device", "roce:device"};
+
+  std::vector<RoutePlan> plans;
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(roce_first)), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), roce_first);
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(hccs_first)), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), hccs_first);
+
+  // The first plan is still what MatchEndpoints selects on its own.
+  std::vector<EndpointPair> matched;
+  TransportKind transport_kind = TransportKind::UB;
+  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched, transport_kind, MakeProtocolDescConfig(roce_first)),
+            SUCCESS);
+  EXPECT_EQ(transport_kind, TransportKind::DIRECT);
+  ASSERT_EQ(matched.size(), 1U);
+  EXPECT_EQ(matched[0].type, CommType::COMM_TYPE_ROCE);
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderDecidesCrossInstancePriority) {
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolRoce, "192.168.1.10", kPlacementDevice, "sp-a"),
+                                          MakeEp(kProtocolUboe, "192.168.1.20", kPlacementDevice, "sp-a")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolUboe, "192.168.2.20", kPlacementDevice, "sp-b"),
+                                           MakeEp(kProtocolRoce, "192.168.2.10", kPlacementDevice, "sp-b")};
+  const std::vector<std::string> roce_first{"roce:device", "uboe:device"};
+
+  std::vector<RoutePlan> plans;
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(roce_first)), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), roce_first);
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderRanksUbCtpGroup) {
+  const std::vector<EndpointConfig> local{MakeUbGroupEp("local_device", kPlacementDevice, "pg0"),
+                                          MakeUbGroupEp("local_host", kPlacementHost, "pg0"),
+                                          MakeEp(kProtocolHccs, "0")};
+  const std::vector<EndpointConfig> remote{MakeUbGroupEp("remote_device", kPlacementDevice, "pg0"),
+                                           MakeUbGroupEp("remote_host", kPlacementHost, "pg0"),
+                                           MakeEp(kProtocolHccs, "1")};
+  // Every ub_ctp entry orders the group, and the first of them decides the position.
+  const std::pair<std::vector<std::string>, std::vector<std::string>> cases[] = {
+      {{"hccs:device", "ub_ctp"}, {"hccs:device", "ub_group"}},
+      {{"ub_ctp", "hccs:device"}, {"ub_group", "hccs:device"}},
+      {{"hccs:device", "ub_ctp:device", "ub_ctp:host"}, {"hccs:device", "ub_group"}},
+      {{"ub_ctp:device", "hccs:device", "ub_ctp:host"}, {"ub_group", "hccs:device"}},
+      {{"ub_ctp:host", "hccs:device"}, {"ub_group", "hccs:device"}},
+      {{"hccs:device", "ub_ctp:host"}, {"hccs:device", "ub_group"}}};
+
+  for (const auto &entry : cases) {
+    SCOPED_TRACE(entry.first.front());
+    std::vector<RoutePlan> plans;
+    ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(entry.first)), SUCCESS);
+    EXPECT_EQ(PlanProtocols(plans), entry.second);
+  }
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderRejectsInvalidProtocolDesc) {
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolHccs, "0"), MakeEp(kProtocolRoce, "192.168.1.10")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolHccs, "1"), MakeEp(kProtocolRoce, "192.168.1.11")};
+
+  std::vector<RoutePlan> plans;
+  EXPECT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig({"hccs"})), PARAM_INVALID);
+  EXPECT_TRUE(plans.empty());
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderIsSkippedWhenIntraRoceIsEnabled) {
+  // HCCL_INTRA_ROCE_ENABLE=1 restricts transfers to RoCE, so protocol_desc is neither validated nor ordered.
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolRoce, "192.168.1.10")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolRoce, "192.168.1.11")};
+  const char *old_value = std::getenv("HCCL_INTRA_ROCE_ENABLE");
+  const bool has_old_value = old_value != nullptr;
+  const std::string old_value_str = has_old_value ? old_value : "";
+  setenv("HCCL_INTRA_ROCE_ENABLE", "1", 1);
+
+  std::vector<RoutePlan> plans;
+  EXPECT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig({"hccs", "roce:device"})),
+            SUCCESS);
+
+  if (!has_old_value) {
+    unsetenv("HCCL_INTRA_ROCE_ENABLE");
+  } else {
+    setenv("HCCL_INTRA_ROCE_ENABLE", old_value_str.c_str(), 1);
+  }
+  EXPECT_EQ(PlanProtocols(plans), std::vector<std::string>{"roce:device"});
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderRanksUbCtpGroupWhenOnlyThePeerHasHost) {
+  // The device-only rule needs Device-only UB CTP on both sides. With a Host endpoint on the peer, the group
+  // rule is the only UB CTP candidate and still takes the position of ub_ctp:device.
+  const std::string eid = "000000000000000000000000c0a80563";
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolUbCtp, eid.c_str()), MakeEp(kProtocolHccs, "0")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolUbCtp, eid.c_str()),
+                                           MakeUbGroupEp("remote_host", kPlacementHost, "pg0"),
+                                           MakeEp(kProtocolHccs, "1")};
+
+  std::vector<RoutePlan> plans;
+  ASSERT_EQ(
+      EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig({"ub_ctp:device", "hccs:device"})),
+      SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), (std::vector<std::string>{"ub_group", "hccs:device"}));
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderRanksDeviceOnlyUbCtp) {
+  const std::string eid = "000000000000000000000000c0a80563";
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolUbCtp, eid.c_str()), MakeEp(kProtocolHccs, "0")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolUbCtp, eid.c_str()), MakeEp(kProtocolHccs, "1")};
+  const std::vector<std::string> hccs_first{"hccs:device", "ub_ctp:device"};
+
+  std::vector<RoutePlan> plans;
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(hccs_first)), SUCCESS);
+  // The group rule is still skipped once the device-only rule matched, whichever comes first.
+  EXPECT_EQ(PlanProtocols(plans), hccs_first);
+  const std::vector<std::string> ub_first{"ub_ctp:device", "hccs:device"};
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(ub_first)), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), ub_first);
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig({"hccs:device", "ub_ctp"})),
+            SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), (std::vector<std::string>{"hccs:device", "ub_group"}));
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderKeepsDeviceOnlyUbCtpWhenHostComesFirst) {
+  const std::string eid = "000000000000000000000000c0a80563";
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolUbCtp, eid.c_str()), MakeEp(kProtocolHccs, "0")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolUbCtp, eid.c_str()), MakeEp(kProtocolHccs, "1")};
+  const GlobalResourceConfig config = MakeProtocolDescConfig({"ub_ctp:host", "ub_ctp:device"});
+
+  std::vector<RoutePlan> plans;
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, config), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), std::vector<std::string>{"ub_ctp:device"});
+  for (const auto &plan : plans) {
+    EXPECT_NE(plan.protocol, "ub_group");
+  }
+
+  std::vector<EndpointPair> matched;
+  TransportKind transport_kind = TransportKind::UB;
+  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched, transport_kind, config), SUCCESS);
+  EXPECT_EQ(transport_kind, TransportKind::DIRECT);
+  ASSERT_EQ(matched.size(), 1U);
+  EXPECT_EQ(matched[0].type, CommType::COMM_TYPE_UB_D2D);
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderRanksPlacementWithinProtocol) {
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolRoce, "192.168.1.10", kPlacementDevice),
+                                          MakeEp(kProtocolRoce, "10.0.0.10", kPlacementHost),
+                                          MakeEp(kProtocolHccs, "0")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolRoce, "192.168.1.11", kPlacementDevice),
+                                           MakeEp(kProtocolRoce, "10.0.0.11", kPlacementHost),
+                                           MakeEp(kProtocolHccs, "1")};
+  const std::vector<std::string> host_first{"roce:host", "roce:device", "hccs:device"};
+  const std::vector<std::string> hccs_first{"hccs:device", "roce:host", "roce:device"};
+
+  std::vector<RoutePlan> plans;
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(host_first)), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), host_first);
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(hccs_first)), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), hccs_first);
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderRanksUbmem) {
+  // The built-in order prefers ubmem inside the same instance; protocol_desc can put hccs first.
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolUbmem, "5"), MakeEp(kProtocolHccs, "0")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolUbmem, "5"), MakeEp(kProtocolHccs, "1")};
+  const std::vector<std::string> hccs_first{"hccs:device", "ubmem"};
+
+  std::vector<RoutePlan> plans;
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig(hccs_first)), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), (std::vector<std::string>{"hccs:device", "ubmem:device"}));
+}
+
+TEST(EndpointMatcherRoutePlansUt, ProtocolDescOrderDoesNotFallBackToUnconfiguredTransports) {
+  const std::vector<EndpointConfig> local{MakeEp(kProtocolHccs, "0"), MakeEp(kProtocolRoce, "192.168.1.10")};
+  const std::vector<EndpointConfig> remote{MakeEp(kProtocolHccs, "1"), MakeEp(kProtocolRoce, "192.168.1.11")};
+
+  std::vector<RoutePlan> plans;
+  ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig({"hccs:device"})), SUCCESS);
+  EXPECT_EQ(PlanProtocols(plans), std::vector<std::string>{"hccs:device"});
+  EXPECT_EQ(
+      EndpointMatcher::MatchRoutePlans(local, remote, plans, MakeProtocolDescConfig({"uboe:device", "ub_rtp:device"})),
+      PARAM_INVALID);
+  EXPECT_TRUE(plans.empty());
 }
 
 }  // namespace hixl
