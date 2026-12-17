@@ -59,6 +59,7 @@ ge::Status RegBufferPool::Initialize() {
                           } else {
                             LLM_CHK_ACL(aclrtFree(buffer_));
                           }
+                          buffer_ = nullptr;
                         }));
   auto type = is_host_ ? CommMemType::COMM_MEM_TYPE_HOST : CommMemType::COMM_MEM_TYPE_DEVICE;
   LLM_CHK_STATUS_RET(GlobalMemManager::GetInstance().RegisterMem(buffer_, buffer_size, type, handle_),
@@ -160,8 +161,12 @@ EntityMemInfo::~EntityMemInfo() {
     }
     msg_buffer_ = nullptr;
   } else {
-    host_reg_pool_->Free(msg_buffer_);
-    device_reg_pool_->Free(transfer_buffer_);
+    if (host_reg_pool_ != nullptr && msg_buffer_ != nullptr) {
+      host_reg_pool_->Free(msg_buffer_);
+    }
+    if (device_reg_pool_ != nullptr && transfer_buffer_ != nullptr) {
+      device_reg_pool_->Free(transfer_buffer_);
+    }
   }
 }
 
