@@ -430,13 +430,23 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 
 <a id="grc_transfer_batch"></a>
 
-- **max_transfer_count_per_batch**：单个内部传输批次最多包含的buffer数量，超过该值时HIXL保持原始顺序自动分批。默认值1920，Host RoCE默认值为1022，对应Client的SQ/SCQ默认深度为1024。HIXL全局校验范围为[1, 32766]，HCCS/FabricMem范围为[1, 1920]。FabricMem两种模式都执行[1, 1920]校验：`fabric_memory.enable_aicpu_unfold=true` 时，该值控制AI CPU展开的逻辑批次和Notify边界；`false` 时，Host逐条连续提交 `aclrtMemcpyAsync`，不按该值分批或在该值边界同步。RoCE/URMA队列深度：Client的SQ/SCQ深度按 `max(64, nextPowerOfTwo(配置值 + 2))` 计算；Server的SQ/SCQ深度固定为64；RQ/RCQ不由HIXL下发，由Hcomm按协议和平台默认策略设置；队列深度的协议和硬件能力校验由Hcomm负责。CANN 9.2.0及以上版本支持该配置。
+- **max_transfer_count_per_batch**：单个内部传输批次最多包含的 buffer 数量。默认值为 **1920**；**Ascend 950PR&950DT系列产品 Host RoCE 的默认值及产品支持的最大值均为 1022**，配置时不可超过该上限。自定义配置后如业务报错，请根据错误日志中的具体提示排查。CANN 9.2.0 及以上版本支持该配置。
+
+- **取值范围**：取值为 `[1, 32766]` 的整数；HCCS/FabricMem 链路限制为 `[1, 1920]`，Ascend 950PR&950DT系列产品 Host RoCE 的产品支持范围为 `[1, 1022]`。实际可用配置还受协议和硬件能力限制。
+
+- **使用场景**：适用于传输大量 KV Cache 数据块等一次传输包含多个 buffer、需要调整内部批次大小的场景。该参数控制 buffer 数量，不是单个 buffer 大小或传输总字节数；参与分批时，超过批次上限的 buffer 按原始顺序分批。
+
+- **配置影响**：调小该参数可能增加批次数量和处理开销；调大可能减少批次数量，并增大适用链路的 Client SQ/SCQ 深度和资源占用。性能影响需结合业务实测。
+
+- **SQ/SCQ 深度说明**：Client 侧按 `max(64, nextPowerOfTwo(配置值 + 2))` 计算，其中 `nextPowerOfTwo` 表示向上取到最近的 2 的幂。例如，配置为 **1022** 时深度为 **1024**，配置为 **1920** 时深度为 **2048**。Server 侧 SQ/SCQ 深度固定为 **64**。上述深度计算适用于支持该配置的 RoCE/URMA 链路。
+
+- **FabricMem 说明**：`fabric_memory.enable_aicpu_unfold=false` 时，该参数不参与分批，但仍校验取值范围。
 
 使用示例：
 
 ```text
 {
-    "transfer_config.max_transfer_count_per_batch": 1920 //可选，单个内部传输批次最多包含的buffer数量，默认1920，Host RoCE默认1022
+    "transfer_config.max_transfer_count_per_batch": 1022 //可选，单个内部传输批次最多包含的 buffer 数量，默认1920；Ascend 950PR&950DT系列产品 Host RoCE 默认值及产品支持的最大值为1022
 }
 ```
 
