@@ -8,24 +8,24 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_CLIENT_HANDLER_H_
-#define CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_CLIENT_HANDLER_H_
+#ifndef CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_CLIENT_TRANSPORT_H_
+#define CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_CLIENT_TRANSPORT_H_
 
 #include <cstdint>
 #include <map>
 #include <mutex>
 #include <string>
 #include <vector>
-#include "engine/client_handler.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport.h"
+#include "engine/client_transport_factory.h"
 
 namespace hixl {
 
-class DirectClientHandler : public IClientHandler {
+class DirectClientTransport : public IClientTransport {
  public:
-  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
-                       std::unique_ptr<DirectClientHandler> &out);
-  ~DirectClientHandler() override = default;
+  static Status Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                       std::unique_ptr<DirectClientTransport> &out);
+  ~DirectClientTransport() override = default;
 
   Status Connect(uint32_t timeout_ms) override;
   bool IsConnected() const override;
@@ -40,8 +40,8 @@ class DirectClientHandler : public IClientHandler {
   void Dump(const char *reason, DumpLogLevel level = DumpLogLevel::EVENT) const override;
 
  public:
-  explicit DirectClientHandler(HixlClientHandle handle, const std::string &local_engine = "",
-                               const std::string &remote_engine = "", const EndpointPair &pair = EndpointPair{});
+  explicit DirectClientTransport(HixlClientHandle handle, const std::string &local_engine = "",
+                                 const std::string &remote_engine = "", const EndpointPair &pair = EndpointPair{});
 
  private:
   HixlClientHandle handle_;
@@ -58,4 +58,4 @@ class DirectClientHandler : public IClientHandler {
 
 }  // namespace hixl
 
-#endif  // CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_CLIENT_HANDLER_H_
+#endif  // CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_CLIENT_TRANSPORT_H_

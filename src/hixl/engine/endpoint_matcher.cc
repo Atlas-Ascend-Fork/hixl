@@ -15,7 +15,7 @@
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport_factory.h"
 #include "endpoint_generator/endpoint_generator_base.h"
 #include "endpoint_generator/local_comm_res_generator_v1.h"
 
@@ -28,7 +28,7 @@ enum class MatchRuleType {
 
 struct MatchRule {
   MatchRuleType rule_type;
-  HandlerType handler_type;
+  TransportKind transport_kind;
   const char *protocol;
   const char *placement;
   CommType type;
@@ -39,30 +39,30 @@ namespace {
 constexpr uint32_t kMaxUbCsClientNum = 4U;
 
 constexpr MatchRule kCrossInstanceRules[] = {
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolUboe, kPlacementDevice, CommType::COMM_TYPE_UBOE,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolUboe, kPlacementDevice, CommType::COMM_TYPE_UBOE,
      "cross-instance prefers device uboe"},
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolUbRtp, kPlacementDevice, CommType::COMM_TYPE_UBG,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolUbRtp, kPlacementDevice, CommType::COMM_TYPE_UBG,
      "cross-instance falls back to device ub_rtp"},
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolRoce, kPlacementDevice, CommType::COMM_TYPE_ROCE,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolRoce, kPlacementDevice, CommType::COMM_TYPE_ROCE,
      "cross-instance falls back to device roce"},
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolRoce, kPlacementHost, CommType::COMM_TYPE_ROCE,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolRoce, kPlacementHost, CommType::COMM_TYPE_ROCE,
      "cross-instance falls back to host roce"},
 };
 
 constexpr MatchRule kSameInstanceRules[] = {
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolUbmem, kPlacementDevice, CommType::COMM_TYPE_UBMEM,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolUbmem, kPlacementDevice, CommType::COMM_TYPE_UBMEM,
      "same-instance prefers device ubmem"},
-    {MatchRuleType::GROUP, HandlerType::UB, nullptr, nullptr, CommType::COMM_TYPE_UB_D2D,
+    {MatchRuleType::GROUP, TransportKind::UB, nullptr, nullptr, CommType::COMM_TYPE_UB_D2D,
      "same-instance prefers ub group"},
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolHccs, kPlacementDevice, CommType::COMM_TYPE_HCCS,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolHccs, kPlacementDevice, CommType::COMM_TYPE_HCCS,
      "same-instance falls back to device hccs"},
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolUboe, kPlacementDevice, CommType::COMM_TYPE_UBOE,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolUboe, kPlacementDevice, CommType::COMM_TYPE_UBOE,
      "same-instance falls back to device uboe"},
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolUbRtp, kPlacementDevice, CommType::COMM_TYPE_UBG,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolUbRtp, kPlacementDevice, CommType::COMM_TYPE_UBG,
      "same-instance falls back to device ub_rtp"},
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolRoce, kPlacementDevice, CommType::COMM_TYPE_ROCE,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolRoce, kPlacementDevice, CommType::COMM_TYPE_ROCE,
      "same-instance falls back to device roce"},
-    {MatchRuleType::SINGLE, HandlerType::DIRECT, kProtocolRoce, kPlacementHost, CommType::COMM_TYPE_ROCE,
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolRoce, kPlacementHost, CommType::COMM_TYPE_ROCE,
      "same-instance falls back to host roce"},
 };
 
@@ -130,7 +130,7 @@ void LogEndpointMatchFailure(const std::vector<EndpointConfig> &local, const std
 }
 
 constexpr MatchRule kSameInstanceUbCtpDeviceOnlyRule = {
-    MatchRuleType::SINGLE, HandlerType::DIRECT,        kProtocolUbCtp,
+    MatchRuleType::SINGLE, TransportKind::DIRECT,      kProtocolUbCtp,
     kPlacementDevice,      CommType::COMM_TYPE_UB_D2D, "same-instance device-only ub ctp"};
 }  // namespace
 
@@ -161,11 +161,11 @@ static bool AreUbCtpEndpointsAllDevice(const std::vector<EndpointConfig> &endpoi
   });
 }
 
-const char *EndpointMatcher::HandlerTypeToString(HandlerType type) {
+const char *EndpointMatcher::TransportKindToString(TransportKind type) {
   switch (type) {
-    case HandlerType::DIRECT:
+    case TransportKind::DIRECT:
       return "DIRECT";
-    case HandlerType::UB:
+    case TransportKind::UB:
       return "UB";
     default:
       return "UNKNOWN";
@@ -358,7 +358,7 @@ Status EndpointMatcher::TryMatchUbCtpD2DOnlyByGroup(const std::vector<EndpointCo
 
 Status EndpointMatcher::TryOneMatchRule(const std::vector<EndpointConfig> &local,
                                         const std::vector<EndpointConfig> &remote, std::vector<EndpointPair> &pairs,
-                                        HandlerType &handler_type, LinkType priority, const MatchRule &rule,
+                                        TransportKind &transport_kind, LinkType priority, const MatchRule &rule,
                                         bool log_selected) {
   Status status = FAILED;
   pairs.clear();
@@ -379,25 +379,25 @@ Status EndpointMatcher::TryOneMatchRule(const std::vector<EndpointConfig> &local
   if (status != SUCCESS) {
     return status;
   }
-  handler_type = rule.handler_type;
+  transport_kind = rule.transport_kind;
   if (!log_selected) {
     return SUCCESS;
   }
   const char *selected_protocol = (rule.protocol == nullptr) ? "ub_group" : rule.protocol;
   const char *selected_placement = (rule.placement == nullptr) ? "mixed" : rule.placement;
-  HIXL_EVENT("EndpointMatcher selected link, handler:%s, reason:%s, protocol:%s, placement:%s, comm_type:%s",
-             HandlerTypeToString(rule.handler_type), rule.reason, selected_protocol, selected_placement,
+  HIXL_EVENT("EndpointMatcher selected link, transport:%s, reason:%s, protocol:%s, placement:%s, comm_type:%s",
+             TransportKindToString(rule.transport_kind), rule.reason, selected_protocol, selected_placement,
              CommTypeToString(rule.type));
-  LogMatchedEndpoints(pairs, handler_type);
+  LogMatchedEndpoints(pairs, transport_kind);
   return SUCCESS;
 }
 
 Status EndpointMatcher::TryMatchByPriority(const std::vector<EndpointConfig> &local,
                                            const std::vector<EndpointConfig> &remote, std::vector<EndpointPair> &pairs,
-                                           HandlerType &handler_type, LinkType priority) {
+                                           TransportKind &transport_kind, LinkType priority) {
   const bool cross_instance = IsCrossInstance(local, remote);
   if (!cross_instance && AreUbCtpEndpointsAllDevice(local) && AreUbCtpEndpointsAllDevice(remote)) {
-    if (TryOneMatchRule(local, remote, pairs, handler_type, priority, kSameInstanceUbCtpDeviceOnlyRule) == SUCCESS) {
+    if (TryOneMatchRule(local, remote, pairs, transport_kind, priority, kSameInstanceUbCtpDeviceOnlyRule) == SUCCESS) {
       return SUCCESS;
     }
   }
@@ -406,7 +406,7 @@ Status EndpointMatcher::TryMatchByPriority(const std::vector<EndpointConfig> &lo
   const size_t rule_count = cross_instance ? sizeof(kCrossInstanceRules) / sizeof(kCrossInstanceRules[0])
                                            : sizeof(kSameInstanceRules) / sizeof(kSameInstanceRules[0]);
   for (size_t i = 0; i < rule_count; ++i) {
-    if (TryOneMatchRule(local, remote, pairs, handler_type, priority, rules[i]) == SUCCESS) {
+    if (TryOneMatchRule(local, remote, pairs, transport_kind, priority, rules[i]) == SUCCESS) {
       return SUCCESS;
     }
   }
@@ -415,8 +415,9 @@ Status EndpointMatcher::TryMatchByPriority(const std::vector<EndpointConfig> &lo
   return PARAM_INVALID;
 }
 
-void EndpointMatcher::LogMatchedEndpoints(const std::vector<EndpointPair> &pairs, HandlerType handler_type) {
-  HIXL_EVENT("EndpointMatcher selected handler:%s, matched pairs:%zu", HandlerTypeToString(handler_type), pairs.size());
+void EndpointMatcher::LogMatchedEndpoints(const std::vector<EndpointPair> &pairs, TransportKind transport_kind) {
+  HIXL_EVENT("EndpointMatcher selected transport:%s, matched pairs:%zu", TransportKindToString(transport_kind),
+             pairs.size());
   for (size_t i = 0; i < pairs.size(); ++i) {
     const auto &pair = pairs[i];
     HIXL_EVENT("EndpointMatcher pair[%zu], comm_type:%s, local_endpoint:{%s}, remote_endpoint:{%s}", i,
@@ -441,11 +442,11 @@ Status EndpointMatcher::PrepareMatch(const std::vector<EndpointConfig> &local,
 
 Status EndpointMatcher::MatchEndpoints(const std::vector<EndpointConfig> &local,
                                        const std::vector<EndpointConfig> &remote,
-                                       std::vector<EndpointPair> &matched_pairs, HandlerType &handler_type,
+                                       std::vector<EndpointPair> &matched_pairs, TransportKind &transport_kind,
                                        const GlobalResourceConfig &global_config) {
   LinkType priority = LinkType::PEER2NET;
   HIXL_CHK_STATUS_RET(PrepareMatch(local, remote, global_config, priority), "EndpointMatcher prepare match failed");
-  return TryMatchByPriority(local, remote, matched_pairs, handler_type, priority);
+  return TryMatchByPriority(local, remote, matched_pairs, transport_kind, priority);
 }
 
 namespace {
@@ -481,7 +482,7 @@ Status EndpointMatcher::MatchRoutePlans(const std::vector<EndpointConfig> &local
   std::vector<const MatchRule *> candidates;
   AppendCandidateRules(local, remote, cross_instance, candidates);
   std::vector<EndpointPair> pairs;
-  HandlerType handler_type = HandlerType::DIRECT;
+  TransportKind transport_kind = TransportKind::DIRECT;
   bool device_only_matched = false;
   for (const MatchRule *rule : candidates) {
     // The device-only ub_ctp rule already covers the D2D group transport; the group rule would duplicate it.
@@ -489,11 +490,11 @@ Status EndpointMatcher::MatchRoutePlans(const std::vector<EndpointConfig> &local
       continue;
     }
     const size_t log_index = plans.size();
-    if (TryOneMatchRule(local, remote, pairs, handler_type, priority, *rule, log_index == 0U) != SUCCESS) {
+    if (TryOneMatchRule(local, remote, pairs, transport_kind, priority, *rule, log_index == 0U) != SUCCESS) {
       continue;
     }
     device_only_matched = device_only_matched || rule == &kSameInstanceUbCtpDeviceOnlyRule;
-    plans.push_back({PlanProtocol(*rule), handler_type, pairs});
+    plans.push_back({PlanProtocol(*rule), transport_kind, pairs});
   }
   if (plans.empty()) {
     LogEndpointMatchFailure(local, remote, cross_instance);

@@ -21,17 +21,17 @@
 #include "engine/route_types.h"
 
 namespace hixl {
-// One executable transport of a remote engine: its identity, health and the leaf executor that moves data.
+// One candidate path of a remote engine: its identity, health and the leaf transport that executes it.
 struct Route {
   RouteKey key;
-  HandlerType executor_kind;
+  TransportKind transport_kind;
   bool is_primary{false};  // belongs to plans[0], the transport MatchEndpoints would select
   RouteState state{RouteState::STANDBY};
-  bool connected{false};  // executor reported a successful Connect and has not been torn down since
-  // Bumped whenever this route's executor is torn down. Requests submitted before the bump hold completion
-  // handles of the old executor and must not be polled against the reconnected one.
+  bool connected{false};  // transport reported a successful Connect and has not been torn down since
+  // Bumped whenever this route's transport is torn down. Requests submitted before the bump hold completion
+  // handles of the old transport and must not be polled against the reconnected one.
   uint64_t epoch{0U};
-  std::unique_ptr<IClientHandler> executor;
+  std::unique_ptr<IClientTransport> transport;
   std::vector<size_t> failover_chain;  // route indexes tried, in plan order, after this route fails
   std::chrono::steady_clock::time_point next_probe{};
 };
@@ -51,8 +51,9 @@ inline const char *RouteStateToString(RouteState state) {
 // TransferRouter. Callers serialize access (HixlClient::mutex_).
 class RouteGroup {
  public:
-  static Status Build(const std::vector<RoutePlan> &plans, const HandlerCreateArgs &args,
-                      const RouteGroupConfig &config, const ExecutorFactory &factory, std::unique_ptr<RouteGroup> &out);
+  static Status Build(const std::vector<RoutePlan> &plans, const TransportSessionArgs &args,
+                      const RouteGroupConfig &config, const TransportFactory &factory,
+                      std::unique_ptr<RouteGroup> &out);
 
   size_t Size() const {
     return routes_.size();
@@ -66,9 +67,9 @@ class RouteGroup {
   const RouteGroupConfig &Config() const {
     return config_;
   }
-  // Connects the route executor; the route state is left to the caller.
+  // Connects the route transport; the route state is left to the caller.
   Status ConnectRoute(size_t index, uint32_t timeout_ms);
-  // Marks the route DOWN, tears down only its executor and schedules the next probe. When no ACTIVE route is
+  // Marks the route DOWN, tears down only its transport and schedules the next probe. When no ACTIVE route is
   // left, a connected standby is promoted so the link keeps serving.
   void MarkDown(size_t index);
   // Makes a standby or recovered route ACTIVE after it carried a failed sub-batch successfully.
@@ -92,7 +93,7 @@ class RouteGroup {
   // error. A DIRECT standby is skipped until a failover connects it, because its CS layer pulls the whole table
   // at connect time. A UB standby only marks its copy as dirty and re-reads it when its first link connects.
   Status ImportMemAll(const std::string &mem_json, uint32_t timeout_ms);
-  // Tears down the executor of every connected route; the planned route states are restored afterwards.
+  // Tears down the transport of every connected route; the planned route states are restored afterwards.
   Status DisconnectAll();
   Status FinalizeAll();
   void DumpAll(const char *reason, DumpLogLevel level) const;

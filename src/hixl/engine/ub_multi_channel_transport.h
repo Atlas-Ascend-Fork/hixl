@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CANN_HIXL_SRC_HIXL_ENGINE_UB_MULTI_CHANNEL_HANDLER_H_
-#define CANN_HIXL_SRC_HIXL_ENGINE_UB_MULTI_CHANNEL_HANDLER_H_
+#ifndef CANN_HIXL_SRC_HIXL_ENGINE_UB_MULTI_CHANNEL_TRANSPORT_H_
+#define CANN_HIXL_SRC_HIXL_ENGINE_UB_MULTI_CHANNEL_TRANSPORT_H_
 
 #include <cstdint>
 #include <map>
@@ -19,24 +19,24 @@
 #include "cs/hixl_cs.h"
 #include "hixl/hixl_types.h"
 #include "engine/multi_channel_dispatcher.h"
-#include "engine/ub_client_handler.h"
+#include "engine/ub_client_transport.h"
 
 namespace hixl {
 
-class UbMultiChannelHandler : public UbClientHandler {
+class UbMultiChannelTransport : public UbClientTransport {
  public:
-  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
-                       std::unique_ptr<UbMultiChannelHandler> &out);
-  ~UbMultiChannelHandler() override = default;
+  static Status Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                       std::unique_ptr<UbMultiChannelTransport> &out);
+  ~UbMultiChannelTransport() override = default;
 
-  UbMultiChannelHandler(const std::string &local_engine, const std::string &remote_engine,
-                        std::map<CommType, EndpointPair> link_pairs);
+  UbMultiChannelTransport(const std::string &local_engine, const std::string &remote_engine,
+                          std::map<CommType, EndpointPair> link_pairs);
 
  protected:
   std::vector<HixlClientHandle> GetHandlesForType(CommType type) const override;
   std::map<CommType, std::vector<HixlClientHandle>> GetAllLinkHandles() const override;
   Status CreateHandlesForType(CommType type, const HixlClientDesc &desc, const HixlClientConfig &config,
-                              const HandlerCreateArgs &args) override;
+                              const TransportSessionArgs &args) override;
   Status SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &descs, bool is_get, uint32_t timeout_ms,
                             bool is_async, TransferReq &req) override;
   Status CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status) override;
@@ -50,4 +50,4 @@ class UbMultiChannelHandler : public UbClientHandler {
 
 }  // namespace hixl
 
-#endif  // CANN_HIXL_SRC_HIXL_ENGINE_UB_MULTI_CHANNEL_HANDLER_H_
+#endif  // CANN_HIXL_SRC_HIXL_ENGINE_UB_MULTI_CHANNEL_TRANSPORT_H_

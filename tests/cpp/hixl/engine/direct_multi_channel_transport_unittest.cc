@@ -18,7 +18,7 @@
 #include "ascendcl_stub.h"
 #include "engine/endpoint_test_utils.h"
 #include "engine/hixl_engine.h"
-#include "engine/direct_multi_channel_handler.h"
+#include "engine/direct_multi_channel_transport.h"
 #include "hixl/hixl_types.h"
 #include "hixl/hixl.h"
 #include "slog_stub.h"
@@ -66,7 +66,7 @@ std::string BuildMultiChannelConfig(uint32_t worker_num, uint32_t split_batch_si
 }
 }  // namespace
 
-class DirectMultiChannelHandlerTest : public ::testing::Test {
+class DirectMultiChannelTransportTest : public ::testing::Test {
  protected:
   void SetUp() override {
     acl_stub_ = endpoint_test::CreateAclRuntimeStub("Ascend910_9391", 0, 0, 9, 8);
@@ -174,7 +174,7 @@ class DirectMultiChannelHandlerTest : public ::testing::Test {
   std::shared_ptr<MockEngineAclRuntimeStub> acl_stub_;
 };
 
-TEST_F(DirectMultiChannelHandlerTest, DeregisterMemWhileConnectedReturnsSuccess) {
+TEST_F(DirectMultiChannelTransportTest, DeregisterMemWhileConnectedReturnsSuccess) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 19800, 2));
   std::vector<int32_t> server_data(kElemCount, 42);
@@ -192,25 +192,25 @@ TEST_F(DirectMultiChannelHandlerTest, DeregisterMemWhileConnectedReturnsSuccess)
   pair.server.Finalize();
 }
 
-TEST_F(DirectMultiChannelHandlerTest, TransferSyncH2HMultiDescSplit) {
+TEST_F(DirectMultiChannelTransportTest, TransferSyncH2HMultiDescSplit) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 18500, 4, 10));
   ConnectTransferH2HMultiDescAndCleanup(pair, 40U);
 }
 
-TEST_F(DirectMultiChannelHandlerTest, TransferSyncPartialWorkerActivation) {
+TEST_F(DirectMultiChannelTransportTest, TransferSyncPartialWorkerActivation) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 18700, 4, 10));
   ConnectTransferD2DAndCleanup(pair, 25U);
 }
 
-TEST_F(DirectMultiChannelHandlerTest, TransferSyncFullWorkerActivation) {
+TEST_F(DirectMultiChannelTransportTest, TransferSyncFullWorkerActivation) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 18900, 4, 10));
   ConnectTransferD2DAndCleanup(pair, 40U);
 }
 
-TEST_F(DirectMultiChannelHandlerTest, TransferAsyncUsesMultiWorker) {
+TEST_F(DirectMultiChannelTransportTest, TransferAsyncUsesMultiWorker) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 19200, 4, 10));
   const uint64_t per_desc_len = 4U * 1024U;
@@ -235,7 +235,7 @@ TEST_F(DirectMultiChannelHandlerTest, TransferAsyncUsesMultiWorker) {
   pair.server.Finalize();
 }
 
-TEST_F(DirectMultiChannelHandlerTest, MaxWorkerValueSixteen) {
+TEST_F(DirectMultiChannelTransportTest, MaxWorkerValueSixteen) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 18600, 16));
   EXPECT_EQ(pair.client.Connect(pair.server_engine.c_str(), kTimeOut), SUCCESS);
@@ -244,7 +244,7 @@ TEST_F(DirectMultiChannelHandlerTest, MaxWorkerValueSixteen) {
   pair.server.Finalize();
 }
 
-TEST_F(DirectMultiChannelHandlerTest, WorkerNumExceedsUpperBound) {
+TEST_F(DirectMultiChannelTransportTest, WorkerNumExceedsUpperBound) {
   EnginePair pair;
   pair.server_engine = "127.0.0.1:19100";
   const std::string client_engine = "127.0.0.1:19101";
@@ -255,7 +255,7 @@ TEST_F(DirectMultiChannelHandlerTest, WorkerNumExceedsUpperBound) {
   pair.server.Finalize();
 }
 
-TEST_F(DirectMultiChannelHandlerTest, AsyncPartialSubmitFailureReturnsError) {
+TEST_F(DirectMultiChannelTransportTest, AsyncPartialSubmitFailureReturnsError) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 19500, 4, 10));
   const uint64_t per_desc_len = 4U * 1024U;
@@ -283,7 +283,7 @@ TEST_F(DirectMultiChannelHandlerTest, AsyncPartialSubmitFailureReturnsError) {
   pair.server.Finalize();
 }
 
-TEST_F(DirectMultiChannelHandlerTest, AsyncAllSubmitFailureReturnsError) {
+TEST_F(DirectMultiChannelTransportTest, AsyncAllSubmitFailureReturnsError) {
   EnginePair pair;
   ASSERT_NO_FATAL_FAILURE(InitEnginePairWithMultiChannel(pair, 19700, 4, 10));
   const uint64_t per_desc_len = 4U * 1024U;
@@ -310,29 +310,29 @@ TEST_F(DirectMultiChannelHandlerTest, AsyncAllSubmitFailureReturnsError) {
   pair.server.Finalize();
 }
 
-TEST(DirectMultiChannelHandlerPureTest, ResolveActualWorkerNumReturnsOneWhenDescsFewerThanSplit) {
-  EXPECT_EQ(DirectMultiChannelHandler::ResolveActualWorkerNum(4, 5, 10), 1U);
+TEST(DirectMultiChannelTransportPureTest, ResolveActualWorkerNumReturnsOneWhenDescsFewerThanSplit) {
+  EXPECT_EQ(DirectMultiChannelTransport::ResolveActualWorkerNum(4, 5, 10), 1U);
 }
 
-TEST(DirectMultiChannelHandlerPureTest, ResolveActualWorkerNumReturnsPartialChannels) {
-  EXPECT_EQ(DirectMultiChannelHandler::ResolveActualWorkerNum(4, 25, 10), 2U);
+TEST(DirectMultiChannelTransportPureTest, ResolveActualWorkerNumReturnsPartialChannels) {
+  EXPECT_EQ(DirectMultiChannelTransport::ResolveActualWorkerNum(4, 25, 10), 2U);
 }
 
-TEST(DirectMultiChannelHandlerPureTest, ResolveActualWorkerNumReturnsFullChannels) {
-  EXPECT_EQ(DirectMultiChannelHandler::ResolveActualWorkerNum(4, 40, 10), 4U);
+TEST(DirectMultiChannelTransportPureTest, ResolveActualWorkerNumReturnsFullChannels) {
+  EXPECT_EQ(DirectMultiChannelTransport::ResolveActualWorkerNum(4, 40, 10), 4U);
 }
 
-TEST(DirectMultiChannelHandlerPureTest, ResolveActualWorkerNumReturnsOneWhenConfiguredIsOne) {
-  EXPECT_EQ(DirectMultiChannelHandler::ResolveActualWorkerNum(1, 100, 10), 1U);
+TEST(DirectMultiChannelTransportPureTest, ResolveActualWorkerNumReturnsOneWhenConfiguredIsOne) {
+  EXPECT_EQ(DirectMultiChannelTransport::ResolveActualWorkerNum(1, 100, 10), 1U);
 }
 
-TEST(DirectMultiChannelHandlerPureTest, SplitDescsDistributesEvenly) {
+TEST(DirectMultiChannelTransportPureTest, SplitDescsDistributesEvenly) {
   std::vector<TransferOpDesc> descs;
   for (uint32_t i = 0U; i < 10U; ++i) {
     descs.push_back({i * 100, i * 100 + 50, 100});
   }
   std::vector<std::vector<HixlOneSideOpDesc>> lanes;
-  DirectMultiChannelHandler::SplitDescs(descs, 3, lanes);
+  DirectMultiChannelTransport::SplitDescs(descs, 3, lanes);
   ASSERT_EQ(lanes.size(), 3U);
   uint32_t total = 0U;
   for (const auto &lane : lanes) {
@@ -342,10 +342,10 @@ TEST(DirectMultiChannelHandlerPureTest, SplitDescsDistributesEvenly) {
   EXPECT_LE(std::abs(static_cast<int>(lanes[0].size()) - static_cast<int>(lanes[2].size())), 1);
 }
 
-TEST(DirectMultiChannelHandlerPureTest, SplitDescsSingleLane) {
+TEST(DirectMultiChannelTransportPureTest, SplitDescsSingleLane) {
   std::vector<TransferOpDesc> descs = {{0, 0, 100}};
   std::vector<std::vector<HixlOneSideOpDesc>> lanes;
-  DirectMultiChannelHandler::SplitDescs(descs, 1, lanes);
+  DirectMultiChannelTransport::SplitDescs(descs, 1, lanes);
   ASSERT_EQ(lanes.size(), 1U);
   EXPECT_EQ(lanes[0].size(), 1U);
 }

@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_FACTORY_H_
-#define CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_FACTORY_H_
+#ifndef CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_FACTORY_H_
+#define CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_FACTORY_H_
 
 #include <cstdint>
 #include <memory>
@@ -19,12 +19,12 @@
 
 #include "common/ctrl_msg_plugin.h"
 #include "common/hixl_inner_types.h"
-#include "engine/client_handler.h"
+#include "engine/client_transport.h"
 #include "hixl_options.h"
 
 namespace hixl {
-// Which leaf handler implementation carries a route: one single-protocol channel (DIRECT) or the UB group.
-enum class HandlerType { DIRECT, UB };
+// Which leaf transport implementation carries a route: one single-protocol channel (DIRECT) or the UB group.
+enum class TransportKind { DIRECT, UB };
 
 // One matched pair of endpoints: where the local side and the peer side meet, and the comm type they speak.
 struct EndpointPair {
@@ -33,16 +33,16 @@ struct EndpointPair {
   CommType type;
 };
 
-// What one leaf handler is built from: the implementation to use and the endpoint pairs it connects.
-// The route layer fills one of these per route, so no route concept leaks into the leaf handlers.
-struct HandlerSpec {
-  HandlerType handler_type;
+// What one leaf transport is built from: the implementation to use and the endpoint pairs it connects.
+// The route layer fills one of these per route, so no route concept leaks into the leaf transports.
+struct TransportRouteSpec {
+  TransportKind transport_kind;
   std::vector<EndpointPair> pairs;
 };
 
 // Session level parameters shared by every route towards one peer. Filled once by the client layer; it never
 // carries route state, so a single route cannot be described by it alone.
-struct HandlerCreateArgs {
+struct TransportSessionArgs {
   std::string server_ip;
   uint32_t server_port;
   std::optional<uint8_t> rdma_tc;
@@ -65,11 +65,12 @@ struct HandlerCreateArgs {
   }
 };
 
-class ClientHandlerFactory {
+class ClientTransportFactory {
  public:
-  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec, std::unique_ptr<IClientHandler> &out);
+  static Status Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                       std::unique_ptr<IClientTransport> &out);
 };
 
 }  // namespace hixl
 
-#endif  // CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_FACTORY_H_
+#endif  // CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_FACTORY_H_

@@ -42,10 +42,10 @@ class TransferRouter {
   }
 
  private:
-  // One slice of a transfer and the executor request that carries it.
+  // One slice of a transfer and the transport request that carries it.
   struct SubReq {
     size_t route{0U};
-    // Epoch of the route when backend_req was handed out. A mismatch means the executor was torn down and the
+    // Epoch of the route when backend_req was handed out. A mismatch means the transport was torn down and the
     // completion handle must not be queried again.
     uint64_t route_epoch{0U};
     std::vector<TransferOpDesc> descs;
@@ -93,8 +93,8 @@ class TransferRouter {
   std::string local_engine_;
   std::string remote_engine_;
   std::vector<std::unique_ptr<RoutingTransferReq>> reqs_;
-  // Executor requests returned by passthrough submissions mapped to the route that owns them, so status
-  // queries are delegated to the executor that actually accepted the request.
+  // Transport requests returned by passthrough submissions mapped to the route that owns them, so status
+  // queries are delegated to the transport that actually accepted the request.
   std::map<TransferReq, size_t> passthrough_reqs_;
 };
 }  // namespace hixl

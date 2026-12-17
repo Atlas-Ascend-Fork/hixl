@@ -22,8 +22,8 @@
 #include "engine/engine_md.h"
 #include "common/hixl_inner_types.h"
 #include "common/ctrl_msg.h"
-#include "engine/client_handler.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport.h"
+#include "engine/client_transport_factory.h"
 #include "engine/hixl_options.h"
 #include "engine/transfer_request_manager.h"
 
@@ -185,7 +185,7 @@ class HixlClient {
   bool is_connected_{false};  // true为已建链；false未建链
   bool is_finalized_{false};
   CtrlMsgPluginPtr connection_;
-  std::unique_ptr<IClientHandler> client_handler_;
+  std::unique_ptr<IClientTransport> client_transport_;
   std::vector<EndpointPair> link_pairs_;
   mutable std::mutex mutex_;  // 所有方法串行执行，不支持并发调用
   // 链路池开启时，一次传输从取到 client 到调用返回之间的占用。未开启时保持 0，不参与判断。

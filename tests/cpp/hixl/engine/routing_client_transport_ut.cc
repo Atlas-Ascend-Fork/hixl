@@ -22,7 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "common/hixl_inner_types.h"
-#include "engine/routing_client_handler.h"
+#include "engine/routing_client_transport.h"
 #include "engine/endpoint_matcher.h"
 
 namespace hixl {
@@ -54,7 +54,7 @@ bool SameDescs(const std::vector<TransferOpDesc> &left, const std::vector<Transf
          });
 }
 
-// Scripted behavior of one leaf executor; every call is recorded.
+// Scripted behavior of one leaf transport; every call is recorded.
 struct FakeRoute {
   std::queue<Status> sync_results;
   Status connect_result = SUCCESS;
@@ -82,9 +82,9 @@ struct FakeRoute {
   }
 };
 
-class FakeExecutor : public IClientHandler {
+class FakeTransport : public IClientTransport {
  public:
-  explicit FakeExecutor(FakeRoute &route) : route_(route) {}
+  explicit FakeTransport(FakeRoute &route) : route_(route) {}
 
   Status Connect(uint32_t) override {
     ++route_.connect_calls;
@@ -144,7 +144,7 @@ class FakeExecutor : public IClientHandler {
   FakeRoute &route_;
 };
 
-class RoutingClientHandlerUt : public ::testing::Test {
+class RoutingClientTransportUt : public ::testing::Test {
  protected:
   void SetUp() override {
     table_[kProtocolHccs] = std::make_shared<FakeRoute>();
@@ -160,31 +160,32 @@ class RoutingClientHandlerUt : public ::testing::Test {
     args_.remote_engine = "remote";
   }
 
-  // Builds the handler; the executor of each route is looked up by the protocol of its pair. fail_factory_at
+  // Builds the transport; the transport of each route is looked up by the protocol of its pair. fail_factory_at
   // makes the n-th factory call fail (1-based); pool is the slice pool the router launches slices on.
   void Build(bool failover, size_t fail_factory_at = 0U) {
     auto &comm = args_.global_config.comm_resource_config;
     comm.failover_enable = failover;
     comm.failover_pause_seconds = 60U;
     factory_calls_ = 0U;
-    ExecutorFactory factory = [this, fail_factory_at](const HandlerCreateArgs &, const HandlerSpec &spec,
-                                                      std::unique_ptr<IClientHandler> &out) {
+    TransportFactory factory = [this, fail_factory_at](const TransportSessionArgs &, const TransportRouteSpec &spec,
+                                                       std::unique_ptr<IClientTransport> &out) {
       ++factory_calls_;
       if (factory_calls_ == fail_factory_at) {
         return FAILED;
       }
-      out = std::make_unique<FakeExecutor>(*table_.at(spec.pairs[0].local.protocol));
+      out = std::make_unique<FakeTransport>(*table_.at(spec.pairs[0].local.protocol));
       return SUCCESS;
     };
     // A failing factory is the scenario under test, so Create is expected to report it.
-    ASSERT_EQ(RoutingClientHandler::Create(args_, plans_, handler_, factory), fail_factory_at == 0U ? SUCCESS : FAILED);
+    ASSERT_EQ(RoutingClientTransport::Create(args_, plans_, transport_, factory),
+              fail_factory_at == 0U ? SUCCESS : FAILED);
     if (fail_factory_at == 0U) {
-      ASSERT_NE(handler_, nullptr);
+      ASSERT_NE(transport_, nullptr);
     }
   }
 
-  RoutingClientHandler *Routing() {
-    return static_cast<RoutingClientHandler *>(handler_.get());
+  RoutingClientTransport *Routing() {
+    return static_cast<RoutingClientTransport *>(transport_.get());
   }
   Route &Hccs() {
     return Routing()->group_->RouteAt(0U);
@@ -204,97 +205,97 @@ class RoutingClientHandlerUt : public ::testing::Test {
   }
 
   std::map<std::string, std::shared_ptr<FakeRoute>> table_;
-  HandlerCreateArgs args_{};
+  TransportSessionArgs args_{};
   std::vector<RoutePlan> plans_;
-  std::unique_ptr<IClientHandler> handler_;
+  std::unique_ptr<IClientTransport> transport_;
   size_t factory_calls_ = 0U;
 };
 }  // namespace
 
-TEST_F(RoutingClientHandlerUt, SingleRoutePassthroughBuildsOnlyThePrimaryExecutor) {
+TEST_F(RoutingClientTransportUt, SingleRoutePassthroughBuildsOnlyThePrimaryTransport) {
   Build(false);
   EXPECT_EQ(factory_calls_, 1U);
   ASSERT_EQ(Routing()->group_->Size(), 1U);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
-  EXPECT_NE(dynamic_cast<FakeExecutor *>(Routing()->group_->RouteAt(0U).executor.get()), nullptr);
+  EXPECT_NE(dynamic_cast<FakeTransport *>(Routing()->group_->RouteAt(0U).transport.get()), nullptr);
 
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 1U);
-  EXPECT_EQ(handler_->Connect(kTimeoutMs), ALREADY_CONNECTED);
+  EXPECT_EQ(transport_->Connect(kTimeoutMs), ALREADY_CONNECTED);
 
-  // The call and its result reach the executor unchanged.
+  // The call and its result reach the transport unchanged.
   table_[kProtocolHccs]->FailSync(FAILED);
   const auto descs = MakeDescs(4U);
-  EXPECT_EQ(handler_->TransferSync(descs, WRITE, kTimeoutMs), FAILED);
+  EXPECT_EQ(transport_->TransferSync(descs, WRITE, kTimeoutMs), FAILED);
   ASSERT_EQ(table_[kProtocolHccs]->sync_descs.size(), 1U);
   EXPECT_TRUE(SameDescs(table_[kProtocolHccs]->sync_descs[0], descs));
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_EQ(table_[kProtocolHccs]->disconnect_calls, 0U);
 
   TransferReq req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(descs, READ, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, READ, req), SUCCESS);
   EXPECT_EQ(req, reinterpret_cast<void *>(0x7001U));
   TransferStatus status = TransferStatus::FAILED;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
   EXPECT_TRUE(SameDescs(table_[kProtocolHccs]->async_descs[0], descs));
 
-  ASSERT_EQ(handler_->Disconnect(), SUCCESS);
+  ASSERT_EQ(transport_->Disconnect(), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->disconnect_calls, 1U);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 2U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->finalize_calls, 1U);
 }
 
-TEST_F(RoutingClientHandlerUt, RegisterMemFansOutToEveryRouteAndRollsBack) {
+TEST_F(RoutingClientTransportUt, RegisterMemFansOutToEveryRouteAndRollsBack) {
   Build(true);
   MemHandleInfo mem_info{};
   mem_info.mem_handle = reinterpret_cast<MemHandle>(0x1U);
   mem_info.mem.addr = 0x10000U;
   mem_info.mem.len = 0x1000U;
-  ASSERT_EQ(handler_->RegisterMem(mem_info), SUCCESS);
+  ASSERT_EQ(transport_->RegisterMem(mem_info), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->register_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->register_calls, 1U);
-  ASSERT_EQ(handler_->DeregisterMem(mem_info.mem_handle), SUCCESS);
+  ASSERT_EQ(transport_->DeregisterMem(mem_info.mem_handle), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->deregister_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->deregister_calls, 1U);
 
   // A route that rejects the memory undoes the routes that already recorded it.
   table_[kProtocolRoce]->register_result = FAILED;
-  EXPECT_EQ(handler_->RegisterMem(mem_info), FAILED);
+  EXPECT_EQ(transport_->RegisterMem(mem_info), FAILED);
   EXPECT_EQ(table_[kProtocolHccs]->deregister_calls, 2U);
   // The route that rejected the memory never recorded it, so it is not deregistered during the rollback.
   EXPECT_EQ(table_[kProtocolRoce]->deregister_calls, 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, StandbyRouteIsNotConnectedUntilFailoverPicksIt) {
+TEST_F(RoutingClientTransportUt, StandbyRouteIsNotConnectedUntilFailoverPicksIt) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 0U);
   EXPECT_EQ(Roce().state, RouteState::STANDBY);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, FailoverDisabledKeepsFailureAndLinkState) {
+TEST_F(RoutingClientTransportUt, FailoverDisabledKeepsFailureAndLinkState) {
   Build(false);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(FAILED);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), FAILED);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), FAILED);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_TRUE(Hccs().connected);
   EXPECT_EQ(table_[kProtocolHccs]->disconnect_calls, 0U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, FailoverReSubmitsTheSliceOnStandbyAndPromotesIt) {
+TEST_F(RoutingClientTransportUt, FailoverReSubmitsTheSliceOnStandbyAndPromotesIt) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(FAILED);
   const auto descs = MakeDescs(3U);
-  ASSERT_EQ(handler_->TransferSync(descs, WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(descs, WRITE, kTimeoutMs), SUCCESS);
 
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   EXPECT_FALSE(Hccs().connected);
@@ -305,92 +306,92 @@ TEST_F(RoutingClientHandlerUt, FailoverReSubmitsTheSliceOnStandbyAndPromotesIt) 
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
 
   // Later requests use the promoted route only.
-  ASSERT_EQ(handler_->TransferSync(descs, WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(descs, WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->sync_descs.size(), 1U);
   EXPECT_EQ(table_[kProtocolRoce]->sync_descs.size(), 2U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ParameterErrorReturnsWithoutMarkingTheRouteDown) {
+TEST_F(RoutingClientTransportUt, ParameterErrorReturnsWithoutMarkingTheRouteDown) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(PARAM_INVALID);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), PARAM_INVALID);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), PARAM_INVALID);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_TRUE(Hccs().connected);
   EXPECT_EQ(table_[kProtocolHccs]->disconnect_calls, 0U);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 0U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ExhaustedFailoverReportsFailureAndLaterRequestsWaitForTheProbe) {
+TEST_F(RoutingClientTransportUt, ExhaustedFailoverReportsFailureAndLaterRequestsWaitForTheProbe) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(FAILED);
   table_[kProtocolRoce]->connect_result = FAILED;
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), FAILED);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), FAILED);
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   EXPECT_EQ(Roce().state, RouteState::DOWN);
 
   // Every route is DOWN and no probe is due: fail fast instead of reconnecting on every request.
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), NOT_CONNECTED);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), NOT_CONNECTED);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 1U);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 1U);
 
   // Once the probe is due the request reconnects the route itself and proceeds.
   table_[kProtocolRoce]->connect_result = SUCCESS;
   ExpireProbe(Roce());
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 2U);
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, SingleRouteReconnectsItselfOnceWhenFailoverIsEnabled) {
+TEST_F(RoutingClientTransportUt, SingleRouteReconnectsItselfOnceWhenFailoverIsEnabled) {
   // One plan only: a single executable route, so the only candidate left is the failed route itself.
   plans_.resize(1U);
   Build(true);
   ASSERT_EQ(Routing()->group_->Size(), 1U);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(FAILED);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 2U);
   EXPECT_EQ(table_[kProtocolHccs]->sync_descs.size(), 2U);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, AsyncRequestFailsOverAFailedSliceWithoutBlockingThePoll) {
+TEST_F(RoutingClientTransportUt, AsyncRequestFailsOverAFailedSliceWithoutBlockingThePoll) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->poll_status = TransferStatus::FAILED;
   const auto descs = MakeDescs(2U);
   TransferReq req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(descs, WRITE, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, req), SUCCESS);
   ASSERT_NE(req, nullptr);
 
   TransferStatus status = TransferStatus::FAILED;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);  // re-submitted on RoCE, still in flight
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   ASSERT_EQ(table_[kProtocolRoce]->async_descs.size(), 1U);
   EXPECT_TRUE(SameDescs(table_[kProtocolRoce]->async_descs[0], descs));
 
   status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
   EXPECT_EQ(Routing()->router_->reqs_.size(), 0U);  // composite request released
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, AsyncRequestOnATornDownRouteIsFailedOverWithoutPollingTheOldHandle) {
+TEST_F(RoutingClientTransportUt, AsyncRequestOnATornDownRouteIsFailedOverWithoutPollingTheOldHandle) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   const auto descs = MakeDescs(2U);
   TransferReq failed_req = nullptr;
   TransferReq other_req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(descs, WRITE, failed_req), SUCCESS);
-  ASSERT_EQ(handler_->TransferAsync(descs, WRITE, other_req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, failed_req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, other_req), SUCCESS);
   ASSERT_NE(failed_req, nullptr);
   ASSERT_NE(other_req, nullptr);
   ASSERT_EQ(table_[kProtocolHccs]->poll_calls, 0U);
@@ -399,44 +400,44 @@ TEST_F(RoutingClientHandlerUt, AsyncRequestOnATornDownRouteIsFailedOverWithoutPo
   table_[kProtocolHccs]->poll_result = SUCCESS;
   table_[kProtocolHccs]->poll_status = TransferStatus::FAILED;
   TransferStatus status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(failed_req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(failed_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   const size_t hccs_polls = table_[kProtocolHccs]->poll_calls;
   ASSERT_EQ(hccs_polls, 1U);
 
-  // The second request still holds a handle from the old HCCS executor. It must be failed over without being
-  // polled against the reconnected executor, whose completion handle would never become ready.
-  ASSERT_EQ(handler_->GetTransferStatus(other_req, status), SUCCESS);
+  // The second request still holds a handle from the old HCCS transport. It must be failed over without being
+  // polled against the reconnected transport, whose completion handle would never become ready.
+  ASSERT_EQ(transport_->GetTransferStatus(other_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
   EXPECT_EQ(table_[kProtocolHccs]->poll_calls, hccs_polls);
 
   table_[kProtocolHccs]->poll_status = TransferStatus::COMPLETED;
   table_[kProtocolRoce]->poll_status = TransferStatus::COMPLETED;
   status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(other_req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(other_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, AsyncRequestPassthroughKeepsTheExecutorStatus) {
+TEST_F(RoutingClientTransportUt, AsyncRequestPassthroughKeepsTheTransportStatus) {
   Build(false);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
-  // Passthrough hands the executor request to the caller, so its status and release are the executor's too.
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
+  // Passthrough hands the transport request to the caller, so its status and release are the transport's too.
   table_[kProtocolHccs]->poll_status = TransferStatus::TIMEOUT;
   TransferReq req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
   TransferStatus status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::TIMEOUT);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, RecoverRestoresThePrimaryAndDemotesThePromotedStandby) {
+TEST_F(RoutingClientTransportUt, RecoverRestoresThePrimaryAndDemotesThePromotedStandby) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(FAILED);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   ASSERT_EQ(Roce().state, RouteState::ACTIVE);
 
   // Probe not due yet: nothing happens.
@@ -449,75 +450,75 @@ TEST_F(RoutingClientHandlerUt, RecoverRestoresThePrimaryAndDemotesThePromotedSta
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_EQ(Roce().state, RouteState::STANDBY);
   EXPECT_TRUE(Roce().connected);  // stays up for the next failover
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->sync_descs.size(), 2U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, DisconnectReleasesCompositeRequestsAndResetsRouteStates) {
+TEST_F(RoutingClientTransportUt, DisconnectReleasesCompositeRequestsAndResetsRouteStates) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   TransferReq req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
   ASSERT_EQ(Routing()->router_->reqs_.size(), 1U);
   Hccs().state = RouteState::DOWN;
 
-  ASSERT_EQ(handler_->Disconnect(), SUCCESS);
+  ASSERT_EQ(transport_->Disconnect(), SUCCESS);
   EXPECT_EQ(Routing()->router_->reqs_.size(), 0U);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_EQ(Roce().state, RouteState::STANDBY);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);  // a reconnect retries every planned active route
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);  // a reconnect retries every planned active route
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, AsyncSubmitFailureOnEveryRouteReturnsTheError) {
+TEST_F(RoutingClientTransportUt, AsyncSubmitFailureOnEveryRouteReturnsTheError) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->async_result = FAILED;
   table_[kProtocolRoce]->async_result = FAILED;
   TransferReq req = nullptr;
-  EXPECT_EQ(handler_->TransferAsync(MakeDescs(2U), WRITE, req), FAILED);
+  EXPECT_EQ(transport_->TransferAsync(MakeDescs(2U), WRITE, req), FAILED);
   EXPECT_EQ(req, nullptr);
   EXPECT_EQ(Routing()->router_->reqs_.size(), 0U);
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   EXPECT_EQ(Roce().state, RouteState::DOWN);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ParameterErrorOnTheFailoverRouteIsReturnedWithoutTryingFurther) {
+TEST_F(RoutingClientTransportUt, ParameterErrorOnTheFailoverRouteIsReturnedWithoutTryingFurther) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(FAILED);
   table_[kProtocolRoce]->FailSync(UNSUPPORTED);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), UNSUPPORTED);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), UNSUPPORTED);
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   // The route itself is healthy, only the request is wrong: it was connected for the failover and now
   // carries the link, otherwise the group would be left without an active route.
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
   EXPECT_TRUE(Roce().connected);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, AsyncParameterErrorFromTheExecutorFailsTheSliceWithoutFailover) {
+TEST_F(RoutingClientTransportUt, AsyncParameterErrorFromTheTransportFailsTheSliceWithoutFailover) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->poll_result = PARAM_INVALID;
   table_[kProtocolHccs]->poll_status = TransferStatus::FAILED;
   TransferReq req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
   TransferStatus status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::FAILED);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 0U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ResourceExhaustedFromTheActiveRouteIsReturnedWithoutMarkingItDown) {
+TEST_F(RoutingClientTransportUt, ResourceExhaustedFromTheActiveRouteIsReturnedWithoutMarkingItDown) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(RESOURCE_EXHAUSTED);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), RESOURCE_EXHAUSTED);
   // A full transfer pool is backpressure on a healthy link: the route stays up and no failover is attempted.
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_TRUE(Hccs().connected);
@@ -525,18 +526,18 @@ TEST_F(RoutingClientHandlerUt, ResourceExhaustedFromTheActiveRouteIsReturnedWith
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 0U);
 
   // The caller retries on the same link without a reconnect.
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->sync_descs.size(), 2U);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ResourceExhaustedFromAsyncSubmitIsReturnedWithoutMarkingTheRouteDown) {
+TEST_F(RoutingClientTransportUt, ResourceExhaustedFromAsyncSubmitIsReturnedWithoutMarkingTheRouteDown) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->async_result = RESOURCE_EXHAUSTED;
   TransferReq req = nullptr;
-  EXPECT_EQ(handler_->TransferAsync(MakeDescs(1U), WRITE, req), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(transport_->TransferAsync(MakeDescs(1U), WRITE, req), RESOURCE_EXHAUSTED);
   EXPECT_EQ(req, nullptr);
   EXPECT_EQ(Routing()->router_->reqs_.size(), 0U);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
@@ -545,203 +546,203 @@ TEST_F(RoutingClientHandlerUt, ResourceExhaustedFromAsyncSubmitIsReturnedWithout
 
   // The caller retries on the same link without a reconnect.
   table_[kProtocolHccs]->async_result = SUCCESS;
-  ASSERT_EQ(handler_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
   EXPECT_NE(req, nullptr);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 1U);
   TransferStatus status = TransferStatus::FAILED;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ResourceExhaustedOnTheFailoverRouteIsReturnedWithoutMarkingItDown) {
+TEST_F(RoutingClientTransportUt, ResourceExhaustedOnTheFailoverRouteIsReturnedWithoutMarkingItDown) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->FailSync(FAILED);
   table_[kProtocolRoce]->FailSync(RESOURCE_EXHAUSTED);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), RESOURCE_EXHAUSTED);
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   // The standby was connected for the failover and is healthy: only its pool is full, so it is not torn down
   // and stays active for the next transfer.
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
   EXPECT_TRUE(Roce().connected);
   EXPECT_EQ(table_[kProtocolRoce]->disconnect_calls, 0U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ResourceExhaustedFromStatusPollingFailsTheSliceWithoutFailover) {
+TEST_F(RoutingClientTransportUt, ResourceExhaustedFromStatusPollingFailsTheSliceWithoutFailover) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   table_[kProtocolHccs]->poll_result = RESOURCE_EXHAUSTED;
   table_[kProtocolHccs]->poll_status = TransferStatus::FAILED;
   TransferReq req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(MakeDescs(1U), WRITE, req), SUCCESS);
   TransferStatus status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::FAILED);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 0U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ImportRemoteMemReachesConnectedRoutesOnly) {
+TEST_F(RoutingClientTransportUt, ImportRemoteMemReachesConnectedRoutesOnly) {
   Build(true);
   table_[kProtocolRoce]->import_result = FAILED;
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   // The standby is not connected yet: it pulls the whole table when a failover connects it, so it is skipped.
-  EXPECT_EQ(handler_->ImportRemoteMem("[]", kTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport_->ImportRemoteMem("[]", kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->import_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->import_calls, 0U);
   // Once the standby carries traffic its own import result is reported.
   table_[kProtocolHccs]->FailSync(FAILED);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
-  EXPECT_EQ(handler_->ImportRemoteMem("[]", kTimeoutMs), FAILED);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport_->ImportRemoteMem("[]", kTimeoutMs), FAILED);
   EXPECT_EQ(table_[kProtocolRoce]->import_calls, 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, LifecycleFanOutReportsTheFirstExecutorError) {
+TEST_F(RoutingClientTransportUt, LifecycleFanOutReportsTheFirstTransportError) {
   Build(true);
   table_[kProtocolRoce]->deregister_result = FAILED;
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   MemHandleInfo mem_info{};
   mem_info.mem_handle = reinterpret_cast<MemHandle>(0x1U);
-  ASSERT_EQ(handler_->RegisterMem(mem_info), SUCCESS);
-  EXPECT_EQ(handler_->DeregisterMem(mem_info.mem_handle), FAILED);
+  ASSERT_EQ(transport_->RegisterMem(mem_info), SUCCESS);
+  EXPECT_EQ(transport_->DeregisterMem(mem_info.mem_handle), FAILED);
   // A failing route must not stop the other routes from deregistering, or their registration state would drift.
   EXPECT_EQ(table_[kProtocolHccs]->deregister_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->deregister_calls, 1U);
   // Bring the standby up through a failover so the disconnect fan-out has a connected route that fails.
   table_[kProtocolRoce]->disconnect_result = FAILED;
   table_[kProtocolHccs]->FailSync(FAILED);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
-  EXPECT_EQ(handler_->Disconnect(), FAILED);
+  EXPECT_EQ(transport_->Disconnect(), FAILED);
   EXPECT_EQ(table_[kProtocolRoce]->disconnect_calls, 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, RecoverAndDumpAreHarmlessWithoutFailover) {
+TEST_F(RoutingClientTransportUt, RecoverAndDumpAreHarmlessWithoutFailover) {
   Build(false);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   ASSERT_EQ(Routing()->RecoverRoutes(), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 1U);
-  handler_->Dump("unit test", DumpLogLevel::EVENT);
-  handler_->Dump("unit test", DumpLogLevel::ERROR);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  transport_->Dump("unit test", DumpLogLevel::EVENT);
+  transport_->Dump("unit test", DumpLogLevel::ERROR);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, AsyncSingleActiveRouteWithFailoverSubmitsTheWholeBatchOnce) {
+TEST_F(RoutingClientTransportUt, AsyncSingleActiveRouteWithFailoverSubmitsTheWholeBatchOnce) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   const auto descs = MakeDescs(4U);
   TransferReq req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(descs, READ, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, READ, req), SUCCESS);
   ASSERT_NE(req, nullptr);
   // Only the primary is active, so the fast path forwards the whole batch instead of splitting it.
   ASSERT_EQ(table_[kProtocolHccs]->async_descs.size(), 1U);
   EXPECT_TRUE(SameDescs(table_[kProtocolHccs]->async_descs[0], descs));
   EXPECT_TRUE(table_[kProtocolRoce]->async_descs.empty());
   TransferStatus status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, FailoverOnlyFallsBackToStandbyWhenThePrimaryNeverConnects) {
+TEST_F(RoutingClientTransportUt, FailoverOnlyFallsBackToStandbyWhenThePrimaryNeverConnects) {
   Build(true);
   table_[kProtocolHccs]->connect_result = FAILED;
   // The primary protocol is down at first connect: the standby must serve the link, otherwise the recovery
-  // thread never runs because the handler stays disconnected.
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  // thread never runs because the transport stays disconnected.
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   EXPECT_FALSE(Hccs().connected);
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 1U);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolRoce]->sync_descs.size(), 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, FailoverOnlyReportsThePrimaryErrorWhenEveryRouteIsDownAtConnect) {
+TEST_F(RoutingClientTransportUt, FailoverOnlyReportsThePrimaryErrorWhenEveryRouteIsDownAtConnect) {
   Build(true);
   table_[kProtocolHccs]->connect_result = FAILED;
   table_[kProtocolRoce]->connect_result = NOT_CONNECTED;
-  EXPECT_EQ(handler_->Connect(kTimeoutMs), FAILED);
+  EXPECT_EQ(transport_->Connect(kTimeoutMs), FAILED);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 1U);
   // Nothing is left half-built: the retry starts from a clean group.
-  EXPECT_EQ(handler_->Disconnect(), SUCCESS);
+  EXPECT_EQ(transport_->Disconnect(), SUCCESS);
   table_[kProtocolRoce]->connect_result = SUCCESS;
   table_[kProtocolHccs]->connect_result = SUCCESS;
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, BuildReleasesTheRoutesCreatedBeforeAFailingFactory) {
+TEST_F(RoutingClientTransportUt, BuildReleasesTheRoutesCreatedBeforeAFailingFactory) {
   Build(true, 2U);
-  // The second route's executor failed to build; the first one must not keep its CS handle.
+  // The second route's transport failed to build; the first one must not keep its CS handle.
   EXPECT_EQ(table_[kProtocolHccs]->finalize_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->finalize_calls, 0U);
 }
 
-TEST_F(RoutingClientHandlerUt, FailoverWithoutCandidatesReturnsTheErrorThatStartedIt) {
+TEST_F(RoutingClientTransportUt, FailoverWithoutCandidatesReturnsTheErrorThatStartedIt) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   // The other route is DOWN with a probe still pending: no candidate, so the original link error is reported.
   Roce().state = RouteState::DOWN;
   Roce().connected = false;
   Roce().next_probe = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   table_[kProtocolHccs]->FailSync(TIMEOUT);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), TIMEOUT);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), TIMEOUT);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, FailoverKeepsTheConnectedBackupActiveWhenTheBatchIsRejected) {
+TEST_F(RoutingClientTransportUt, FailoverKeepsTheConnectedBackupActiveWhenTheBatchIsRejected) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   // The primary fails with a link error; the backup connects but its pool is full for this batch.
   table_[kProtocolHccs]->FailSync(FAILED);
   table_[kProtocolRoce]->FailSync(RESOURCE_EXHAUSTED);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), RESOURCE_EXHAUSTED);
   // A caller error says nothing about the backup link: it stays connected and ACTIVE for the next transfer.
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
   EXPECT_TRUE(Roce().connected);
   EXPECT_EQ(table_[kProtocolRoce]->disconnect_calls, 0U);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(2U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolRoce]->sync_descs.size(), 2U);
   EXPECT_EQ(table_[kProtocolHccs]->sync_descs.size(), 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, SingleRouteStaysActiveWhenTheRetriedBatchIsRejected) {
+TEST_F(RoutingClientTransportUt, SingleRouteStaysActiveWhenTheRetriedBatchIsRejected) {
   plans_.resize(1U);
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   // The link error reconnects the only route; the retried batch is then rejected by the caller side.
   table_[kProtocolHccs]->FailSync(FAILED);
   table_[kProtocolHccs]->FailSync(PARAM_INVALID);
-  EXPECT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), PARAM_INVALID);
+  EXPECT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), PARAM_INVALID);
   EXPECT_EQ(table_[kProtocolHccs]->connect_calls, 2U);
   // The reconnected route is healthy and must not be marked DOWN again.
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
   EXPECT_TRUE(Hccs().connected);
   EXPECT_EQ(table_[kProtocolHccs]->disconnect_calls, 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, AnOldAsyncRequestNeverLeavesTwoRoutesActive) {
+TEST_F(RoutingClientTransportUt, AnOldAsyncRequestNeverLeavesTwoRoutesActive) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   const auto descs = MakeDescs(1U);
   TransferReq stale_req = nullptr;
   TransferReq trigger_req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(descs, WRITE, stale_req), SUCCESS);
-  ASSERT_EQ(handler_->TransferAsync(descs, WRITE, trigger_req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, stale_req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, trigger_req), SUCCESS);
   // Another request tears the primary down: the stale request keeps the old epoch of the primary.
   table_[kProtocolHccs]->poll_status = TransferStatus::FAILED;
   TransferStatus status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(trigger_req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(trigger_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);  // re-submitted on the promoted standby
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
 
@@ -755,42 +756,42 @@ TEST_F(RoutingClientHandlerUt, AnOldAsyncRequestNeverLeavesTwoRoutesActive) {
   // Polling the stale request picks the connected standby, which becomes the only ACTIVE route.
   table_[kProtocolRoce]->poll_status = TransferStatus::COMPLETED;
   status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(stale_req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(stale_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
   EXPECT_EQ(Hccs().state, RouteState::STANDBY);
   status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(stale_req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(stale_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
 
   // New transfers still find exactly one active route.
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolRoce]->sync_descs.size(), 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, ImportRemoteMemRefreshesAnUnconnectedUbStandby) {
+TEST_F(RoutingClientTransportUt, ImportRemoteMemRefreshesAnUnconnectedUbStandby) {
   // A UB standby keeps its own copy of the peer table, so it must see every import even before it connects.
-  plans_[1].executor_kind = HandlerType::UB;
+  plans_[1].transport_kind = TransportKind::UB;
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   EXPECT_FALSE(Roce().connected);
-  EXPECT_EQ(handler_->ImportRemoteMem("[]", kTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport_->ImportRemoteMem("[]", kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->import_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->import_calls, 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, RecoveredPrimaryKeepsTheStandbyReadyForTheNextFailover) {
+TEST_F(RoutingClientTransportUt, RecoveredPrimaryKeepsTheStandbyReadyForTheNextFailover) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   const auto descs = MakeDescs(1U);
   TransferReq req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(descs, WRITE, req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, req), SUCCESS);
   // The primary fails and the standby takes over, so the request is now in flight on the standby.
   table_[kProtocolHccs]->poll_status = TransferStatus::FAILED;
   TransferStatus status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
   ASSERT_EQ(table_[kProtocolRoce]->connect_calls, 1U);
 
@@ -802,42 +803,42 @@ TEST_F(RoutingClientHandlerUt, RecoveredPrimaryKeepsTheStandbyReadyForTheNextFai
   EXPECT_TRUE(Roce().connected);
   table_[kProtocolRoce]->poll_status = TransferStatus::COMPLETED;
   status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
 
   // The next failover reuses that link instead of reconnecting or submitting on a torn-down one.
   table_[kProtocolHccs]->FailSync(FAILED);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->sync_descs.size(), 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, EnsureConnectedReconnectsWhenTheExecutorReportsTheLinkDown) {
+TEST_F(RoutingClientTransportUt, EnsureConnectedReconnectsWhenTheTransportReportsTheLinkDown) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   // The route still counts the standby as connected, but its leaf reports the link as down.
   Roce().connected = true;
   table_[kProtocolRoce]->link_up = false;
   table_[kProtocolHccs]->FailSync(FAILED);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 1U);
   EXPECT_EQ(table_[kProtocolRoce]->sync_descs.size(), 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, LinkErrorOnThePromotedCandidateRestoresThePreviousActiveRoute) {
+TEST_F(RoutingClientTransportUt, LinkErrorOnThePromotedCandidateRestoresThePreviousActiveRoute) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   const auto descs = MakeDescs(1U);
   TransferReq stale_req = nullptr;
   TransferReq trigger_req = nullptr;
-  ASSERT_EQ(handler_->TransferAsync(descs, WRITE, stale_req), SUCCESS);
-  ASSERT_EQ(handler_->TransferAsync(descs, WRITE, trigger_req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, stale_req), SUCCESS);
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, trigger_req), SUCCESS);
   table_[kProtocolHccs]->poll_status = TransferStatus::FAILED;
   TransferStatus status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(trigger_req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(trigger_req, status), SUCCESS);
   // The primary is back and active again; the standby is connected but only STANDBY.
   ExpireProbe(Hccs());
   ASSERT_EQ(Routing()->RecoverRoutes(), SUCCESS);
@@ -848,21 +849,21 @@ TEST_F(RoutingClientHandlerUt, LinkErrorOnThePromotedCandidateRestoresThePreviou
   // Failing the stale request over promotes the standby, whose link then rejects the batch.
   table_[kProtocolRoce]->async_result = FAILED;
   status = TransferStatus::WAITING;
-  ASSERT_EQ(handler_->GetTransferStatus(stale_req, status), SUCCESS);
+  ASSERT_EQ(transport_->GetTransferStatus(stale_req, status), SUCCESS);
   // The standby is DOWN; the primary it displaced must be ACTIVE again instead of leaving the group unusable.
   EXPECT_EQ(Roce().state, RouteState::DOWN);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   EXPECT_EQ(table_[kProtocolHccs]->sync_descs.size(), 1U);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
-TEST_F(RoutingClientHandlerUt, MarkDownSkipsAStandbyWhoseLeafReportsTheLinkDown) {
+TEST_F(RoutingClientTransportUt, MarkDownSkipsAStandbyWhoseLeafReportsTheLinkDown) {
   Build(true);
-  ASSERT_EQ(handler_->Connect(kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
   // The standby takes over once and then yields to the recovered primary, so it is a connected standby.
   table_[kProtocolHccs]->FailSync(FAILED);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   ExpireProbe(Hccs());
   ASSERT_EQ(Routing()->RecoverRoutes(), SUCCESS);
   EXPECT_EQ(Hccs().state, RouteState::ACTIVE);
@@ -872,13 +873,13 @@ TEST_F(RoutingClientHandlerUt, MarkDownSkipsAStandbyWhoseLeafReportsTheLinkDown)
   // The standby's link went down behind the route layer: the connected flag alone must not promote it.
   table_[kProtocolRoce]->link_up = false;
   table_[kProtocolHccs]->FailSync(FAILED);
-  ASSERT_EQ(handler_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
+  ASSERT_EQ(transport_->TransferSync(MakeDescs(1U), WRITE, kTimeoutMs), SUCCESS);
   // The standby is reconnected before it carries the batch.
   EXPECT_EQ(table_[kProtocolRoce]->connect_calls, 2U);
   EXPECT_EQ(table_[kProtocolRoce]->sync_descs.size(), 2U);
   EXPECT_EQ(Roce().state, RouteState::ACTIVE);
   EXPECT_EQ(Hccs().state, RouteState::DOWN);
-  ASSERT_EQ(handler_->Finalize(), SUCCESS);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
 }  // namespace hixl

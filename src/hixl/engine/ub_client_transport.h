@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CANN_HIXL_SRC_HIXL_ENGINE_UB_CLIENT_HANDLER_H_
-#define CANN_HIXL_SRC_HIXL_ENGINE_UB_CLIENT_HANDLER_H_
+#ifndef CANN_HIXL_SRC_HIXL_ENGINE_UB_CLIENT_TRANSPORT_H_
+#define CANN_HIXL_SRC_HIXL_ENGINE_UB_CLIENT_TRANSPORT_H_
 
 #include <cstdint>
 #include <map>
@@ -17,19 +17,20 @@
 #include <set>
 #include <string>
 #include <vector>
-#include "engine/client_handler.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport.h"
+#include "engine/client_transport_factory.h"
 #include "common/segment.h"
 
 namespace hixl {
 // 并发契约：本类不保证 Finalize 与传输/查询的并发互斥，须由上层（HixlClient）串行化
 // 生命周期操作与传输操作；类内锁仅用于共享记账的一致性保护。
-class UbClientHandler : public IClientHandler {
+class UbClientTransport : public IClientTransport {
  public:
-  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec, std::unique_ptr<UbClientHandler> &out);
-  explicit UbClientHandler(std::map<CommType, HixlClientHandle> handles, const std::string &local_engine = "",
-                           const std::string &remote_engine = "", std::map<CommType, EndpointPair> link_pairs = {});
-  ~UbClientHandler() override = default;
+  static Status Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                       std::unique_ptr<UbClientTransport> &out);
+  explicit UbClientTransport(std::map<CommType, HixlClientHandle> handles, const std::string &local_engine = "",
+                             const std::string &remote_engine = "", std::map<CommType, EndpointPair> link_pairs = {});
+  ~UbClientTransport() override = default;
 
   Status Connect(uint32_t timeout_ms) override;
   bool IsConnected() const override;
@@ -59,7 +60,7 @@ class UbClientHandler : public IClientHandler {
 
   // ---- 创建 ----
   virtual Status CreateHandlesForType(CommType type, const HixlClientDesc &desc, const HixlClientConfig &config,
-                                      const HandlerCreateArgs &args);
+                                      const TransportSessionArgs &args);
 
   // ---- 传输 ----
   /** is_async 回填 req，同步阻塞至完成 */
@@ -76,9 +77,9 @@ class UbClientHandler : public IClientHandler {
 
   // ==================== 公共实现（基类与子类共用）====================
   /** 只建句柄，不建连接 */
-  Status InitLinkPairs(const HandlerCreateArgs &args, const HandlerSpec &spec);
+  Status InitLinkPairs(const TransportSessionArgs &args, const TransportRouteSpec &spec);
   /** Create 尾段：lazy 字段 + 对端段表 */
-  Status InitRemoteState(const HandlerCreateArgs &args);
+  Status InitRemoteState(const TransportSessionArgs &args);
   // 重连前用控制连接重拉对端内存映射（remote_segments_ 只在 Create 时建过）
   Status RefreshRemoteState(uint32_t timeout_ms);
   Status EnsureLinksConnected(const std::vector<CommType> &types, uint32_t timeout_ms);
@@ -130,4 +131,4 @@ class UbClientHandler : public IClientHandler {
 
 }  // namespace hixl
 
-#endif  // CANN_HIXL_SRC_HIXL_ENGINE_UB_CLIENT_HANDLER_H_
+#endif  // CANN_HIXL_SRC_HIXL_ENGINE_UB_CLIENT_TRANSPORT_H_

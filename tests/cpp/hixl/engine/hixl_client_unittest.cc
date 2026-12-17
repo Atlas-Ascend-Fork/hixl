@@ -36,13 +36,13 @@
 #include "engine/endpoint_test_utils.h"
 #define private public
 #include "engine/hixl_client.h"
-#include "engine/direct_client_handler.h"
-#include "engine/direct_multi_channel_handler.h"
-#include "engine/ub_client_handler.h"
-#include "engine/ub_multi_channel_handler.h"
-#include "engine/routing_client_handler.h"
+#include "engine/direct_client_transport.h"
+#include "engine/direct_multi_channel_transport.h"
+#include "engine/ub_client_transport.h"
+#include "engine/ub_multi_channel_transport.h"
+#include "engine/routing_client_transport.h"
 #undef private
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport_factory.h"
 #include "engine/endpoint_generator/endpoint_generator.h"
 #include "engine/endpoint_matcher.h"
 #include "common/hixl_inner_types.h"
@@ -82,11 +82,11 @@ namespace {
 uint32_t g_client_destroy_count = 0U;
 }
 
-// HixlClient always holds a RoutingClientHandler; tests inspecting a leaf executor reach it through the
+// HixlClient always holds a RoutingClientTransport; tests inspecting a leaf transport reach it through the
 // primary route (hixl_test is built with -fno-access-control, so no test accessor is needed in production code).
-static IClientHandler *PrimaryExecutorOf(const HixlClient &client) {
-  const auto *routing = dynamic_cast<const RoutingClientHandler *>(client.client_handler_.get());
-  return routing != nullptr ? routing->group_->RouteAt(0U).executor.get() : client.client_handler_.get();
+static IClientTransport *PrimaryTransportOf(const HixlClient &client) {
+  const auto *routing = dynamic_cast<const RoutingClientTransport *>(client.client_transport_.get());
+  return routing != nullptr ? routing->group_->RouteAt(0U).transport.get() : client.client_transport_.get();
 }
 
 extern "C" HixlStatus __real_HixlCSClientDestroy(HixlClientHandle client_handle);
@@ -685,26 +685,26 @@ class HixlClientUTest : public hixl::test::PlainTlsTest {
     return req;
   }
 
-  void SetupUbHandlerWithSegments(UbClientHandler &handler) {
-    handler.handles_[CommType::COMM_TYPE_UB_D2D] = reinterpret_cast<HixlClientHandle>(0x1000);
-    handler.handles_[CommType::COMM_TYPE_UB_D2H] = reinterpret_cast<HixlClientHandle>(0x2000);
-    handler.handles_[CommType::COMM_TYPE_UB_H2D] = reinterpret_cast<HixlClientHandle>(0x3000);
-    handler.handles_[CommType::COMM_TYPE_UB_H2H] = reinterpret_cast<HixlClientHandle>(0x4000);
+  void SetupUbTransportWithSegments(UbClientTransport &transport) {
+    transport.handles_[CommType::COMM_TYPE_UB_D2D] = reinterpret_cast<HixlClientHandle>(0x1000);
+    transport.handles_[CommType::COMM_TYPE_UB_D2H] = reinterpret_cast<HixlClientHandle>(0x2000);
+    transport.handles_[CommType::COMM_TYPE_UB_H2D] = reinterpret_cast<HixlClientHandle>(0x3000);
+    transport.handles_[CommType::COMM_TYPE_UB_H2H] = reinterpret_cast<HixlClientHandle>(0x4000);
     auto dev_seg = std::make_shared<Segment>(MEM_DEVICE);
     EXPECT_EQ(dev_seg->AddRange(0x1000, 0x2000), SUCCESS);
-    handler.local_segments_.push_back(dev_seg);
-    handler.remote_segments_.push_back(std::make_shared<Segment>(MEM_DEVICE));
-    EXPECT_EQ(handler.remote_segments_[0]->AddRange(0x3000, 0x2000), SUCCESS);
+    transport.local_segments_.push_back(dev_seg);
+    transport.remote_segments_.push_back(std::make_shared<Segment>(MEM_DEVICE));
+    EXPECT_EQ(transport.remote_segments_[0]->AddRange(0x3000, 0x2000), SUCCESS);
 
     auto host_seg = std::make_shared<Segment>(MEM_HOST);
     EXPECT_EQ(host_seg->AddRange(0x5000, 0x2000), SUCCESS);
-    handler.local_segments_.push_back(host_seg);
-    handler.remote_segments_.push_back(std::make_shared<Segment>(MEM_HOST));
-    EXPECT_EQ(handler.remote_segments_[1]->AddRange(0x7000, 0x2000), SUCCESS);
+    transport.local_segments_.push_back(host_seg);
+    transport.remote_segments_.push_back(std::make_shared<Segment>(MEM_HOST));
+    EXPECT_EQ(transport.remote_segments_[1]->AddRange(0x7000, 0x2000), SUCCESS);
   }
 
-  static bool LocalSegContains(const UbClientHandler &handler, uintptr_t addr, size_t len) {
-    for (const auto &seg : handler.local_segments_) {
+  static bool LocalSegContains(const UbClientTransport &transport, uintptr_t addr, size_t len) {
+    for (const auto &seg : transport.local_segments_) {
       if (seg->Contains(addr, addr + len)) {
         return true;
       }
@@ -712,8 +712,8 @@ class HixlClientUTest : public hixl::test::PlainTlsTest {
     return false;
   }
 
-  static bool LocalSegContainsType(const UbClientHandler &handler, uintptr_t addr, size_t len, MemType type) {
-    for (const auto &seg : handler.local_segments_) {
+  static bool LocalSegContainsType(const UbClientTransport &transport, uintptr_t addr, size_t len, MemType type) {
+    for (const auto &seg : transport.local_segments_) {
       if (seg->GetMemType() == type && seg->Contains(addr, addr + len)) {
         return true;
       }
@@ -808,22 +808,22 @@ class HixlClientUTest : public hixl::test::PlainTlsTest {
   }
 
   void MatchAndVerify(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                      size_t expected_pair_count, HandlerType expected_type) {
+                      size_t expected_pair_count, TransportKind expected_type) {
     std::vector<EndpointPair> matched_pairs;
-    HandlerType handler_type;
-    Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
+    TransportKind transport_kind;
+    Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind);
     EXPECT_EQ(st, SUCCESS);
-    EXPECT_EQ(handler_type, expected_type);
+    EXPECT_EQ(transport_kind, expected_type);
     ASSERT_EQ(matched_pairs.size(), expected_pair_count);
   }
 
   void MatchAndVerifyCommType(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
                               CommType expected_comm_type) {
     std::vector<EndpointPair> matched_pairs;
-    HandlerType handler_type;
-    Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
+    TransportKind transport_kind;
+    Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind);
     EXPECT_EQ(st, SUCCESS);
-    EXPECT_EQ(handler_type, HandlerType::DIRECT);
+    EXPECT_EQ(transport_kind, TransportKind::DIRECT);
     ASSERT_EQ(matched_pairs.size(), 1U);
     EXPECT_EQ(matched_pairs[0].type, expected_comm_type);
   }
@@ -831,9 +831,9 @@ class HixlClientUTest : public hixl::test::PlainTlsTest {
   void MatchSingleDirectAndVerify(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
                                   CommType expected_comm_type, EndpointPair &matched_pair) {
     std::vector<EndpointPair> matched_pairs;
-    HandlerType handler_type;
-    ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-    EXPECT_EQ(handler_type, HandlerType::DIRECT);
+    TransportKind transport_kind;
+    ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
+    EXPECT_EQ(transport_kind, TransportKind::DIRECT);
     ASSERT_EQ(matched_pairs.size(), 1U);
     EXPECT_EQ(matched_pairs[0].type, expected_comm_type);
     matched_pair = matched_pairs[0];
@@ -985,7 +985,7 @@ TEST_F(HixlClientUTest, InitializeNoRoceTest) {
   local_endpoint_list.push_back(MakeUbDiffNetLocalEp1());
   local_endpoint_list.push_back(MakeUbDiffNetLocalEp2());
   Status st = client_->Initialize(local_endpoint_list, kDefaultTimeoutMs);
-  EXPECT_EQ(st, PARAM_INVALID);  // 重构后 handler 创建失败返回 PARAM_INVALID
+  EXPECT_EQ(st, PARAM_INVALID);  // 重构后 transport 创建失败返回 PARAM_INVALID
   st = client_->Finalize();
   EXPECT_EQ(st, SUCCESS);
   server_->DestroyServerAndUnreg();
@@ -999,7 +999,7 @@ TEST_F(HixlClientUTest, InitializeNoPairTest) {
   local_endpoint_list.push_back(MakeUbDeviceLocalEp3());
   local_endpoint_list.push_back(MakeUbDeviceLocalEp4());
   Status st = client_->Initialize(local_endpoint_list, kDefaultTimeoutMs);
-  EXPECT_EQ(st, PARAM_INVALID);  // 重构后 handler 创建失败返回 PARAM_INVALID
+  EXPECT_EQ(st, PARAM_INVALID);  // 重构后 transport 创建失败返回 PARAM_INVALID
   st = client_->Finalize();
   EXPECT_EQ(st, SUCCESS);
   server_->DestroyServerAndUnreg();
@@ -1247,55 +1247,55 @@ TEST_F(HixlClientUTest, DeserializeOldFormatWithoutDeviceInfoSuccess) {
   EXPECT_EQ(ep.device_info.super_pod_id, -1);
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerGetTransferStatusWaiting) {
+TEST_F(HixlClientUTest, DirectClientTransportGetTransferStatusWaiting) {
   constexpr uint32_t kRoceCompleteMagicForTest = 0x524F4345U;
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   uint64_t flag = 0;
   CompleteHandleInfo complete_handle{};
   complete_handle.magic = kRoceCompleteMagicForTest;
   complete_handle.flag_index = 0;
   complete_handle.flag_address = &flag;
   auto req = reinterpret_cast<TransferReq>(0x1234);
-  handler.complete_handles_[req] = static_cast<CompleteHandle>(&complete_handle);
+  transport.complete_handles_[req] = static_cast<CompleteHandle>(&complete_handle);
   TransferStatus status = TransferStatus::TIMEOUT;
-  EXPECT_EQ(handler.GetTransferStatus(req, status), SUCCESS);
+  EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
-  EXPECT_EQ(handler.complete_handles_.count(req), 1U);
+  EXPECT_EQ(transport.complete_handles_.count(req), 1U);
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerDisconnectDropsInflightRequests) {
+TEST_F(HixlClientUTest, DirectClientTransportDisconnectDropsInflightRequests) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   const auto req = reinterpret_cast<TransferReq>(0x1234);
-  handler.complete_handles_[req] = reinterpret_cast<CompleteHandle>(0x5678);
-  handler.is_connected_ = true;
-  // The channel released the handle on disconnect, so the handler must not hand it out for another poll.
-  ASSERT_EQ(handler.Disconnect(), SUCCESS);
-  EXPECT_TRUE(handler.complete_handles_.empty());
+  transport.complete_handles_[req] = reinterpret_cast<CompleteHandle>(0x5678);
+  transport.is_connected_ = true;
+  // The channel released the handle on disconnect, so the transport must not hand it out for another poll.
+  ASSERT_EQ(transport.Disconnect(), SUCCESS);
+  EXPECT_TRUE(transport.complete_handles_.empty());
   TransferStatus status = TransferStatus::COMPLETED;
-  EXPECT_EQ(handler.GetTransferStatus(req, status), FAILED);
+  EXPECT_EQ(transport.GetTransferStatus(req, status), FAILED);
 }
 
-TEST_F(HixlClientUTest, DirectMultiChannelHandlerDisconnectDropsInflightRequests) {
-  DirectMultiChannelHandler handler("local", "remote", EndpointPair{});
+TEST_F(HixlClientUTest, DirectMultiChannelTransportDisconnectDropsInflightRequests) {
+  DirectMultiChannelTransport transport("local", "remote", EndpointPair{});
   const auto req = reinterpret_cast<TransferReq>(0x1234);
-  handler.dispatcher_.async_workers_[req] = {};
-  handler.is_connected_ = true;
-  ASSERT_EQ(handler.Disconnect(), SUCCESS);
-  EXPECT_TRUE(handler.dispatcher_.async_workers_.empty());
+  transport.dispatcher_.async_workers_[req] = {};
+  transport.is_connected_ = true;
+  ASSERT_EQ(transport.Disconnect(), SUCCESS);
+  EXPECT_TRUE(transport.dispatcher_.async_workers_.empty());
 }
 
-TEST_F(HixlClientUTest, UbHandlerDisconnectDropsInflightRequestsOfEveryLink) {
-  UbClientHandler handler({}, "local", "remote", {});
+TEST_F(HixlClientUTest, UbTransportDisconnectDropsInflightRequestsOfEveryLink) {
+  UbClientTransport transport({}, "local", "remote", {});
   const auto req = reinterpret_cast<TransferReq>(0x1234);
-  handler.async_workers_[req] = {};
-  handler.connected_types_.insert(CommType::COMM_TYPE_UB_D2D);
-  ASSERT_EQ(handler.Disconnect(), SUCCESS);
-  EXPECT_TRUE(handler.async_workers_.empty());
-  EXPECT_TRUE(handler.connected_types_.empty());
+  transport.async_workers_[req] = {};
+  transport.connected_types_.insert(CommType::COMM_TYPE_UB_D2D);
+  ASSERT_EQ(transport.Disconnect(), SUCCESS);
+  EXPECT_TRUE(transport.async_workers_.empty());
+  EXPECT_TRUE(transport.connected_types_.empty());
 }
 
 TEST_F(HixlClientUTest, HostChannelDisconnectReleasesInflightCompleteHandles) {
@@ -1321,454 +1321,454 @@ TEST_F(HixlClientUTest, HostChannelDisconnectReleasesInflightCompleteHandles) {
   EXPECT_EQ(channel->AcquireFlagIndex(), first);
 }
 
-TEST_F(HixlClientUTest, DirectHandlerDropsInflightRequestsEvenWhenTheLinkIsAlreadyDown) {
+TEST_F(HixlClientUTest, DirectTransportDropsInflightRequestsEvenWhenTheLinkIsAlreadyDown) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   const auto req = reinterpret_cast<TransferReq>(0x1234);
-  handler.complete_handles_[req] = reinterpret_cast<CompleteHandle>(0x5678);
-  // A failed reconnect leaves the handler disconnected with entries still in its table.
-  ASSERT_EQ(handler.Disconnect(), SUCCESS);
-  EXPECT_TRUE(handler.complete_handles_.empty());
+  transport.complete_handles_[req] = reinterpret_cast<CompleteHandle>(0x5678);
+  // A failed reconnect leaves the transport disconnected with entries still in its table.
+  ASSERT_EQ(transport.Disconnect(), SUCCESS);
+  EXPECT_TRUE(transport.complete_handles_.empty());
 }
 
-TEST_F(HixlClientUTest, DirectMultiChannelHandlerDropsInflightRequestsEvenWhenTheLinkIsAlreadyDown) {
-  DirectMultiChannelHandler handler("local", "remote", EndpointPair{});
-  handler.dispatcher_.async_workers_[reinterpret_cast<TransferReq>(0x1234)] = {};
-  ASSERT_EQ(handler.Disconnect(), SUCCESS);
-  EXPECT_TRUE(handler.dispatcher_.async_workers_.empty());
+TEST_F(HixlClientUTest, DirectMultiChannelTransportDropsInflightRequestsEvenWhenTheLinkIsAlreadyDown) {
+  DirectMultiChannelTransport transport("local", "remote", EndpointPair{});
+  transport.dispatcher_.async_workers_[reinterpret_cast<TransferReq>(0x1234)] = {};
+  ASSERT_EQ(transport.Disconnect(), SUCCESS);
+  EXPECT_TRUE(transport.dispatcher_.async_workers_.empty());
 }
 
-TEST_F(HixlClientUTest, UbHandlerImportWithoutALinkToleratesAClosedControlConnection) {
+TEST_F(HixlClientUTest, UbTransportImportWithoutALinkToleratesAClosedControlConnection) {
   // The control connection is closed, so the table cannot be re-read now: the import still succeeds and
   // the table stays marked as changed, to be re-read when the first link connects.
-  UbClientHandler handler({}, "local", "remote", {});
-  handler.remote_mem_changed_ = false;
-  ASSERT_EQ(handler.ImportRemoteMem("[]", 1000U), SUCCESS);
-  EXPECT_TRUE(handler.remote_mem_changed_);
+  UbClientTransport transport({}, "local", "remote", {});
+  transport.remote_mem_changed_ = false;
+  ASSERT_EQ(transport.ImportRemoteMem("[]", 1000U), SUCCESS);
+  EXPECT_TRUE(transport.remote_mem_changed_);
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerDeregisterMemMissingHandleSucceeds) {
+TEST_F(HixlClientUTest, DirectClientTransportDeregisterMemMissingHandleSucceeds) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
-  EXPECT_EQ(handler.DeregisterMem(reinterpret_cast<MemHandle>(0x1000)), SUCCESS);
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
+  EXPECT_EQ(transport.DeregisterMem(reinterpret_cast<MemHandle>(0x1000)), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerSkipsHccsClientRegWhenLocalOnly) {
+TEST_F(HixlClientUTest, DirectClientTransportSkipsHccsClientRegWhenLocalOnly) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   EndpointPair pair{};
   pair.type = CommType::COMM_TYPE_HCCS;
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client), "", "", pair);
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client), "", "", pair);
   int32_t buf = 0;
   auto info = MakeHostMemInfo(&buf);
   info.mem.local_only = true;
-  EXPECT_EQ(handler.RegisterMem(info), SUCCESS);
-  EXPECT_TRUE(handler.handle_to_mem_handle_.empty());
-  EXPECT_TRUE(handler.mem_handles_.empty());
+  EXPECT_EQ(transport.RegisterMem(info), SUCCESS);
+  EXPECT_TRUE(transport.handle_to_mem_handle_.empty());
+  EXPECT_TRUE(transport.mem_handles_.empty());
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerSkipsUbmemClientRegWhenLocalOnly) {
+TEST_F(HixlClientUTest, DirectClientTransportSkipsUbmemClientRegWhenLocalOnly) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   EndpointPair pair{};
   pair.type = CommType::COMM_TYPE_UBMEM;
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client), "", "", pair);
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client), "", "", pair);
   int32_t buf = 0;
   auto info = MakeHostMemInfo(&buf);
   info.mem.local_only = true;
-  EXPECT_EQ(handler.RegisterMem(info), SUCCESS);
-  EXPECT_TRUE(handler.handle_to_mem_handle_.empty());
-  EXPECT_TRUE(handler.mem_handles_.empty());
+  EXPECT_EQ(transport.RegisterMem(info), SUCCESS);
+  EXPECT_TRUE(transport.handle_to_mem_handle_.empty());
+  EXPECT_TRUE(transport.mem_handles_.empty());
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerStillRegistersRoceWhenLocalOnly) {
+TEST_F(HixlClientUTest, DirectClientTransportStillRegistersRoceWhenLocalOnly) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   EndpointPair pair{};
   pair.type = CommType::COMM_TYPE_ROCE;
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client), "", "", pair);
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client), "", "", pair);
   int32_t buf = 0;
   auto info = MakeHostMemInfo(&buf);
   info.mem.local_only = true;
-  EXPECT_EQ(handler.RegisterMem(info), SUCCESS);
-  EXPECT_EQ(handler.handle_to_mem_handle_.size(), 1U);
-  EXPECT_EQ(handler.mem_handles_.size(), 1U);
-  EXPECT_EQ(handler.DeregisterMem(info.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport.handle_to_mem_handle_.size(), 1U);
+  EXPECT_EQ(transport.mem_handles_.size(), 1U);
+  EXPECT_EQ(transport.DeregisterMem(info.mem_handle), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerDeregisterMemClearsOnlyTarget) {
+TEST_F(HixlClientUTest, DirectClientTransportDeregisterMemClearsOnlyTarget) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   int32_t buf1 = 0;
   int32_t buf2 = 0;
   const auto info1 = MakeHostMemInfo(&buf1);
   const auto info2 = MakeHostMemInfo(&buf2);
-  ASSERT_EQ(handler.RegisterMem(info1), SUCCESS);
-  ASSERT_EQ(handler.RegisterMem(info2), SUCCESS);
-  ASSERT_EQ(handler.handle_to_mem_handle_.size(), 2U);
+  ASSERT_EQ(transport.RegisterMem(info1), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info2), SUCCESS);
+  ASSERT_EQ(transport.handle_to_mem_handle_.size(), 2U);
 
-  EXPECT_EQ(handler.DeregisterMem(info1.mem_handle), SUCCESS);
-  EXPECT_EQ(handler.handle_to_mem_handle_.count(info1.mem_handle), 0U);
-  EXPECT_EQ(handler.handle_to_mem_handle_.count(info2.mem_handle), 1U);
-  EXPECT_EQ(handler.mem_handles_.size(), 1U);
-  EXPECT_EQ(handler.DeregisterMem(info1.mem_handle), SUCCESS);
-  EXPECT_EQ(handler.DeregisterMem(info2.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.DeregisterMem(info1.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.handle_to_mem_handle_.count(info1.mem_handle), 0U);
+  EXPECT_EQ(transport.handle_to_mem_handle_.count(info2.mem_handle), 1U);
+  EXPECT_EQ(transport.mem_handles_.size(), 1U);
+  EXPECT_EQ(transport.DeregisterMem(info1.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.DeregisterMem(info2.mem_handle), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerDeregisterMemUnregFailKeepsMapping) {
+TEST_F(HixlClientUTest, DirectClientTransportDeregisterMemUnregFailKeepsMapping) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   MemHandle engine_handle = reinterpret_cast<MemHandle>(0x2000);
   MemHandle fake_handle = reinterpret_cast<MemHandle>(0xDEAD);
-  handler.handle_to_mem_handle_[engine_handle] = fake_handle;
-  handler.mem_handles_.push_back(fake_handle);
+  transport.handle_to_mem_handle_[engine_handle] = fake_handle;
+  transport.mem_handles_.push_back(fake_handle);
 
-  EXPECT_EQ(handler.DeregisterMem(engine_handle), PARAM_INVALID);
-  EXPECT_EQ(handler.handle_to_mem_handle_.count(engine_handle), 1U);
-  EXPECT_EQ(handler.mem_handles_.size(), 1U);
+  EXPECT_EQ(transport.DeregisterMem(engine_handle), PARAM_INVALID);
+  EXPECT_EQ(transport.handle_to_mem_handle_.count(engine_handle), 1U);
+  EXPECT_EQ(transport.mem_handles_.size(), 1U);
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerDeregisterMemIsolatesHandle) {
+TEST_F(HixlClientUTest, DirectClientTransportDeregisterMemIsolatesHandle) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   int32_t buf = 0;
   const auto host_info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler.RegisterMem(host_info), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(host_info), SUCCESS);
   MemHandle other_handle = reinterpret_cast<MemHandle>(0xBEEF);
   MemHandle fake_device_handle = reinterpret_cast<MemHandle>(0xBEEF);
-  handler.handle_to_mem_handle_[other_handle] = fake_device_handle;
+  transport.handle_to_mem_handle_[other_handle] = fake_device_handle;
 
-  EXPECT_EQ(handler.DeregisterMem(host_info.mem_handle), SUCCESS);
-  EXPECT_EQ(handler.handle_to_mem_handle_.count(host_info.mem_handle), 0U);
-  EXPECT_EQ(handler.handle_to_mem_handle_.count(other_handle), 1U);
-  EXPECT_TRUE(handler.mem_handles_.empty());
+  EXPECT_EQ(transport.DeregisterMem(host_info.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.handle_to_mem_handle_.count(host_info.mem_handle), 0U);
+  EXPECT_EQ(transport.handle_to_mem_handle_.count(other_handle), 1U);
+  EXPECT_TRUE(transport.mem_handles_.empty());
 }
 
-TEST_F(HixlClientUTest, DirectClientHandlerRegisterMemSameHandleIsIdempotent) {
+TEST_F(HixlClientUTest, DirectClientTransportRegisterMemSameHandleIsIdempotent) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectClientHandler handler(static_cast<HixlClientHandle>(&client));
+  DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   int32_t buf = 0;
   const auto info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler.RegisterMem(info), SUCCESS);
-  ASSERT_EQ(handler.RegisterMem(info), SUCCESS);
-  EXPECT_EQ(handler.handle_to_mem_handle_.size(), 1U);
-  EXPECT_EQ(handler.mem_handles_.size(), 1U);
-  EXPECT_EQ(handler.DeregisterMem(info.mem_handle), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport.handle_to_mem_handle_.size(), 1U);
+  EXPECT_EQ(transport.mem_handles_.size(), 1U);
+  EXPECT_EQ(transport.DeregisterMem(info.mem_handle), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, DirectMultiChannelHandlerDeregisterMemMissingHandleSucceeds) {
+TEST_F(HixlClientUTest, DirectMultiChannelTransportDeregisterMemMissingHandleSucceeds) {
   HixlCSClient client1;
   HixlCSClient client2;
   ASSERT_EQ(CreateStatusHostClient(client1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(client2), SUCCESS);
-  DirectMultiChannelHandler handler;
-  handler.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
-  EXPECT_EQ(handler.DeregisterMem(reinterpret_cast<MemHandle>(0x1000)), SUCCESS);
+  DirectMultiChannelTransport transport;
+  transport.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
+  EXPECT_EQ(transport.DeregisterMem(reinterpret_cast<MemHandle>(0x1000)), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, DirectMultiChannelHandlerDeregisterMemClearsOnlyTarget) {
+TEST_F(HixlClientUTest, DirectMultiChannelTransportDeregisterMemClearsOnlyTarget) {
   HixlCSClient client1;
   HixlCSClient client2;
   ASSERT_EQ(CreateStatusHostClient(client1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(client2), SUCCESS);
-  DirectMultiChannelHandler handler;
-  handler.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
+  DirectMultiChannelTransport transport;
+  transport.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
   int32_t buf1 = 0;
   int32_t buf2 = 0;
   const auto info1 = MakeHostMemInfo(&buf1);
   const auto info2 = MakeHostMemInfo(&buf2);
-  ASSERT_EQ(handler.RegisterMem(info1), SUCCESS);
-  ASSERT_EQ(handler.RegisterMem(info2), SUCCESS);
-  ASSERT_EQ(handler.handle_to_mem_handles_.size(), 2U);
-  EXPECT_EQ(handler.mem_handles_.size(), 4U);
+  ASSERT_EQ(transport.RegisterMem(info1), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info2), SUCCESS);
+  ASSERT_EQ(transport.handle_to_mem_handles_.size(), 2U);
+  EXPECT_EQ(transport.mem_handles_.size(), 4U);
 
-  EXPECT_EQ(handler.DeregisterMem(info1.mem_handle), SUCCESS);
-  EXPECT_EQ(handler.handle_to_mem_handles_.count(info1.mem_handle), 0U);
-  EXPECT_EQ(handler.handle_to_mem_handles_.count(info2.mem_handle), 1U);
-  EXPECT_EQ(handler.handle_to_mem_handles_[info2.mem_handle].size(), 2U);
-  EXPECT_EQ(handler.mem_handles_.size(), 2U);
-  EXPECT_EQ(handler.DeregisterMem(info1.mem_handle), SUCCESS);
-  EXPECT_EQ(handler.DeregisterMem(info2.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.DeregisterMem(info1.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.handle_to_mem_handles_.count(info1.mem_handle), 0U);
+  EXPECT_EQ(transport.handle_to_mem_handles_.count(info2.mem_handle), 1U);
+  EXPECT_EQ(transport.handle_to_mem_handles_[info2.mem_handle].size(), 2U);
+  EXPECT_EQ(transport.mem_handles_.size(), 2U);
+  EXPECT_EQ(transport.DeregisterMem(info1.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.DeregisterMem(info2.mem_handle), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, DirectMultiChannelHandlerDeregisterMemUnregFailKeepsMapping) {
+TEST_F(HixlClientUTest, DirectMultiChannelTransportDeregisterMemUnregFailKeepsMapping) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  DirectMultiChannelHandler handler;
-  handler.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client)};
+  DirectMultiChannelTransport transport;
+  transport.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client)};
   MemHandle engine_handle = reinterpret_cast<MemHandle>(0x2000);
   MemHandle fake_handle = reinterpret_cast<MemHandle>(0xDEAD);
   auto handle = static_cast<HixlClientHandle>(&client);
-  handler.handle_to_mem_handles_[engine_handle] = {{handle, fake_handle}};
-  handler.mem_handles_.push_back({handle, fake_handle});
+  transport.handle_to_mem_handles_[engine_handle] = {{handle, fake_handle}};
+  transport.mem_handles_.push_back({handle, fake_handle});
 
-  EXPECT_EQ(handler.DeregisterMem(engine_handle), PARAM_INVALID);
-  EXPECT_EQ(handler.handle_to_mem_handles_.count(engine_handle), 1U);
-  EXPECT_EQ(handler.mem_handles_.size(), 1U);
+  EXPECT_EQ(transport.DeregisterMem(engine_handle), PARAM_INVALID);
+  EXPECT_EQ(transport.handle_to_mem_handles_.count(engine_handle), 1U);
+  EXPECT_EQ(transport.mem_handles_.size(), 1U);
 }
 
-TEST_F(HixlClientUTest, DirectMultiChannelHandlerDeregisterMemPartialUnregFailKeepsFailedHandle) {
+TEST_F(HixlClientUTest, DirectMultiChannelTransportDeregisterMemPartialUnregFailKeepsFailedHandle) {
   HixlCSClient client1;
   HixlCSClient client2;
   ASSERT_EQ(CreateStatusHostClient(client1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(client2), SUCCESS);
-  DirectMultiChannelHandler handler;
-  handler.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
+  DirectMultiChannelTransport transport;
+  transport.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
   int32_t buf = 0;
   const auto info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler.RegisterMem(info), SUCCESS);
-  ASSERT_EQ(handler.handle_to_mem_handles_[info.mem_handle].size(), 2U);
+  ASSERT_EQ(transport.RegisterMem(info), SUCCESS);
+  ASSERT_EQ(transport.handle_to_mem_handles_[info.mem_handle].size(), 2U);
   MemHandle fake_handle = reinterpret_cast<MemHandle>(0xDEAD);
-  handler.handle_to_mem_handles_[info.mem_handle][1].second = fake_handle;
-  handler.mem_handles_[1].second = fake_handle;
+  transport.handle_to_mem_handles_[info.mem_handle][1].second = fake_handle;
+  transport.mem_handles_[1].second = fake_handle;
 
-  EXPECT_EQ(handler.DeregisterMem(info.mem_handle), PARAM_INVALID);
-  ASSERT_EQ(handler.handle_to_mem_handles_.count(info.mem_handle), 1U);
-  ASSERT_EQ(handler.handle_to_mem_handles_[info.mem_handle].size(), 1U);
-  EXPECT_EQ(handler.handle_to_mem_handles_[info.mem_handle][0].second, fake_handle);
-  ASSERT_EQ(handler.mem_handles_.size(), 1U);
-  EXPECT_EQ(handler.mem_handles_[0].second, fake_handle);
+  EXPECT_EQ(transport.DeregisterMem(info.mem_handle), PARAM_INVALID);
+  ASSERT_EQ(transport.handle_to_mem_handles_.count(info.mem_handle), 1U);
+  ASSERT_EQ(transport.handle_to_mem_handles_[info.mem_handle].size(), 1U);
+  EXPECT_EQ(transport.handle_to_mem_handles_[info.mem_handle][0].second, fake_handle);
+  ASSERT_EQ(transport.mem_handles_.size(), 1U);
+  EXPECT_EQ(transport.mem_handles_[0].second, fake_handle);
 }
 
-TEST_F(HixlClientUTest, DirectMultiChannelHandlerDeregisterMemIsolatesHandle) {
+TEST_F(HixlClientUTest, DirectMultiChannelTransportDeregisterMemIsolatesHandle) {
   HixlCSClient client1;
   HixlCSClient client2;
   ASSERT_EQ(CreateStatusHostClient(client1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(client2), SUCCESS);
-  DirectMultiChannelHandler handler;
-  handler.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
+  DirectMultiChannelTransport transport;
+  transport.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
   int32_t buf = 0;
   const auto host_info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler.RegisterMem(host_info), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(host_info), SUCCESS);
   MemHandle other_handle = reinterpret_cast<MemHandle>(0xBEEF);
   MemHandle fake_device_handle = reinterpret_cast<MemHandle>(0xBEEF);
-  handler.handle_to_mem_handles_[other_handle] = {{static_cast<HixlClientHandle>(&client1), fake_device_handle}};
+  transport.handle_to_mem_handles_[other_handle] = {{static_cast<HixlClientHandle>(&client1), fake_device_handle}};
 
-  EXPECT_EQ(handler.DeregisterMem(host_info.mem_handle), SUCCESS);
-  EXPECT_EQ(handler.handle_to_mem_handles_.count(host_info.mem_handle), 0U);
-  EXPECT_EQ(handler.handle_to_mem_handles_.count(other_handle), 1U);
-  EXPECT_TRUE(handler.mem_handles_.empty());
+  EXPECT_EQ(transport.DeregisterMem(host_info.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.handle_to_mem_handles_.count(host_info.mem_handle), 0U);
+  EXPECT_EQ(transport.handle_to_mem_handles_.count(other_handle), 1U);
+  EXPECT_TRUE(transport.mem_handles_.empty());
 }
 
-TEST_F(HixlClientUTest, DirectMultiChannelHandlerRegisterMemSameHandleIsIdempotent) {
+TEST_F(HixlClientUTest, DirectMultiChannelTransportRegisterMemSameHandleIsIdempotent) {
   HixlCSClient client1;
   HixlCSClient client2;
   ASSERT_EQ(CreateStatusHostClient(client1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(client2), SUCCESS);
-  DirectMultiChannelHandler handler;
-  handler.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
+  DirectMultiChannelTransport transport;
+  transport.dispatcher_.handles_ = {static_cast<HixlClientHandle>(&client1), static_cast<HixlClientHandle>(&client2)};
   int32_t buf = 0;
   const auto info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler.RegisterMem(info), SUCCESS);
-  ASSERT_EQ(handler.RegisterMem(info), SUCCESS);
-  EXPECT_EQ(handler.handle_to_mem_handles_.size(), 1U);
-  EXPECT_EQ(handler.mem_handles_.size(), 2U);
-  EXPECT_EQ(handler.DeregisterMem(info.mem_handle), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport.handle_to_mem_handles_.size(), 1U);
+  EXPECT_EQ(transport.mem_handles_.size(), 2U);
+  EXPECT_EQ(transport.DeregisterMem(info.mem_handle), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerGetTransferStatusNoTransfer) {
-  UbClientHandler handler({});
+TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusNoTransfer) {
+  UbClientTransport transport({});
 
   TransferStatus status = TransferStatus::WAITING;
-  EXPECT_EQ(handler.GetTransferStatus(reinterpret_cast<TransferReq>(0x1234), status), FAILED);
+  EXPECT_EQ(transport.GetTransferStatus(reinterpret_cast<TransferReq>(0x1234), status), FAILED);
   EXPECT_EQ(status, TransferStatus::FAILED);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerCreateReleasesHandlesWhenLaterPairFails) {
-  HandlerCreateArgs args{};
+TEST_F(HixlClientUTest, UbClientTransportCreateReleasesHandlesWhenLaterPairFails) {
+  TransportSessionArgs args{};
   args.server_ip = "127.0.0.1";
   args.server_port = kServerPort;
   args.rdma_tc = kDefaultRdmaTc;
   args.rdma_sl = kDefaultRdmaSl;
-  HandlerSpec spec{};
-  spec.handler_type = HandlerType::UB;
+  TransportRouteSpec spec{};
+  spec.transport_kind = TransportKind::UB;
   spec.pairs = {
       {MakeRoceHostLocalEp(), MakeRoceHostRemoteEp(), CommType::COMM_TYPE_ROCE},
       {EndpointConfig{}, EndpointConfig{}, CommType::COMM_TYPE_UB_D2D},
   };
 
-  std::unique_ptr<UbClientHandler> handler;
+  std::unique_ptr<UbClientTransport> transport;
   g_client_destroy_count = 0U;
-  const Status ret = UbClientHandler::Create(args, spec, handler);
+  const Status ret = UbClientTransport::Create(args, spec, transport);
   const uint32_t destroy_count = g_client_destroy_count;
   g_client_destroy_count = 0U;
 
   EXPECT_EQ(ret, PARAM_INVALID);
-  EXPECT_NE(handler, nullptr);
+  EXPECT_NE(transport, nullptr);
   EXPECT_EQ(destroy_count, 1U);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerDeregisterMemMissingHandleSucceeds) {
-  UbClientHandler handler({});
-  EXPECT_EQ(handler.DeregisterMem(reinterpret_cast<MemHandle>(0x1000)), SUCCESS);
+TEST_F(HixlClientUTest, UbClientTransportDeregisterMemMissingHandleSucceeds) {
+  UbClientTransport transport({});
+  EXPECT_EQ(transport.DeregisterMem(reinterpret_cast<MemHandle>(0x1000)), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerDeregisterMemNullHandleClearsTarget) {
-  UbClientHandler handler({});
-  SetupUbHandlerWithSegments(handler);
+TEST_F(HixlClientUTest, UbClientTransportDeregisterMemNullHandleClearsTarget) {
+  UbClientTransport transport({});
+  SetupUbTransportWithSegments(transport);
   const uintptr_t addr = 0x1000U;
   constexpr uint64_t kRangeLen = 0x2000U;
   MemHandle engine_handle = reinterpret_cast<MemHandle>(addr);
-  UbClientHandler::AddrMemRecord rec{};
+  UbClientTransport::AddrMemRecord rec{};
   rec.addr = addr;
   rec.len = kRangeLen;
   rec.type = MEM_DEVICE;
-  handler.handle_to_mem_record_[engine_handle] = rec;
-  EXPECT_EQ(handler.DeregisterMem(engine_handle), SUCCESS);
-  EXPECT_FALSE((handler.handle_to_mem_record_.count(engine_handle) > 0U));
-  EXPECT_FALSE(LocalSegContains(handler, addr, kRangeLen));
-  ASSERT_EQ(handler.local_segments_.size(), 1U);
-  EXPECT_EQ(handler.local_segments_[0]->GetMemType(), MEM_HOST);
+  transport.handle_to_mem_record_[engine_handle] = rec;
+  EXPECT_EQ(transport.DeregisterMem(engine_handle), SUCCESS);
+  EXPECT_FALSE((transport.handle_to_mem_record_.count(engine_handle) > 0U));
+  EXPECT_FALSE(LocalSegContains(transport, addr, kRangeLen));
+  ASSERT_EQ(transport.local_segments_.size(), 1U);
+  EXPECT_EQ(transport.local_segments_[0]->GetMemType(), MEM_HOST);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerDeregisterMemClearsOnlyTarget) {
+TEST_F(HixlClientUTest, UbClientTransportDeregisterMemClearsOnlyTarget) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   auto handle = static_cast<HixlClientHandle>(&client);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_H2H, handle}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_H2H, handle}});
   int32_t buf1 = 0;
   int32_t buf2 = 0;
   const auto info1 = MakeHostMemInfo(&buf1);
   const auto info2 = MakeHostMemInfo(&buf2);
-  ASSERT_EQ(handler.RegisterMem(info1), SUCCESS);
-  ASSERT_EQ(handler.RegisterMem(info2), SUCCESS);
-  ASSERT_EQ(handler.handle_to_mem_record_.size(), 2U);
+  ASSERT_EQ(transport.RegisterMem(info1), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info2), SUCCESS);
+  ASSERT_EQ(transport.handle_to_mem_record_.size(), 2U);
 
   const uintptr_t addr1 = reinterpret_cast<uintptr_t>(&buf1);
   const uintptr_t addr2 = reinterpret_cast<uintptr_t>(&buf2);
-  EXPECT_EQ(handler.DeregisterMem(info1.mem_handle), SUCCESS);
-  EXPECT_FALSE((handler.handle_to_mem_record_.count(info1.mem_handle) > 0U));
-  EXPECT_TRUE((handler.handle_to_mem_record_.count(info2.mem_handle) > 0U));
-  EXPECT_EQ(handler.handle_to_mem_record_.at(info2.mem_handle).handles.size(), 1U);
-  EXPECT_FALSE(LocalSegContains(handler, addr1, sizeof(buf1)));
-  EXPECT_TRUE(LocalSegContains(handler, addr2, sizeof(buf2)));
-  EXPECT_EQ(handler.DeregisterMem(info2.mem_handle), SUCCESS);
-  EXPECT_FALSE(LocalSegContains(handler, addr2, sizeof(buf2)));
-  EXPECT_TRUE(handler.local_segments_.empty());
+  EXPECT_EQ(transport.DeregisterMem(info1.mem_handle), SUCCESS);
+  EXPECT_FALSE((transport.handle_to_mem_record_.count(info1.mem_handle) > 0U));
+  EXPECT_TRUE((transport.handle_to_mem_record_.count(info2.mem_handle) > 0U));
+  EXPECT_EQ(transport.handle_to_mem_record_.at(info2.mem_handle).handles.size(), 1U);
+  EXPECT_FALSE(LocalSegContains(transport, addr1, sizeof(buf1)));
+  EXPECT_TRUE(LocalSegContains(transport, addr2, sizeof(buf2)));
+  EXPECT_EQ(transport.DeregisterMem(info2.mem_handle), SUCCESS);
+  EXPECT_FALSE(LocalSegContains(transport, addr2, sizeof(buf2)));
+  EXPECT_TRUE(transport.local_segments_.empty());
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerDeregisterMemUnregFailKeepsMapping) {
+TEST_F(HixlClientUTest, UbClientTransportDeregisterMemUnregFailKeepsMapping) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   auto handle = static_cast<HixlClientHandle>(&client);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_H2H, handle}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_H2H, handle}});
   const uintptr_t addr = 0x2000U;
   MemHandle engine_handle = reinterpret_cast<MemHandle>(addr);
   MemHandle fake_handle = reinterpret_cast<MemHandle>(0xDEAD);
-  UbClientHandler::AddrMemRecord rec{};
+  UbClientTransport::AddrMemRecord rec{};
   rec.addr = addr;
   rec.len = sizeof(int32_t);
   rec.type = MEM_HOST;
   rec.handles[handle] = fake_handle;
-  handler.handle_to_mem_record_[engine_handle] = rec;
+  transport.handle_to_mem_record_[engine_handle] = rec;
 
-  EXPECT_EQ(handler.DeregisterMem(engine_handle), PARAM_INVALID);
-  ASSERT_TRUE((handler.handle_to_mem_record_.count(engine_handle) > 0U));
-  EXPECT_EQ(handler.handle_to_mem_record_.at(engine_handle).handles.size(), 1U);
+  EXPECT_EQ(transport.DeregisterMem(engine_handle), PARAM_INVALID);
+  ASSERT_TRUE((transport.handle_to_mem_record_.count(engine_handle) > 0U));
+  EXPECT_EQ(transport.handle_to_mem_record_.at(engine_handle).handles.size(), 1U);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerRollbackKeepsHandleWhenUnregFails) {
+TEST_F(HixlClientUTest, UbClientTransportRollbackKeepsHandleWhenUnregFails) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   auto handle = static_cast<HixlClientHandle>(&client);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_H2H, handle}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_H2H, handle}});
   MemHandle fake_handle = reinterpret_cast<MemHandle>(0xDEAD);
-  handler.mem_handles_[CommType::COMM_TYPE_UB_H2H].push_back(fake_handle);
+  transport.mem_handles_[CommType::COMM_TYPE_UB_H2H].push_back(fake_handle);
 
   const std::map<HixlClientHandle, MemHandle> addr_handles{{handle, fake_handle}};
-  EXPECT_EQ(handler.RollbackRegisteredHandles(addr_handles, 0x1000U), PARAM_INVALID);
-  ASSERT_EQ(handler.mem_handles_[CommType::COMM_TYPE_UB_H2H].size(), 1U);
-  EXPECT_EQ(handler.mem_handles_[CommType::COMM_TYPE_UB_H2H][0], fake_handle);
+  EXPECT_EQ(transport.RollbackRegisteredHandles(addr_handles, 0x1000U), PARAM_INVALID);
+  ASSERT_EQ(transport.mem_handles_[CommType::COMM_TYPE_UB_H2H].size(), 1U);
+  EXPECT_EQ(transport.mem_handles_[CommType::COMM_TYPE_UB_H2H][0], fake_handle);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerRollbackNullHandleClearsMemHandle) {
-  UbClientHandler handler({});
-  handler.mem_handles_[CommType::COMM_TYPE_UB_D2D].push_back(nullptr);
+TEST_F(HixlClientUTest, UbClientTransportRollbackNullHandleClearsMemHandle) {
+  UbClientTransport transport({});
+  transport.mem_handles_[CommType::COMM_TYPE_UB_D2D].push_back(nullptr);
 
   const std::map<HixlClientHandle, MemHandle> addr_handles{{reinterpret_cast<HixlClientHandle>(0x1000U), nullptr}};
-  EXPECT_EQ(handler.RollbackRegisteredHandles(addr_handles, 0x1000U), SUCCESS);
-  EXPECT_TRUE(handler.mem_handles_[CommType::COMM_TYPE_UB_D2D].empty());
+  EXPECT_EQ(transport.RollbackRegisteredHandles(addr_handles, 0x1000U), SUCCESS);
+  EXPECT_TRUE(transport.mem_handles_[CommType::COMM_TYPE_UB_D2D].empty());
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerRollbackUnregsSucceededHandle) {
+TEST_F(HixlClientUTest, UbClientTransportRollbackUnregsSucceededHandle) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   auto handle = static_cast<HixlClientHandle>(&client);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_H2H, handle}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_H2H, handle}});
   int32_t buf = 0;
   const auto info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler.RegisterMem(info), SUCCESS);
-  ASSERT_EQ(handler.mem_handles_[CommType::COMM_TYPE_UB_H2H].size(), 1U);
-  const MemHandle mh = handler.mem_handles_[CommType::COMM_TYPE_UB_H2H][0];
+  ASSERT_EQ(transport.RegisterMem(info), SUCCESS);
+  ASSERT_EQ(transport.mem_handles_[CommType::COMM_TYPE_UB_H2H].size(), 1U);
+  const MemHandle mh = transport.mem_handles_[CommType::COMM_TYPE_UB_H2H][0];
 
   const std::map<HixlClientHandle, MemHandle> addr_handles{{handle, mh}};
-  EXPECT_EQ(handler.RollbackRegisteredHandles(addr_handles, info.mem.addr), SUCCESS);
-  EXPECT_TRUE(handler.mem_handles_[CommType::COMM_TYPE_UB_H2H].empty());
+  EXPECT_EQ(transport.RollbackRegisteredHandles(addr_handles, info.mem.addr), SUCCESS);
+  EXPECT_TRUE(transport.mem_handles_[CommType::COMM_TYPE_UB_H2H].empty());
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerSameAddrDifferentTypeKeepsBoth) {
+TEST_F(HixlClientUTest, UbClientTransportSameAddrDifferentTypeKeepsBoth) {
   HixlCSClient host_client;
   HixlCSClient device_client;
   ASSERT_EQ(CreateStatusHostClient(host_client), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(device_client), SUCCESS);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_H2H, static_cast<HixlClientHandle>(&host_client)},
-                           {CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&device_client)}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_H2H, static_cast<HixlClientHandle>(&host_client)},
+                               {CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&device_client)}});
   int32_t src = 1;
   int32_t dst = 2;
   const auto host_info = MakeHostMemInfo(&src);
   const auto device_info = MakeDeviceMemInfo(&src);
-  ASSERT_EQ(handler.RegisterMem(host_info), SUCCESS);
-  ASSERT_EQ(handler.RegisterMem(device_info), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(host_info), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(device_info), SUCCESS);
 
   const uintptr_t addr = reinterpret_cast<uintptr_t>(&src);
-  EXPECT_EQ(handler.handle_to_mem_record_.size(), 2U);
-  EXPECT_TRUE((handler.handle_to_mem_record_.count(host_info.mem_handle) > 0U));
-  EXPECT_TRUE((handler.handle_to_mem_record_.count(device_info.mem_handle) > 0U));
-  EXPECT_TRUE(LocalSegContainsType(handler, addr, sizeof(src), MEM_HOST));
-  EXPECT_TRUE(LocalSegContainsType(handler, addr, sizeof(src), MEM_DEVICE));
+  EXPECT_EQ(transport.handle_to_mem_record_.size(), 2U);
+  EXPECT_TRUE((transport.handle_to_mem_record_.count(host_info.mem_handle) > 0U));
+  EXPECT_TRUE((transport.handle_to_mem_record_.count(device_info.mem_handle) > 0U));
+  EXPECT_TRUE(LocalSegContainsType(transport, addr, sizeof(src), MEM_HOST));
+  EXPECT_TRUE(LocalSegContainsType(transport, addr, sizeof(src), MEM_DEVICE));
 
   auto remote_seg = std::make_shared<Segment>(MEM_DEVICE);
   ASSERT_EQ(remote_seg->AddRange(reinterpret_cast<uintptr_t>(&dst), sizeof(dst)), SUCCESS);
-  handler.remote_segments_.push_back(remote_seg);
+  transport.remote_segments_.push_back(remote_seg);
 
-  EXPECT_EQ(handler.DeregisterMem(host_info.mem_handle), SUCCESS);
-  EXPECT_FALSE((handler.handle_to_mem_record_.count(host_info.mem_handle) > 0U));
-  EXPECT_TRUE((handler.handle_to_mem_record_.count(device_info.mem_handle) > 0U));
-  EXPECT_FALSE(LocalSegContainsType(handler, addr, sizeof(src), MEM_HOST));
-  EXPECT_TRUE(LocalSegContainsType(handler, addr, sizeof(src), MEM_DEVICE));
+  EXPECT_EQ(transport.DeregisterMem(host_info.mem_handle), SUCCESS);
+  EXPECT_FALSE((transport.handle_to_mem_record_.count(host_info.mem_handle) > 0U));
+  EXPECT_TRUE((transport.handle_to_mem_record_.count(device_info.mem_handle) > 0U));
+  EXPECT_FALSE(LocalSegContainsType(transport, addr, sizeof(src), MEM_HOST));
+  EXPECT_TRUE(LocalSegContainsType(transport, addr, sizeof(src), MEM_DEVICE));
 
   TransferOpDesc op{addr, reinterpret_cast<uintptr_t>(&dst), sizeof(src)};
   std::map<CommType, std::vector<TransferOpDesc>> table;
-  EXPECT_EQ(handler.ClassifyTransfers({op}, table), SUCCESS);
+  EXPECT_EQ(transport.ClassifyTransfers({op}, table), SUCCESS);
   ASSERT_EQ(table[CommType::COMM_TYPE_UB_D2D].size(), 1U);
-  EXPECT_EQ(handler.DeregisterMem(device_info.mem_handle), SUCCESS);
+  EXPECT_EQ(transport.DeregisterMem(device_info.mem_handle), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerRegisterMemSameHandleIsIdempotent) {
+TEST_F(HixlClientUTest, UbClientTransportRegisterMemSameHandleIsIdempotent) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   auto handle = static_cast<HixlClientHandle>(&client);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_H2H, handle}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_H2H, handle}});
   int32_t buf = 0;
   const auto info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler.RegisterMem(info), SUCCESS);
-  ASSERT_EQ(handler.RegisterMem(info), SUCCESS);
-  EXPECT_EQ(handler.handle_to_mem_record_.size(), 1U);
-  EXPECT_EQ(handler.handle_to_mem_record_.at(info.mem_handle).handles.size(), 1U);
-  EXPECT_EQ(handler.DeregisterMem(info.mem_handle), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info), SUCCESS);
+  ASSERT_EQ(transport.RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport.handle_to_mem_record_.size(), 1U);
+  EXPECT_EQ(transport.handle_to_mem_record_.at(info.mem_handle).handles.size(), 1U);
+  EXPECT_EQ(transport.DeregisterMem(info.mem_handle), SUCCESS);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerDumpIncludesEndpointPair) {
+TEST_F(HixlClientUTest, UbClientTransportDumpIncludesEndpointPair) {
   auto handle = reinterpret_cast<HixlClientHandle>(0x1234);
   EndpointPair pair{MakeUbEp("local_eid", "remote_eid", "device"), MakeUbEp("remote_eid", "local_eid", "device"),
                     CommType::COMM_TYPE_UB_D2D};
-  UbClientHandler handler({{pair.type, handle}}, "local_engine", "remote_engine", {{pair.type, pair}});
+  UbClientTransport transport({{pair.type, handle}}, "local_engine", "remote_engine", {{pair.type, pair}});
   auto log_capture = std::make_shared<llm::LogCaptureStub>();
   const std::string local_pattern = "local_endpoint:{EndpointConfig{protocol: ub_ctp, comm_id: local_eid";
   const std::string remote_pattern = "remote_endpoint:{EndpointConfig{protocol: ub_ctp, comm_id: remote_eid";
@@ -1777,34 +1777,34 @@ TEST_F(HixlClientUTest, UbClientHandlerDumpIncludesEndpointPair) {
   log_capture->SetLevelInfo();
   llm::SlogStub::SetInstance(log_capture);
 
-  handler.Dump("unit test");
+  transport.Dump("unit test");
 
   EXPECT_TRUE(log_capture->IsPatternCaptured(local_pattern));
   EXPECT_TRUE(log_capture->IsPatternCaptured(remote_pattern));
   llm::SlogStub::SetInstance(nullptr);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerDumpHandlesMissingEndpointPair) {
+TEST_F(HixlClientUTest, UbClientTransportDumpHandlesMissingEndpointPair) {
   auto handle = reinterpret_cast<HixlClientHandle>(0x1234);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_D2D, handle}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_D2D, handle}});
   auto log_capture = std::make_shared<llm::LogCaptureStub>();
   const std::string pattern = "local_endpoint:{}, remote_endpoint:{}";
   log_capture->AddCapturePattern(pattern);
   log_capture->SetLevelInfo();
   llm::SlogStub::SetInstance(log_capture);
 
-  handler.Dump("unit test");
+  transport.Dump("unit test");
 
   EXPECT_TRUE(log_capture->IsPatternCaptured(pattern));
   llm::SlogStub::SetInstance(nullptr);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerLazyTransferSyncLogsUnavailableType) {
-  UbClientHandler handler({}, "local_engine", "remote_engine");
-  SetupUbHandlerWithSegments(handler);
-  handler.handles_.erase(CommType::COMM_TYPE_UB_H2D);
-  handler.handles_.erase(CommType::COMM_TYPE_UB_H2H);
-  handler.lazy_mode_ = true;
+TEST_F(HixlClientUTest, UbClientTransportLazyTransferSyncLogsUnavailableType) {
+  UbClientTransport transport({}, "local_engine", "remote_engine");
+  SetupUbTransportWithSegments(transport);
+  transport.handles_.erase(CommType::COMM_TYPE_UB_H2D);
+  transport.handles_.erase(CommType::COMM_TYPE_UB_H2H);
+  transport.lazy_mode_ = true;
   auto log_capture = std::make_shared<llm::LogCaptureStub>();
   const std::string pattern =
       "Requested communication type:UB_H2H is unavailable, available communication types:UB_D2D,UB_D2H";
@@ -1813,16 +1813,16 @@ TEST_F(HixlClientUTest, UbClientHandlerLazyTransferSyncLogsUnavailableType) {
   llm::SlogStub::SetInstance(log_capture);
 
   TransferOpDesc op{0x5100U, 0x7100U, 0x100U};
-  EXPECT_EQ(handler.TransferSync({op}, WRITE, kDefaultTimeoutMs), FAILED);
+  EXPECT_EQ(transport.TransferSync({op}, WRITE, kDefaultTimeoutMs), FAILED);
 
   EXPECT_TRUE(log_capture->IsPatternCaptured(pattern));
   llm::SlogStub::SetInstance(nullptr);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerTransferAsyncLogsUnavailableType) {
-  UbClientHandler handler({}, "local_engine", "remote_engine");
-  SetupUbHandlerWithSegments(handler);
-  handler.handles_.erase(CommType::COMM_TYPE_UB_H2H);
+TEST_F(HixlClientUTest, UbClientTransportTransferAsyncLogsUnavailableType) {
+  UbClientTransport transport({}, "local_engine", "remote_engine");
+  SetupUbTransportWithSegments(transport);
+  transport.handles_.erase(CommType::COMM_TYPE_UB_H2H);
   auto log_capture = std::make_shared<llm::LogCaptureStub>();
   const std::string pattern = "Requested communication type:UB_H2H is unavailable";
   log_capture->AddCapturePattern(pattern);
@@ -1831,17 +1831,17 @@ TEST_F(HixlClientUTest, UbClientHandlerTransferAsyncLogsUnavailableType) {
 
   TransferReq req = nullptr;
   TransferOpDesc op{0x5100U, 0x7100U, 0x100U};
-  EXPECT_EQ(handler.TransferAsync({op}, WRITE, req), FAILED);
+  EXPECT_EQ(transport.TransferAsync({op}, WRITE, req), FAILED);
   EXPECT_EQ(req, nullptr);
 
   EXPECT_TRUE(log_capture->IsPatternCaptured(pattern));
   llm::SlogStub::SetInstance(nullptr);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerTransferLogsNoAvailableTypes) {
-  UbClientHandler handler({}, "local_engine", "remote_engine");
-  SetupUbHandlerWithSegments(handler);
-  handler.handles_.clear();
+TEST_F(HixlClientUTest, UbClientTransportTransferLogsNoAvailableTypes) {
+  UbClientTransport transport({}, "local_engine", "remote_engine");
+  SetupUbTransportWithSegments(transport);
+  transport.handles_.clear();
   auto log_capture = std::make_shared<llm::LogCaptureStub>();
   const std::string pattern = "Requested communication type:UB_H2H is unavailable, available communication types:none";
   log_capture->AddCapturePattern(pattern);
@@ -1849,147 +1849,147 @@ TEST_F(HixlClientUTest, UbClientHandlerTransferLogsNoAvailableTypes) {
   llm::SlogStub::SetInstance(log_capture);
 
   TransferOpDesc op{0x5100U, 0x7100U, 0x100U};
-  EXPECT_EQ(handler.TransferSync({op}, WRITE, kDefaultTimeoutMs), FAILED);
+  EXPECT_EQ(transport.TransferSync({op}, WRITE, kDefaultTimeoutMs), FAILED);
 
   EXPECT_TRUE(log_capture->IsPatternCaptured(pattern));
   llm::SlogStub::SetInstance(nullptr);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerGetTransferStatusInvalidReq) {
-  UbClientHandler handler({});
-  handler.async_workers_[reinterpret_cast<TransferReq>(0x1234)] = {};
+TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusInvalidReq) {
+  UbClientTransport transport({});
+  transport.async_workers_[reinterpret_cast<TransferReq>(0x1234)] = {};
 
   TransferStatus status = TransferStatus::WAITING;
-  EXPECT_EQ(handler.GetTransferStatus(reinterpret_cast<TransferReq>(0x5678), status), PARAM_INVALID);
+  EXPECT_EQ(transport.GetTransferStatus(reinterpret_cast<TransferReq>(0x5678), status), PARAM_INVALID);
   EXPECT_EQ(status, TransferStatus::FAILED);
-  EXPECT_EQ(handler.async_workers_.count(reinterpret_cast<TransferReq>(0x1234)), 1U);
+  EXPECT_EQ(transport.async_workers_.count(reinterpret_cast<TransferReq>(0x1234)), 1U);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerGetTransferStatusWaiting) {
+TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusWaiting) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&client)}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&client)}});
   uint64_t flag = 0;
   auto *complete_handle = MakeHostCompleteHandle(&flag);
   auto req = reinterpret_cast<TransferReq>(0x1234);
-  handler.async_workers_[req] = {{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(complete_handle)}};
+  transport.async_workers_[req] = {{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(complete_handle)}};
 
   TransferStatus status = TransferStatus::TIMEOUT;
-  EXPECT_EQ(handler.GetTransferStatus(req, status), SUCCESS);
+  EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
-  EXPECT_EQ(handler.async_workers_.count(req), 1U);
+  EXPECT_EQ(transport.async_workers_.count(req), 1U);
 
-  handler.async_workers_.clear();
+  transport.async_workers_.clear();
   delete complete_handle;
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerTerminalCacheSkipsCompletedSub) {
+TEST_F(HixlClientUTest, UbClientTransportTerminalCacheSkipsCompletedSub) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&client)}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&client)}});
   // 跨子请求父记录：sub1 已终态（flag=1），sub2 未终态（flag=0）
   uint64_t flag1 = 1ULL;
   uint64_t flag2 = 0;
   auto *h1 = MakeHostCompleteHandle(&flag1);
   auto *h2 = MakeHostCompleteHandle(&flag2);
   auto req = reinterpret_cast<TransferReq>(0x1234);
-  handler.async_workers_[req] = {{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(h1)},
-                                 {CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(h2)}};
+  transport.async_workers_[req] = {{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(h1)},
+                                   {CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(h2)}};
 
   TransferStatus status = TransferStatus::TIMEOUT;
-  EXPECT_EQ(handler.GetTransferStatus(req, status), SUCCESS);
+  EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
 
   // sub1 首查即终态：CS 层在 CheckStatusHost 中已 delete 该句柄（hixl_cs_client.cc ReleaseCompleteHandle）。
   // 终态缓存保证后续查询不再下查 sub1——若无缓存，下次查询将触碰已释放内存（UAF）
   flag2 = 1ULL;
-  EXPECT_EQ(handler.GetTransferStatus(req, status), SUCCESS);
+  EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  EXPECT_EQ(handler.async_workers_.count(req), 0U);
+  EXPECT_EQ(transport.async_workers_.count(req), 0U);
 }
 
-TEST_F(HixlClientUTest, UbClientHandlerGetTransferStatusCompleted) {
+TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusCompleted) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  UbClientHandler handler({{CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&client)}});
+  UbClientTransport transport({{CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&client)}});
   uint64_t flag = 1ULL;
   auto req = reinterpret_cast<TransferReq>(0x1234);
-  handler.async_workers_[req] = {
+  transport.async_workers_[req] = {
       {CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(MakeHostCompleteHandle(&flag))}};
 
   TransferStatus status = TransferStatus::TIMEOUT;
-  EXPECT_EQ(handler.GetTransferStatus(req, status), SUCCESS);
+  EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  EXPECT_EQ(handler.async_workers_.count(req), 0U);
+  EXPECT_EQ(transport.async_workers_.count(req), 0U);
 }
 
-TEST_F(HixlClientUTest, UbHandlerClassifyD2D) {
-  UbClientHandler handler({});
-  SetupUbHandlerWithSegments(handler);
+TEST_F(HixlClientUTest, UbTransportClassifyD2D) {
+  UbClientTransport transport({});
+  SetupUbTransportWithSegments(transport);
 
   TransferOpDesc op{0x1100, 0x3100, 0x100};
   std::map<CommType, std::vector<TransferOpDesc>> table;
-  EXPECT_EQ(handler.ClassifyTransfers({op}, table), SUCCESS);
+  EXPECT_EQ(transport.ClassifyTransfers({op}, table), SUCCESS);
   VerifyClassifyResult(table, CommType::COMM_TYPE_UB_D2D, 0x1100U);
 
-  handler.local_segments_.clear();
-  handler.remote_segments_.clear();
-  handler.handles_.clear();
+  transport.local_segments_.clear();
+  transport.remote_segments_.clear();
+  transport.handles_.clear();
 }
 
-TEST_F(HixlClientUTest, UbHandlerClassifyD2H) {
-  UbClientHandler handler({});
-  SetupUbHandlerWithSegments(handler);
+TEST_F(HixlClientUTest, UbTransportClassifyD2H) {
+  UbClientTransport transport({});
+  SetupUbTransportWithSegments(transport);
 
   TransferOpDesc op{0x1100, 0x7100, 0x100};
   std::map<CommType, std::vector<TransferOpDesc>> table;
-  EXPECT_EQ(handler.ClassifyTransfers({op}, table), SUCCESS);
+  EXPECT_EQ(transport.ClassifyTransfers({op}, table), SUCCESS);
   VerifyClassifyResult(table, CommType::COMM_TYPE_UB_D2H, 0x1100U);
 
-  handler.local_segments_.clear();
-  handler.remote_segments_.clear();
-  handler.handles_.clear();
+  transport.local_segments_.clear();
+  transport.remote_segments_.clear();
+  transport.handles_.clear();
 }
 
-TEST_F(HixlClientUTest, UbHandlerClassifyH2D) {
-  UbClientHandler handler({});
-  SetupUbHandlerWithSegments(handler);
+TEST_F(HixlClientUTest, UbTransportClassifyH2D) {
+  UbClientTransport transport({});
+  SetupUbTransportWithSegments(transport);
 
   TransferOpDesc op{0x5100, 0x3100, 0x100};
   std::map<CommType, std::vector<TransferOpDesc>> table;
-  EXPECT_EQ(handler.ClassifyTransfers({op}, table), SUCCESS);
+  EXPECT_EQ(transport.ClassifyTransfers({op}, table), SUCCESS);
   VerifyClassifyResult(table, CommType::COMM_TYPE_UB_H2D, 0x5100U);
 
-  handler.local_segments_.clear();
-  handler.remote_segments_.clear();
-  handler.handles_.clear();
+  transport.local_segments_.clear();
+  transport.remote_segments_.clear();
+  transport.handles_.clear();
 }
 
-TEST_F(HixlClientUTest, UbHandlerClassifyH2H) {
-  UbClientHandler handler({});
-  SetupUbHandlerWithSegments(handler);
+TEST_F(HixlClientUTest, UbTransportClassifyH2H) {
+  UbClientTransport transport({});
+  SetupUbTransportWithSegments(transport);
 
   TransferOpDesc op{0x5100, 0x7100, 0x100};
   std::map<CommType, std::vector<TransferOpDesc>> table;
-  EXPECT_EQ(handler.ClassifyTransfers({op}, table), SUCCESS);
+  EXPECT_EQ(transport.ClassifyTransfers({op}, table), SUCCESS);
   VerifyClassifyResult(table, CommType::COMM_TYPE_UB_H2H, 0x5100U);
 
-  handler.local_segments_.clear();
-  handler.remote_segments_.clear();
-  handler.handles_.clear();
+  transport.local_segments_.clear();
+  transport.remote_segments_.clear();
+  transport.handles_.clear();
 }
 
-TEST_F(HixlClientUTest, UbHandlerClassifyLocalAddrOverflow) {
-  UbClientHandler handler({});
-  SetupUbHandlerWithSegments(handler);
+TEST_F(HixlClientUTest, UbTransportClassifyLocalAddrOverflow) {
+  UbClientTransport transport({});
+  SetupUbTransportWithSegments(transport);
 
   TransferOpDesc op{static_cast<uintptr_t>(UINTPTR_MAX) - 10U, 0x3100, 20U};
   std::map<CommType, std::vector<TransferOpDesc>> table;
-  EXPECT_EQ(handler.ClassifyTransfers({op}, table), PARAM_INVALID);
+  EXPECT_EQ(transport.ClassifyTransfers({op}, table), PARAM_INVALID);
 
-  handler.local_segments_.clear();
-  handler.remote_segments_.clear();
-  handler.handles_.clear();
+  transport.local_segments_.clear();
+  transport.remote_segments_.clear();
+  transport.handles_.clear();
 }
 
 // Verify explicit direct priority precedes CLOS wildcard endpoints.
@@ -2002,11 +2002,11 @@ TEST_F(HixlClientUTest, EndpointMatcherDstEidPriorityTest) {
                                        MakeUbEp("host_local", "", "host", "host_plane")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type,
+  TransportKind transport_kind;
+  Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind,
                                               MakeLinkPriorityConfig(LinkType::PEER2PEER));
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(handler_type, HandlerType::UB);
+  EXPECT_EQ(transport_kind, TransportKind::UB);
   // The configured direct pair fills the D2D slot before the CLOS wildcard.
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "eid_x");
@@ -2036,9 +2036,9 @@ TEST_F(HixlClientUTest, EndpointMatcherPrefersPg0InGeneratorOrderTest) {
                                         MakeUbEp("remote_host_pg1", "", "host", "plane_pg_1")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerType::UB);
+  TransportKind transport_kind;
+  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
+  EXPECT_EQ(transport_kind, TransportKind::UB);
   ASSERT_EQ(matched_pairs.size(), 4U);
   for (const auto &pair : matched_pairs) {
     EXPECT_EQ(pair.local.plane, "plane_pg_0");
@@ -2055,9 +2055,9 @@ TEST_F(HixlClientUTest, EndpointMatcherPrefersPg0WhenPg1ComesFirstTest) {
       MakeUbEp("remote_device_pg0", "", "device", "plane_pg_0"), MakeUbEp("remote_host_pg0", "", "host", "plane_pg_0")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerType::UB);
+  TransportKind transport_kind;
+  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
+  EXPECT_EQ(transport_kind, TransportKind::UB);
   ASSERT_EQ(matched_pairs.size(), 4U);
   std::map<CommType, size_t> type_counts;
   for (const auto &pair : matched_pairs) {
@@ -2080,8 +2080,8 @@ TEST_F(HixlClientUTest, EndpointMatcherPreservesOrderWithinSameDstAndPlanePriori
     std::vector<EndpointConfig> remote = {MakeUbEp("remote_device", "", "device", "plane_pg_0")};
 
     std::vector<EndpointPair> matched_pairs;
-    HandlerType handler_type;
-    ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
+    TransportKind transport_kind;
+    ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
     ASSERT_EQ(matched_pairs.size(), 1U);
     EXPECT_EQ(matched_pairs[0].local.comm_id, "local_device_0");
     EXPECT_EQ(matched_pairs[0].remote.comm_id, "remote_device");
@@ -2103,10 +2103,10 @@ TEST_F(HixlClientUTest, EndpointMatcherLinkPrioritySelectsD2DWithoutChangingOthe
     }
     for (const auto priority : {LinkType::PEER2NET, LinkType::PEER2PEER}) {
       std::vector<EndpointPair> pairs;
-      HandlerType handler;
-      ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, MakeLinkPriorityConfig(priority)),
+      TransportKind transport;
+      ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport, MakeLinkPriorityConfig(priority)),
                 SUCCESS);
-      EXPECT_EQ(handler, with_host ? HandlerType::UB : HandlerType::DIRECT);
+      EXPECT_EQ(transport, with_host ? TransportKind::UB : TransportKind::DIRECT);
       // The mesh device peer targets local_direct, so this fixture has no H2D pair.
       ASSERT_EQ(pairs.size(), with_host ? 3U : 1U);
       for (const auto &pair : pairs) {
@@ -2118,8 +2118,8 @@ TEST_F(HixlClientUTest, EndpointMatcherLinkPrioritySelectsD2DWithoutChangingOthe
       }
     }
     std::vector<EndpointPair> pairs;
-    HandlerType handler;
-    ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+    TransportKind transport;
+    ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), SUCCESS);
     EXPECT_EQ(pairs.front().local.comm_id, "local_pg0");
   }
 }
@@ -2134,8 +2134,8 @@ TEST_F(HixlClientUTest, EndpointMatcherLinkPriorityFallsBackWhenPreferredTypeCan
           only_pg ? std::vector<EndpointConfig>{MakeUbEp("remote_pg1", "", "device", "plane_pg_1")}
                   : std::vector<EndpointConfig>{MakeUbEp("remote_direct", "local_direct", "device", "mesh")};
       std::vector<EndpointPair> pairs;
-      HandlerType handler;
-      ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, MakeLinkPriorityConfig(priority)),
+      TransportKind transport;
+      ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport, MakeLinkPriorityConfig(priority)),
                 SUCCESS);
       ASSERT_EQ(pairs.size(), 1U);
       EXPECT_EQ(pairs[0].local.comm_id, only_pg ? "local_pg1" : "local_direct");
@@ -2166,10 +2166,10 @@ TEST_F(HixlClientUTest, EndpointMatcherLogsPreferredLinkStatusAndBothCandidateCo
       capture->AddCapturePattern("EndpointMatcher D2D priority:");
       capture->SetLevelInfo();
       std::vector<EndpointPair> pairs;
-      HandlerType handler;
+      TransportKind transport;
       llm::SlogStub::SetInstance(capture);
       const Status ret =
-          EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, MakeLinkPriorityConfig(priority));
+          EndpointMatcher::MatchEndpoints(local, remote, pairs, transport, MakeLinkPriorityConfig(priority));
       llm::SlogStub::SetInstance(nullptr);
       ASSERT_EQ(ret, SUCCESS);
       ASSERT_EQ(pairs.size(), 1U);
@@ -2204,8 +2204,8 @@ TEST_F(HixlClientUTest, EndpointMatcherLinkPriorityUsesOnlyAvailableTypeAndKeeps
     }
     for (const auto priority : {LinkType::PEER2NET, LinkType::PEER2PEER}) {
       std::vector<EndpointPair> pairs;
-      HandlerType handler;
-      ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, MakeLinkPriorityConfig(priority)),
+      TransportKind transport;
+      ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport, MakeLinkPriorityConfig(priority)),
                 SUCCESS);
       ASSERT_EQ(pairs.size(), 1U);
       EXPECT_EQ(pairs[0].local.comm_id, "local");
@@ -2226,11 +2226,11 @@ TEST_F(HixlClientUTest, EndpointMatcherClassifiesLinksWithoutFixedPlaneNames) {
       capture->AddCapturePattern("EndpointMatcher D2D priority:");
       capture->SetLevelInfo();
       std::vector<EndpointPair> pairs;
-      HandlerType handler;
+      TransportKind transport;
       auto config = MakeLinkPriorityConfig(priority);
       config.channel_pool.max_channel = 100U;
       llm::SlogStub::SetInstance(capture);
-      const auto ret = EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, config);
+      const auto ret = EndpointMatcher::MatchEndpoints(local, remote, pairs, transport, config);
       llm::SlogStub::SetInstance(nullptr);
       ASSERT_EQ(ret, SUCCESS);
       ASSERT_EQ(pairs.size(), 1U);
@@ -2264,17 +2264,17 @@ TEST_F(HixlClientUTest, EndpointMatcherSelectsValidClosOrDirectEndpointsByPriori
     SCOPED_TRACE(priority);
     const bool direct = std::string(priority) == "PEER2PEER";
     std::vector<EndpointPair> pairs;
-    HandlerType handler;
+    TransportKind transport;
     Status ret;
     if (std::string(priority) == "default") {
-      ret = EndpointMatcher::MatchEndpoints(local, remote, pairs, handler);
+      ret = EndpointMatcher::MatchEndpoints(local, remote, pairs, transport);
     } else {
-      ret = EndpointMatcher::MatchEndpoints(local, remote, pairs, handler,
+      ret = EndpointMatcher::MatchEndpoints(local, remote, pairs, transport,
                                             MakeLinkPriorityConfig(direct ? LinkType::PEER2PEER : LinkType::PEER2NET));
     }
     ASSERT_EQ(ret, SUCCESS);
     ASSERT_EQ(pairs.size(), 1U);
-    EXPECT_EQ(handler, HandlerType::DIRECT);
+    EXPECT_EQ(transport, TransportKind::DIRECT);
     EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_UB_D2D);
     EXPECT_EQ(pairs[0].local.comm_id, direct ? "local_direct" : "local_pg0");
     EXPECT_EQ(pairs[0].remote.comm_id, direct ? "remote_direct" : "remote_pg0");
@@ -2291,8 +2291,8 @@ TEST_F(HixlClientUTest, EndpointMatcherFallsBackToPg1WhenPg0DoesNotMatchTest) {
   std::vector<EndpointConfig> remote = {MakeUbEp("remote_pg1", "", "device", "plane_pg_1")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
+  TransportKind transport_kind;
+  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "local_pg1");
   EXPECT_EQ(matched_pairs[0].remote.comm_id, "remote_pg1");
@@ -2308,9 +2308,9 @@ TEST_F(HixlClientUTest, EndpointMatcherUsesPgPlaneWhenDirectEidsDoNotMatch) {
 
   for (const auto priority : {LinkType::PEER2NET, LinkType::PEER2PEER}) {
     std::vector<EndpointPair> matched_pairs;
-    HandlerType handler_type;
+    TransportKind transport_kind;
     ASSERT_EQ(
-        EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type, MakeLinkPriorityConfig(priority)),
+        EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind, MakeLinkPriorityConfig(priority)),
         SUCCESS);
     ASSERT_EQ(matched_pairs.size(), 1U);
     EXPECT_EQ(matched_pairs[0].local.comm_id, "local_pg");
@@ -2326,8 +2326,8 @@ TEST_F(HixlClientUTest, EndpointMatcherDoesNotUseUbCtpAcrossSuperPods) {
   remote[0].net_instance_id = "superpod2-2";
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), PARAM_INVALID);
+  TransportKind transport_kind;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), PARAM_INVALID);
   EXPECT_TRUE(matched_pairs.empty());
 }
 
@@ -2337,7 +2337,7 @@ TEST_F(HixlClientUTest, EndpointMatcherAllDstEidEmptyTest) {
                                         MakeUbEp("remote_2", "", "host", "default")};
   std::vector<EndpointConfig> local = {MakeUbEp("local_1", "", "device", "default"),
                                        MakeUbEp("local_2", "", "host", "default")};
-  MatchAndVerify(local, remote, 4U, HandlerType::UB);
+  MatchAndVerify(local, remote, 4U, TransportKind::UB);
 }
 
 // 所有local dst_eid都非空时排序也不影响匹配结果
@@ -2346,7 +2346,7 @@ TEST_F(HixlClientUTest, EndpointMatcherAllDstEidNonEmptyTest) {
                                         MakeUbEp("remote_2", "l2_eid", "host")};
   std::vector<EndpointConfig> local = {MakeUbEp("l1_eid", "remote_1", "device"),
                                        MakeUbEp("l2_eid", "remote_2", "host")};
-  MatchAndVerify(local, remote, 2U, HandlerType::UB);
+  MatchAndVerify(local, remote, 2U, TransportKind::UB);
 }
 
 TEST_F(HixlClientUTest, EndpointExchangeExpandsCommonHostForDeviceToHostMatchTest) {
@@ -2362,8 +2362,8 @@ TEST_F(HixlClientUTest, EndpointExchangeExpandsCommonHostForDeviceToHostMatchTes
   std::vector<EndpointConfig> local = {MakeUbEp("eid-middle", "", kPlacementDevice, "plane-a")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
+  TransportKind transport_kind;
+  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "eid-middle");
   EXPECT_EQ(matched_pairs[0].remote.comm_id, "common-host-eid");
@@ -2376,8 +2376,8 @@ TEST_F(HixlClientUTest, EndpointMatcherKeepsPhysicalCommonHostForHostToDeviceMat
       MakeUbEp("common-host-eid", "eid-first;eid-middle;eid-last", kPlacementHost, "plane-a")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
+  TransportKind transport_kind;
+  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "common-host-eid");
   EXPECT_EQ(matched_pairs[0].remote.comm_id, "eid-middle");
@@ -2389,9 +2389,9 @@ TEST_F(HixlClientUTest, EndpointMatcherSameServerHostUbCreatesLoopbackH2H) {
   std::vector<EndpointConfig> remote = {MakeUbHostEpWithServerId("remote_host_eid", "server-0")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerType::UB);
+  TransportKind transport_kind;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
+  EXPECT_EQ(transport_kind, TransportKind::UB);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].type, CommType::COMM_TYPE_UB_H2H);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "remote_host_eid");
@@ -2403,9 +2403,9 @@ TEST_F(HixlClientUTest, EndpointMatcherDifferentServerHostUbKeepsNormalMatching)
   std::vector<EndpointConfig> remote = {MakeUbHostEpWithServerId("remote_host_eid", "server-1")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerType::UB);
+  TransportKind transport_kind;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
+  EXPECT_EQ(transport_kind, TransportKind::UB);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].type, CommType::COMM_TYPE_UB_H2H);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "local_host_eid");
@@ -2417,9 +2417,9 @@ TEST_F(HixlClientUTest, EndpointMatcherEmptyServerIdHostUbKeepsNormalMatching) {
   std::vector<EndpointConfig> remote = {MakeUbHostEpWithServerId("remote_host_eid", "")};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, HandlerType::UB);
+  TransportKind transport_kind;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind), SUCCESS);
+  EXPECT_EQ(transport_kind, TransportKind::UB);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].type, CommType::COMM_TYPE_UB_H2H);
   EXPECT_EQ(matched_pairs[0].local.comm_id, "local_host_eid");
@@ -2459,10 +2459,10 @@ TEST_F(HixlClientUTest, EndpointMatcherSameInstanceUbPreemptsDirectPriority) {
       MakeDirectEp(kProtocolHccs, kPlacementDevice), MakeDirectEp(kProtocolUboe, kPlacementDevice)};
 
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
+  TransportKind transport_kind;
+  Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(handler_type, HandlerType::UB);
+  EXPECT_EQ(transport_kind, TransportKind::UB);
   ASSERT_EQ(matched_pairs.size(), 4U);
 }
 
@@ -2502,7 +2502,7 @@ TEST_F(HixlClientUTest, EndpointMatcherSameInstancePrefersUbBeforeScaleOut) {
   std::vector<EndpointConfig> remote = {
       MakeUbEp("remote_1", "local_1", "device"), MakeUbEp("remote_2", "local_2", "host"),
       MakeDirectEp(kProtocolUbRtp, "superpod1-1"), MakeDirectEp(kProtocolRoce, "superpod1-1")};
-  MatchAndVerify(local, remote, 2U, HandlerType::UB);
+  MatchAndVerify(local, remote, 2U, TransportKind::UB);
 }
 
 TEST_F(HixlClientUTest, EndpointMatcherDirectMatchRequiresSamePlacement) {
@@ -2517,13 +2517,13 @@ TEST_F(HixlClientUTest, EndpointMatcherDirectMatchRequiresSamePlacement) {
   std::vector<EndpointConfig> local = {makeEp(kProtocolRoce, kPlacementDevice)};
   std::vector<EndpointConfig> remote = {makeEp(kProtocolRoce, kPlacementHost)};
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
+  TransportKind transport_kind;
+  Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind);
   EXPECT_EQ(st, PARAM_INVALID);
   EXPECT_TRUE(matched_pairs.empty());
 }
 
-TEST_F(HixlClientUTest, EndpointMatcherPureDeviceUbCtpUsesDirectHandler) {
+TEST_F(HixlClientUTest, EndpointMatcherPureDeviceUbCtpUsesDirectTransport) {
   std::vector<EndpointConfig> local = {MakeUbEp("local_1", "remote_1", "device")};
   std::vector<EndpointConfig> remote = {MakeUbEp("remote_1", "local_1", "device")};
 
@@ -2566,10 +2566,10 @@ TEST_F(HixlClientUTest, EndpointMatcherIgnoresIntraRoceEnv) {
 
   EnvGuard env_guard("HCCL_INTRA_ROCE_ENABLE", "1");
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
-  Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, handler_type);
+  TransportKind transport_kind;
+  Status st = EndpointMatcher::MatchEndpoints(local, remote, matched_pairs, transport_kind);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(handler_type, HandlerType::DIRECT);
+  EXPECT_EQ(transport_kind, TransportKind::DIRECT);
   ASSERT_EQ(matched_pairs.size(), 1U);
   EXPECT_EQ(matched_pairs[0].type, CommType::COMM_TYPE_UB_D2D);
   EXPECT_EQ(matched_pairs[0].local.protocol, kProtocolUbCtp);
@@ -2597,9 +2597,9 @@ TEST_F(HixlClientUTest, EndpointMatcherCrossInstanceFailureLogsEndpointDetails) 
   std::vector<EndpointConfig> local_eps = {local};
   std::vector<EndpointConfig> remote_eps = {remote};
   std::vector<EndpointPair> matched_pairs;
-  HandlerType handler_type;
+  TransportKind transport_kind;
 
-  Status st = EndpointMatcher::MatchEndpoints(local_eps, remote_eps, matched_pairs, handler_type);
+  Status st = EndpointMatcher::MatchEndpoints(local_eps, remote_eps, matched_pairs, transport_kind);
 
   EXPECT_EQ(st, PARAM_INVALID);
   EXPECT_TRUE(log_capture->WaitForAllPatternsCaptured(kCaptureLogTimeoutMs));
@@ -2739,7 +2739,7 @@ TEST_F(HixlClientUTest, RecvNotifyAckValidatesResultField) {
   }
 }
 
-class FailClientHandler : public IClientHandler {
+class FailClientTransport : public IClientTransport {
  public:
   Status Connect(uint32_t) override {
     return FAILED;
@@ -2774,7 +2774,7 @@ class FailClientHandler : public IClientHandler {
 
 TEST_F(HixlClientUTest, GetTransferStatusFailureDestroysProfRange) {
   llm::AclProfStampEnabled acl_prof_stamp;
-  client_->client_handler_ = std::make_unique<FailClientHandler>();
+  client_->client_transport_ = std::make_unique<FailClientTransport>();
   auto req = reinterpret_cast<TransferReq>(0xABCD);
   const uint64_t create_count = llm::GetAclProfStampCreateCount();
   const uint64_t destroy_count = llm::GetAclProfStampDestroyCount();
@@ -2803,7 +2803,7 @@ static bool ReadHeartbeatFromPeer(int32_t fd) {
 }
 
 static void ConfigureFailClient(HixlClient &client, int32_t ctrl_fd) {
-  client.client_handler_ = MakeUnique<FailClientHandler>();
+  client.client_transport_ = MakeUnique<FailClientTransport>();
   client.is_connected_ = true;
   client.connection_ = CtrlMsgPluginTestAccess::Own(ctrl_fd);
 }
@@ -2895,53 +2895,53 @@ TEST_F(HixlClientUTest, ConnectFailureDeadLinkLogsErrorAndClosesCtrlSocket) {
 TEST_F(HixlClientUTest, LazyConnectIncremental) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
+  auto *ub_transport = dynamic_cast<UbClientTransport *>(PrimaryTransportOf(*client_));
+  ASSERT_NE(ub_transport, nullptr);
 
   // 首次：D2D 传输
   auto d2d_ops = CreateTransferOps(1, &kLocalMems[0], &kRemoteMems[2]);
   Status st = client_->TransferSync(d2d_ops, WRITE, kDefaultTimeoutMs);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 1U);
-  EXPECT_TRUE((ub_handler->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
+  EXPECT_EQ(ub_transport->connected_types_.size(), 1U);
+  EXPECT_TRUE((ub_transport->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
 
   // 二次：H2D 传输（本端 host → 对端 device）
   auto h2d_ops = CreateTransferOps(1, &kLocalMems[4], &kRemoteMems[2]);
   st = client_->TransferSync(h2d_ops, WRITE, kDefaultTimeoutMs);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 2U);
-  EXPECT_TRUE((ub_handler->connected_types_.count(CommType::COMM_TYPE_UB_H2D) > 0U));
+  EXPECT_EQ(ub_transport->connected_types_.size(), 2U);
+  EXPECT_TRUE((ub_transport->connected_types_.count(CommType::COMM_TYPE_UB_H2D) > 0U));
 }
 
 TEST_F(HixlClientUTest, LazyConnectSkipsAlreadyConnected) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
+  auto *ub_transport = dynamic_cast<UbClientTransport *>(PrimaryTransportOf(*client_));
+  ASSERT_NE(ub_transport, nullptr);
 
   // 首次 D2D 传输
   auto op_descs = CreateTransferOps(1, &kLocalMems[0], &kRemoteMems[2]);
   Status st = client_->TransferSync(op_descs, WRITE, kDefaultTimeoutMs);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 1U);
-  EXPECT_TRUE((ub_handler->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
+  EXPECT_EQ(ub_transport->connected_types_.size(), 1U);
+  EXPECT_TRUE((ub_transport->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
 
   // 再次 D2D 传输，不应新增连接
   st = client_->TransferSync(op_descs, WRITE, kDefaultTimeoutMs);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 1U);
+  EXPECT_EQ(ub_transport->connected_types_.size(), 1U);
 }
 
 TEST_F(HixlClientUTest, LazyConnectOnTransferAsync) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
+  auto *ub_transport = dynamic_cast<UbClientTransport *>(PrimaryTransportOf(*client_));
+  ASSERT_NE(ub_transport, nullptr);
 
   auto op_descs = CreateTransferOps(1, &kLocalMems[0], &kRemoteMems[2]);
   auto req = CreateAsyncTransfer(op_descs, WRITE);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 1U);
-  EXPECT_TRUE((ub_handler->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
+  EXPECT_EQ(ub_transport->connected_types_.size(), 1U);
+  EXPECT_TRUE((ub_transport->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
 }
 
 TEST_F(HixlClientUTest, LazyConnectNoRemoteMem) {
@@ -2960,10 +2960,10 @@ TEST_F(HixlClientUTest, LazyConnectNoRemoteMem) {
   st = client_->Initialize(local_list, kDefaultTimeoutMs, true);
   EXPECT_EQ(st, SUCCESS);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
+  auto *ub_transport = dynamic_cast<UbClientTransport *>(PrimaryTransportOf(*client_));
+  ASSERT_NE(ub_transport, nullptr);
   // remote_segments_ 应为空（对端无注册内存）
-  EXPECT_EQ(ub_handler->remote_segments_.size(), 0U);
+  EXPECT_EQ(ub_transport->remote_segments_.size(), 0U);
 
   st = client_->RegisterMem(MakeMemInfoList());
   EXPECT_EQ(st, SUCCESS);
@@ -2987,10 +2987,10 @@ TEST_F(HixlClientUTest, LazyConnectNoMatchingEndpoint) {
   st = client_->Connect(kDefaultTimeoutMs);
   EXPECT_EQ(st, SUCCESS);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
+  auto *ub_transport = dynamic_cast<UbClientTransport *>(PrimaryTransportOf(*client_));
+  ASSERT_NE(ub_transport, nullptr);
   // handles_ 仅含匹配到的 2 种类型，H2D 自然缺失
-  EXPECT_LT(ub_handler->handles_.size(), 4U);
+  EXPECT_LT(ub_transport->handles_.size(), 4U);
 
   // 构造 H2D 传输（local=HOST, remote=DEVICE），因 H2D handle 缺失，TransferSync 应返回 FAILED
   TransferOpDesc op;
@@ -3005,54 +3005,54 @@ TEST_F(HixlClientUTest, LazyConnectNoMatchingEndpoint) {
 TEST_F(HixlClientUTest, ExplicitConnectAfterLazyConnect) {
   SetupLazyTransferTest(true);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
-  EXPECT_TRUE(ub_handler->lazy_mode_);
+  auto *ub_transport = dynamic_cast<UbClientTransport *>(PrimaryTransportOf(*client_));
+  ASSERT_NE(ub_transport, nullptr);
+  EXPECT_TRUE(ub_transport->lazy_mode_);
   // 首次 Connect（SetupLazyTransferTest 内部）延迟建链
-  EXPECT_EQ(ub_handler->connected_types_.size(), 0U);
+  EXPECT_EQ(ub_transport->connected_types_.size(), 0U);
   // 懒建链触发位内聚于 connector_（Auto-connect 模式语义由 Connect/传输行为覆盖）
 
   // 首次 transfer：按需触发 D2D 建链
   auto d2d_ops = CreateTransferOps(1, &kLocalMems[0], &kRemoteMems[2]);
   Status st = client_->TransferSync(d2d_ops, WRITE, kDefaultTimeoutMs);
   EXPECT_EQ(st, SUCCESS);
-  EXPECT_TRUE((ub_handler->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
-  EXPECT_EQ(ub_handler->connected_types_.size(), 1U);
+  EXPECT_TRUE((ub_transport->connected_types_.count(CommType::COMM_TYPE_UB_D2D) > 0U));
+  EXPECT_EQ(ub_transport->connected_types_.size(), 1U);
 
   // 再次调 Connect：不补齐剩余链路
   st = client_->Connect(kDefaultTimeoutMs);
   EXPECT_EQ(st, ALREADY_CONNECTED);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 1U);
+  EXPECT_EQ(ub_transport->connected_types_.size(), 1U);
 }
 
-// DirectHandler 已建链后再次 Connect 返回 ALREADY_CONNECTED
-TEST_F(HixlClientUTest, DirectHandlerDoubleConnectReturnsAlreadyConnected) {
+// DirectTransport 已建链后再次 Connect 返回 ALREADY_CONNECTED
+TEST_F(HixlClientUTest, DirectTransportDoubleConnectReturnsAlreadyConnected) {
   SetupTransferTest(false);
 
   // 首次 Connect 成功
-  auto *direct_handler = dynamic_cast<DirectClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(direct_handler, nullptr);
+  auto *direct_transport = dynamic_cast<DirectClientTransport *>(PrimaryTransportOf(*client_));
+  ASSERT_NE(direct_transport, nullptr);
   EXPECT_TRUE(client_->is_connected_);
 
-  // 二次 Connect：DirectClientHandler 不支持重复建链，返回 ALREADY_CONNECTED
+  // 二次 Connect：DirectClientTransport 不支持重复建链，返回 ALREADY_CONNECTED
   Status st = client_->Connect(kDefaultTimeoutMs);
   EXPECT_EQ(st, ALREADY_CONNECTED);
 }
 
-// 非 lazy UB handler 已建链后再次 Connect 正常返回 ALREADY_CONNECTED
-TEST_F(HixlClientUTest, UbNonLazyHandlerDoubleConnect) {
+// 非 lazy UB transport 已建链后再次 Connect 正常返回 ALREADY_CONNECTED
+TEST_F(HixlClientUTest, UbNonLazyTransportDoubleConnect) {
   SetupTransferTest(true, false);
 
-  auto *ub_handler = dynamic_cast<UbClientHandler *>(PrimaryExecutorOf(*client_));
-  ASSERT_NE(ub_handler, nullptr);
-  EXPECT_FALSE(ub_handler->lazy_mode_);
+  auto *ub_transport = dynamic_cast<UbClientTransport *>(PrimaryTransportOf(*client_));
+  ASSERT_NE(ub_transport, nullptr);
+  EXPECT_FALSE(ub_transport->lazy_mode_);
   // 首次 Connect 已全量建链
-  EXPECT_EQ(ub_handler->connected_types_.size(), 4U);
+  EXPECT_EQ(ub_transport->connected_types_.size(), 4U);
 
   // 二次 Connect：返回 ALREADY_CONNECTED
   Status st = client_->Connect(kDefaultTimeoutMs);
   EXPECT_EQ(st, ALREADY_CONNECTED);
-  EXPECT_EQ(ub_handler->connected_types_.size(), 4U);
+  EXPECT_EQ(ub_transport->connected_types_.size(), 4U);
 }
 
 TEST_F(HixlClientUTest, EndpointMatcherSameSuperPodPrefersUbmemOverHccs) {
@@ -3061,10 +3061,10 @@ TEST_F(HixlClientUTest, EndpointMatcherSameSuperPodPrefersUbmemOverHccs) {
   EndpointConfig local_hccs = MakeDirectEp(kProtocolHccs, "5");
   EndpointConfig remote_hccs = MakeDirectEp(kProtocolHccs, "5");
   std::vector<EndpointPair> pairs;
-  HandlerType type{};
+  TransportKind type{};
   ASSERT_EQ(EndpointMatcher::MatchEndpoints({local_hccs, local_ubmem}, {remote_hccs, remote_ubmem}, pairs, type),
             SUCCESS);
-  EXPECT_EQ(type, HandlerType::DIRECT);
+  EXPECT_EQ(type, TransportKind::DIRECT);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_UBMEM);
   EXPECT_EQ(pairs[0].local.protocol, kProtocolUbmem);
@@ -3076,7 +3076,7 @@ TEST_F(HixlClientUTest, EndpointMatcherSameSuperPodRejectsHostUbmem) {
   EndpointConfig remote = MakeDirectEp(kProtocolUbmem, "5");
   remote.placement = kPlacementHost;
   std::vector<EndpointPair> pairs;
-  HandlerType type{};
+  TransportKind type{};
   EXPECT_EQ(EndpointMatcher::MatchEndpoints({local}, {remote}, pairs, type), PARAM_INVALID);
   EXPECT_TRUE(pairs.empty());
 }
@@ -3087,12 +3087,12 @@ TEST_F(HixlClientUTest, EndpointMatcherCrossSuperPodSkipsUbmemAndUsesRoceDevice)
   EndpointConfig local_roce = MakeDirectEp(kProtocolRoce, "5");
   EndpointConfig remote_roce = MakeDirectEp(kProtocolRoce, "6");
   std::vector<EndpointPair> pairs;
-  HandlerType type{};
+  TransportKind type{};
   EXPECT_EQ(EndpointMatcher::MatchEndpoints({local_ubmem}, {remote_ubmem}, pairs, type), PARAM_INVALID);
   pairs.clear();
   ASSERT_EQ(EndpointMatcher::MatchEndpoints({local_ubmem, local_roce}, {remote_ubmem, remote_roce}, pairs, type),
             SUCCESS);
-  EXPECT_EQ(type, HandlerType::DIRECT);
+  EXPECT_EQ(type, TransportKind::DIRECT);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_ROCE);
 }
@@ -3103,11 +3103,11 @@ TEST_F(HixlClientUTest, EndpointMatcherMixedProtocolUsesNetInstanceToSelectProto
   const auto local_roce = MakeDirectEp(kProtocolRoce, "superpod-1");
   const auto remote_roce = MakeDirectEp(kProtocolRoce, "superpod-1");
   std::vector<EndpointPair> pairs;
-  HandlerType type{};
+  TransportKind type{};
 
   ASSERT_EQ(EndpointMatcher::MatchEndpoints({local_roce, local_ubmem}, {remote_roce, remote_ubmem}, pairs, type),
             SUCCESS);
-  EXPECT_EQ(type, HandlerType::DIRECT);
+  EXPECT_EQ(type, TransportKind::DIRECT);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_UBMEM);
 
@@ -3123,99 +3123,99 @@ TEST_F(HixlClientUTest, EndpointMatcherMixedProtocolUsesNetInstanceToSelectProto
   ASSERT_EQ(EndpointMatcher::MatchEndpoints({cross_local_roce, cross_local_ubmem},
                                             {cross_remote_roce, cross_remote_ubmem}, pairs, type),
             SUCCESS);
-  EXPECT_EQ(type, HandlerType::DIRECT);
+  EXPECT_EQ(type, TransportKind::DIRECT);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].type, CommType::COMM_TYPE_ROCE);
 }
 
 TEST_F(HixlClientUTest, EndpointMatcherUbMemRejectsEmptyEndpoints) {
   std::vector<EndpointPair> pairs;
-  HandlerType type{};
+  TransportKind type{};
   EXPECT_EQ(EndpointMatcher::MatchEndpoints({}, {}, pairs, type), PARAM_INVALID);
 }
 
-// ===================== UbMultiChannelHandler 用例 =====================
+// ===================== UbMultiChannelTransport 用例 =====================
 
-class UbMultiChannelHandlerUTest : public HixlClientUTest {};
+class UbMultiChannelTransportUTest : public HixlClientUTest {};
 
-static std::unique_ptr<UbMultiChannelHandler> MakeUbMultiHandler(
+static std::unique_ptr<UbMultiChannelTransport> MakeUbMultiTransport(
     const std::map<CommType, std::pair<HixlCSClient *, HixlCSClient *>> &clients) {
-  auto handler =
-      hixl::MakeUnique<UbMultiChannelHandler>("local_engine", "remote_engine", std::map<CommType, EndpointPair>{});
+  auto transport =
+      hixl::MakeUnique<UbMultiChannelTransport>("local_engine", "remote_engine", std::map<CommType, EndpointPair>{});
   for (const auto &[type, pair] : clients) {
-    MultiChannelDispatcher &dispatcher = handler->dispatchers_[type];
+    MultiChannelDispatcher &dispatcher = transport->dispatchers_[type];
     dispatcher.handles_ = {static_cast<HixlClientHandle>(pair.first), static_cast<HixlClientHandle>(pair.second)};
     EXPECT_EQ(dispatcher.InitPool(kDefaultSplitBatchSize), SUCCESS);
   }
-  return handler;
+  return transport;
 }
 
-TEST_F(UbMultiChannelHandlerUTest, RegisterMemTargetsAllWorkerHandles) {
+TEST_F(UbMultiChannelTransportUTest, RegisterMemTargetsAllWorkerHandles) {
   HixlCSClient d2d_client1, d2d_client2, h2h_client1, h2h_client2;
   ASSERT_EQ(CreateStatusHostClient(d2d_client1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(d2d_client2), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(h2h_client1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(h2h_client2), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_D2D, {&d2d_client1, &d2d_client2}},
-                                     {CommType::COMM_TYPE_UB_H2H, {&h2h_client1, &h2h_client2}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&d2d_client1, &d2d_client2}},
+                                         {CommType::COMM_TYPE_UB_H2H, {&h2h_client1, &h2h_client2}}});
   int32_t buf = 0;
   const auto info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler->RegisterMem(info), SUCCESS);
+  ASSERT_EQ(transport->RegisterMem(info), SUCCESS);
   // 本用例只验证多 worker 视图定位：host 内存注册到 H2H 链路的全部 worker（2 个）
   // 幂等/精确注销/段清理与基类同路径，由基类套件及 RollsBackCleanly 用例覆盖
-  EXPECT_EQ(handler->handle_to_mem_record_.at(info.mem_handle).handles.size(), 2U);
+  EXPECT_EQ(transport->handle_to_mem_record_.at(info.mem_handle).handles.size(), 2U);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, RegisterMemDeviceMemTargetsD2DAndD2H) {
+TEST_F(UbMultiChannelTransportUTest, RegisterMemDeviceMemTargetsD2DAndD2H) {
   HixlCSClient d2d_a, d2d_b, d2h_a, d2h_b;
   ASSERT_EQ(CreateStatusHostClient(d2d_a), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(d2d_b), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(d2h_a), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(d2h_b), SUCCESS);
-  auto handler = MakeUbMultiHandler(
+  auto transport = MakeUbMultiTransport(
       {{CommType::COMM_TYPE_UB_D2D, {&d2d_a, &d2d_b}}, {CommType::COMM_TYPE_UB_D2H, {&d2h_a, &d2h_b}}});
   int32_t buf = 0;
   const auto info = MakeDeviceMemInfo(&buf);
-  ASSERT_EQ(handler->RegisterMem(info), SUCCESS);
+  ASSERT_EQ(transport->RegisterMem(info), SUCCESS);
   // device 内存注册到 D2H + D2D 两条链路各 2 个 worker
-  EXPECT_EQ(handler->handle_to_mem_record_.at(info.mem_handle).handles.size(), 4U);
-  EXPECT_EQ(handler->DeregisterMem(info.mem_handle), SUCCESS);
+  EXPECT_EQ(transport->handle_to_mem_record_.at(info.mem_handle).handles.size(), 4U);
+  EXPECT_EQ(transport->DeregisterMem(info.mem_handle), SUCCESS);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, AsyncAllCompletedConvergesToCompleted) {
+TEST_F(UbMultiChannelTransportUTest, AsyncAllCompletedConvergesToCompleted) {
   HixlCSClient d2d_client, h2h_client;
   ASSERT_EQ(CreateStatusHostClient(d2d_client), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(h2h_client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_D2D, {&d2d_client, &d2d_client}},
-                                     {CommType::COMM_TYPE_UB_H2H, {&h2h_client, &h2h_client}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&d2d_client, &d2d_client}},
+                                         {CommType::COMM_TYPE_UB_H2H, {&h2h_client, &h2h_client}}});
   // 全部子请求终态为 COMPLETED → COMPLETED 并整笔淘汰
   TransferReq fake_req = reinterpret_cast<TransferReq>(0x5000);
-  UbMultiChannelHandler::SubReqList sub_reqs;
+  UbMultiChannelTransport::SubReqList sub_reqs;
   sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req, TransferStatus::COMPLETED});
   sub_reqs.push_back({CommType::COMM_TYPE_UB_H2H, fake_req + 1, TransferStatus::COMPLETED});
-  handler->async_workers_[fake_req] = std::move(sub_reqs);
+  transport->async_workers_[fake_req] = std::move(sub_reqs);
 
   TransferStatus status = TransferStatus::FAILED;
-  EXPECT_EQ(handler->GetTransferStatus(fake_req, status), SUCCESS);
+  EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  EXPECT_EQ(handler->async_workers_.count(fake_req), 0U);
+  EXPECT_EQ(transport->async_workers_.count(fake_req), 0U);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, AsyncPartialWaitingReturnsWaiting) {
+TEST_F(UbMultiChannelTransportUTest, AsyncPartialWaitingReturnsWaiting) {
   HixlCSClient d2d_client, h2h_client;
   ASSERT_EQ(CreateStatusHostClient(d2d_client), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(h2h_client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_D2D, {&d2d_client, &d2d_client}},
-                                     {CommType::COMM_TYPE_UB_H2H, {&h2h_client, &h2h_client}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&d2d_client, &d2d_client}},
+                                         {CommType::COMM_TYPE_UB_H2H, {&h2h_client, &h2h_client}}});
   // 向 d2d dispatcher 注入已完成 WorkerEntry，向 h2h dispatcher 注入 PENDING WorkerEntry
-  // （handler 对所有非 COMPLETED 子请求都会下查 dispatcher；WAITING 非终态，
+  // （transport 对所有非 COMPLETED 子请求都会下查 dispatcher；WAITING 非终态，
   //   H2H 的 PENDING entry 经 HixlCSClientQueryCompleteStatus 查到 WAITING）
   TransferReq d2d_sub_req = reinterpret_cast<TransferReq>(0x6000);
   MultiChannelDispatcher::WorkerEntry done_entry{};
   done_entry.client_idx = 0U;
   done_entry.handle = reinterpret_cast<CompleteHandle>(d2d_sub_req);
   done_entry.state = MultiChannelDispatcher::WorkerState::COMPLETED;
-  handler->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_[d2d_sub_req] = {done_entry};
+  transport->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_[d2d_sub_req] = {done_entry};
 
   static uint64_t h2h_flag = 0U;
   TransferReq h2h_sub_req = reinterpret_cast<TransferReq>(0x6600);
@@ -3223,119 +3223,119 @@ TEST_F(UbMultiChannelHandlerUTest, AsyncPartialWaitingReturnsWaiting) {
   pending_entry.client_idx = 0U;
   pending_entry.handle = MakeHostCompleteHandle(&h2h_flag);
   pending_entry.state = MultiChannelDispatcher::WorkerState::PENDING;
-  handler->dispatchers_[CommType::COMM_TYPE_UB_H2H].async_workers_[h2h_sub_req] = {pending_entry};
+  transport->dispatchers_[CommType::COMM_TYPE_UB_H2H].async_workers_[h2h_sub_req] = {pending_entry};
 
   TransferReq fake_req = reinterpret_cast<TransferReq>(0x6500);
-  UbMultiChannelHandler::SubReqList sub_reqs;
+  UbMultiChannelTransport::SubReqList sub_reqs;
   sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, d2d_sub_req, TransferStatus::WAITING});
   sub_reqs.push_back({CommType::COMM_TYPE_UB_H2H, h2h_sub_req, TransferStatus::WAITING});
-  handler->async_workers_[fake_req] = std::move(sub_reqs);
+  transport->async_workers_[fake_req] = std::move(sub_reqs);
 
   TransferStatus status = TransferStatus::FAILED;
-  EXPECT_EQ(handler->GetTransferStatus(fake_req, status), SUCCESS);
+  EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
-  EXPECT_EQ(handler->async_workers_.count(fake_req), 1U);
+  EXPECT_EQ(transport->async_workers_.count(fake_req), 1U);
   delete pending_entry.handle;
 }
 
-TEST_F(UbMultiChannelHandlerUTest, AsyncAnyFailureConvergesToFailed) {
+TEST_F(UbMultiChannelTransportUTest, AsyncAnyFailureConvergesToFailed) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
   TransferReq fake_req = reinterpret_cast<TransferReq>(0x6000);
   // sub1 已终态缓存；sub2 走自然失败路径：dispatcher 级收敛返回 SUCCESS + FAILED
-  UbMultiChannelHandler::SubReqList sub_reqs;
+  UbMultiChannelTransport::SubReqList sub_reqs;
   sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req, TransferStatus::COMPLETED});
   sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req + 1, TransferStatus::WAITING});
-  handler->async_workers_[fake_req] = std::move(sub_reqs);
+  transport->async_workers_[fake_req] = std::move(sub_reqs);
   MultiChannelDispatcher::WorkerEntry failed_entry{};
   failed_entry.client_idx = 0U;
   failed_entry.state = MultiChannelDispatcher::WorkerState::FAILED;
-  handler->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_[fake_req + 1] = {failed_entry};
+  transport->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_[fake_req + 1] = {failed_entry};
 
   TransferStatus status = TransferStatus::WAITING;
-  EXPECT_EQ(handler->GetTransferStatus(fake_req, status), SUCCESS);
+  EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::FAILED);
-  EXPECT_EQ(handler->async_workers_.count(fake_req), 0U);
+  EXPECT_EQ(transport->async_workers_.count(fake_req), 0U);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, FinalizeClearsAllState) {
+TEST_F(UbMultiChannelTransportUTest, FinalizeClearsAllState) {
   HixlCSClient client1, client2;
   ASSERT_EQ(CreateStatusHostClient(client1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(client2), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_D2D, {&client1, &client2}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client1, &client2}}});
   int32_t buf = 0;
   const auto info = MakeHostMemInfo(&buf);
-  ASSERT_EQ(handler->RegisterMem(info), SUCCESS);
-  EXPECT_EQ(handler->handle_to_mem_record_.size(), 1U);
+  ASSERT_EQ(transport->RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport->handle_to_mem_record_.size(), 1U);
 
-  EXPECT_EQ(handler->Finalize(), SUCCESS);
-  EXPECT_EQ(handler->handle_to_mem_record_.size(), 0U);
-  EXPECT_EQ(handler->connected_types_.size(), 0U);
-  EXPECT_EQ(handler->local_segments_.size(), 0U);
-  EXPECT_EQ(handler->remote_segments_.size(), 0U);
+  EXPECT_EQ(transport->Finalize(), SUCCESS);
+  EXPECT_EQ(transport->handle_to_mem_record_.size(), 0U);
+  EXPECT_EQ(transport->connected_types_.size(), 0U);
+  EXPECT_EQ(transport->local_segments_.size(), 0U);
+  EXPECT_EQ(transport->remote_segments_.size(), 0U);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, CheckStatusEmptyReturnsFailed) {
+TEST_F(UbMultiChannelTransportUTest, CheckStatusEmptyReturnsFailed) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
   TransferStatus status = TransferStatus::COMPLETED;
-  EXPECT_EQ(handler->GetTransferStatus(reinterpret_cast<TransferReq>(0x7777), status), FAILED);
+  EXPECT_EQ(transport->GetTransferStatus(reinterpret_cast<TransferReq>(0x7777), status), FAILED);
   EXPECT_EQ(status, TransferStatus::FAILED);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, CheckStatusInvalidReqReturnsParamInvalid) {
+TEST_F(UbMultiChannelTransportUTest, CheckStatusInvalidReqReturnsParamInvalid) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
   // 先放一条非目标记录，使 async_workers_ 非空，才能走到 find 分支
-  handler->async_workers_[reinterpret_cast<TransferReq>(0x1111)] = {};
+  transport->async_workers_[reinterpret_cast<TransferReq>(0x1111)] = {};
   TransferStatus status = TransferStatus::COMPLETED;
-  EXPECT_EQ(handler->GetTransferStatus(reinterpret_cast<TransferReq>(0x7777), status), PARAM_INVALID);
+  EXPECT_EQ(transport->GetTransferStatus(reinterpret_cast<TransferReq>(0x7777), status), PARAM_INVALID);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, ConnectWithoutDispatchersReturnsFailed) {
-  auto handler = MakeUbMultiHandler({});
-  EXPECT_EQ(handler->Connect(kDefaultTimeoutMs), FAILED);
+TEST_F(UbMultiChannelTransportUTest, ConnectWithoutDispatchersReturnsFailed) {
+  auto transport = MakeUbMultiTransport({});
+  EXPECT_EQ(transport->Connect(kDefaultTimeoutMs), FAILED);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, ConnectNonLazyAlreadyConnectedShortCircuits) {
+TEST_F(UbMultiChannelTransportUTest, ConnectNonLazyAlreadyConnectedShortCircuits) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
-  handler->connected_types_.insert(CommType::COMM_TYPE_UB_D2D);
-  EXPECT_EQ(handler->Connect(kDefaultTimeoutMs), ALREADY_CONNECTED);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
+  transport->connected_types_.insert(CommType::COMM_TYPE_UB_D2D);
+  EXPECT_EQ(transport->Connect(kDefaultTimeoutMs), ALREADY_CONNECTED);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, ConnectLazyDefersAndRejectsRepeat) {
+TEST_F(UbMultiChannelTransportUTest, ConnectLazyDefersAndRejectsRepeat) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
-  handler->lazy_mode_ = true;
-  EXPECT_EQ(handler->Connect(kDefaultTimeoutMs), SUCCESS);
-  EXPECT_EQ(handler->connect_triggered_, true);
-  EXPECT_EQ(handler->Connect(kDefaultTimeoutMs), ALREADY_CONNECTED);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
+  transport->lazy_mode_ = true;
+  EXPECT_EQ(transport->Connect(kDefaultTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport->connect_triggered_, true);
+  EXPECT_EQ(transport->Connect(kDefaultTimeoutMs), ALREADY_CONNECTED);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, EnsureLinksConnectedUnknownTypeFails) {
+TEST_F(UbMultiChannelTransportUTest, EnsureLinksConnectedUnknownTypeFails) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
-  EXPECT_EQ(handler->EnsureLinksConnected({CommType::COMM_TYPE_UB_D2D}, kDefaultTimeoutMs), FAILED);
-  EXPECT_TRUE(handler->connected_types_.empty());
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
+  EXPECT_EQ(transport->EnsureLinksConnected({CommType::COMM_TYPE_UB_D2D}, kDefaultTimeoutMs), FAILED);
+  EXPECT_TRUE(transport->connected_types_.empty());
 }
 
-TEST_F(UbMultiChannelHandlerUTest, EnsureLinksConnectedKnownTypeIsNoopWhenConnected) {
+TEST_F(UbMultiChannelTransportUTest, EnsureLinksConnectedKnownTypeIsNoopWhenConnected) {
   HixlCSClient client;
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
-  handler->connected_types_.insert(CommType::COMM_TYPE_UB_H2H);
-  EXPECT_EQ(handler->EnsureLinksConnected({CommType::COMM_TYPE_UB_H2H}, kDefaultTimeoutMs), SUCCESS);
-  EXPECT_EQ(handler->connected_types_.size(), 1U);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
+  transport->connected_types_.insert(CommType::COMM_TYPE_UB_H2H);
+  EXPECT_EQ(transport->EnsureLinksConnected({CommType::COMM_TYPE_UB_H2H}, kDefaultTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport->connected_types_.size(), 1U);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, RegisterMemPartialFailureRollsBackCleanly) {
+TEST_F(UbMultiChannelTransportUTest, RegisterMemPartialFailureRollsBackCleanly) {
   HixlCSClient ok_client;
   HixlCSClient fail_client;
   ASSERT_EQ(CreateStatusHostClient(ok_client), SUCCESS);
@@ -3348,23 +3348,23 @@ TEST_F(UbMultiChannelHandlerUTest, RegisterMemPartialFailureRollsBackCleanly) {
   pre_mem.size = sizeof(int32_t);
   ASSERT_EQ(fail_client.RegMem(nullptr, &pre_mem, &pre_handle), SUCCESS);
 
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_H2H, {&ok_client, &fail_client}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&ok_client, &fail_client}}});
   const auto info = MakeHostMemInfo(reinterpret_cast<int32_t *>(0x5000U));
-  EXPECT_EQ(handler->RegisterMem(info), PARAM_INVALID);
+  EXPECT_EQ(transport->RegisterMem(info), PARAM_INVALID);
   // P2-1：部分失败回滚后 mem_handles_ 无孤儿句柄
-  EXPECT_TRUE(handler->mem_handles_[CommType::COMM_TYPE_UB_H2H].empty());
+  EXPECT_TRUE(transport->mem_handles_[CommType::COMM_TYPE_UB_H2H].empty());
   // 不留半注册记录，本地段同步清理
-  EXPECT_TRUE(handler->handle_to_mem_record_.empty());
-  EXPECT_TRUE(handler->local_segments_.empty());
+  EXPECT_TRUE(transport->handle_to_mem_record_.empty());
+  EXPECT_TRUE(transport->local_segments_.empty());
   // 回滚后 ok_client 已干净，与另一个干净 client 组成双 worker 重新注册成功
   HixlCSClient ok_client2;
   ASSERT_EQ(CreateStatusHostClient(ok_client2), SUCCESS);
-  auto handler2 = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_H2H, {&ok_client, &ok_client2}}});
-  ASSERT_EQ(handler2->RegisterMem(info), SUCCESS);
-  EXPECT_EQ(handler2->handle_to_mem_record_.at(info.mem_handle).handles.size(), 2U);
+  auto transport2 = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&ok_client, &ok_client2}}});
+  ASSERT_EQ(transport2->RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport2->handle_to_mem_record_.at(info.mem_handle).handles.size(), 2U);
 }
 
-TEST_F(UbMultiChannelHandlerUTest, RecordAsyncWorkersAllNullRejected) {
+TEST_F(UbMultiChannelTransportUTest, RecordAsyncWorkersAllNullRejected) {
   MultiChannelDispatcher dispatcher;
   dispatcher.handles_ = {reinterpret_cast<HixlClientHandle>(0x1000)};
   TransferReq req = reinterpret_cast<TransferReq>(0x7777);
@@ -3375,19 +3375,19 @@ TEST_F(UbMultiChannelHandlerUTest, RecordAsyncWorkersAllNullRejected) {
   EXPECT_TRUE(dispatcher.async_workers_.empty());
 }
 
-TEST_F(UbMultiChannelHandlerUTest, FinalizeUnregistersMemBeforeDestroy) {
+TEST_F(UbMultiChannelTransportUTest, FinalizeUnregistersMemBeforeDestroy) {
   HixlCSClient c1;
   HixlCSClient c2;
   ASSERT_EQ(CreateStatusHostClient(c1), SUCCESS);
   ASSERT_EQ(CreateStatusHostClient(c2), SUCCESS);
   // 若 Finalize 只清记账不 Unreg，c1/c2 上残留 0x5000 注册，第二次注册将因重叠失败
-  auto handler = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_H2H, {&c1, &c2}}});
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&c1, &c2}}});
   const auto info = MakeHostMemInfo(reinterpret_cast<int32_t *>(0x5000U));
-  ASSERT_EQ(handler->RegisterMem(info), SUCCESS);
-  EXPECT_EQ(handler->Finalize(), SUCCESS);
+  ASSERT_EQ(transport->RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport->Finalize(), SUCCESS);
 
-  auto handler2 = MakeUbMultiHandler({{CommType::COMM_TYPE_UB_H2H, {&c1, &c2}}});
-  EXPECT_EQ(handler2->RegisterMem(info), SUCCESS);
+  auto transport2 = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&c1, &c2}}});
+  EXPECT_EQ(transport2->RegisterMem(info), SUCCESS);
 }
 
 }  // namespace hixl

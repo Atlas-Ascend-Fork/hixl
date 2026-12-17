@@ -8,45 +8,46 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "engine/direct_multi_channel_handler.h"
+#include "engine/direct_multi_channel_transport.h"
 #include <algorithm>
 #include "cs/hixl_cs_inner.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
 #include "common/scope_guard.h"
-#include "engine/client_handler_config_helper.h"
+#include "engine/client_transport_config_helper.h"
 
 namespace hixl {
 
-DirectMultiChannelHandler::DirectMultiChannelHandler(const std::string &local_engine, const std::string &remote_engine,
-                                                     const EndpointPair &pair)
+DirectMultiChannelTransport::DirectMultiChannelTransport(const std::string &local_engine,
+                                                         const std::string &remote_engine, const EndpointPair &pair)
     : local_engine_(local_engine), remote_engine_(remote_engine), pair_(pair) {}
 
-Status DirectMultiChannelHandler::Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
-                                         std::unique_ptr<DirectMultiChannelHandler> &out) {
+Status DirectMultiChannelTransport::Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                                           std::unique_ptr<DirectMultiChannelTransport> &out) {
   const auto &pair = spec.pairs[0];
   EndpointDesc local_endpoint{};
   EndpointDesc remote_endpoint{};
   HixlClientDesc desc{};
-  HIXL_CHK_STATUS_RET(ClientHandlerConfigHelper::FillClientDesc(args, pair, local_endpoint, remote_endpoint, desc),
-                      "DirectMultiChannelHandler fill client desc failed");
+  HIXL_CHK_STATUS_RET(ClientTransportConfigHelper::FillClientDesc(args, pair, local_endpoint, remote_endpoint, desc),
+                      "DirectMultiChannelTransport fill client desc failed");
   HixlClientConfig config{};
-  const std::string global_resource_config = ClientHandlerConfigHelper::BuildGlobalResourceConfig(args);
+  const std::string global_resource_config = ClientTransportConfigHelper::BuildGlobalResourceConfig(args);
   if (!global_resource_config.empty()) {
     config.global_resource_config = global_resource_config.c_str();
   }
-  auto handler = MakeUnique<DirectMultiChannelHandler>(args.local_engine, args.remote_engine, pair);
-  HIXL_CHK_BOOL_RET_STATUS(handler != nullptr, FAILED,
-                           "DirectMultiChannelHandler create failed: MakeUnique returned nullptr");
+  auto transport = MakeUnique<DirectMultiChannelTransport>(args.local_engine, args.remote_engine, pair);
+  HIXL_CHK_BOOL_RET_STATUS(transport != nullptr, FAILED,
+                           "DirectMultiChannelTransport create failed: MakeUnique returned nullptr");
   HIXL_CHK_STATUS_RET(
-      handler->dispatcher_.CreateHandles(desc, config, args.MultiWorkerNum(), args.MultiChannelSplitBatchSize()),
-      "DirectMultiChannelHandler CreateHandles failed for type %s", CommTypeToString(pair.type));
-  out = std::move(handler);
+      transport->dispatcher_.CreateHandles(desc, config, args.MultiWorkerNum(), args.MultiChannelSplitBatchSize()),
+      "DirectMultiChannelTransport CreateHandles failed for type %s", CommTypeToString(pair.type));
+  out = std::move(transport);
   return SUCCESS;
 }
 
-Status DirectMultiChannelHandler::DisconnectWorkersLocked(const std::vector<HixlClientHandle> &handles, size_t count) {
+Status DirectMultiChannelTransport::DisconnectWorkersLocked(const std::vector<HixlClientHandle> &handles,
+                                                            size_t count) {
   Status first_error = SUCCESS;
   for (size_t i = 0U; i < count && i < handles.size(); ++i) {
     const Status ret = static_cast<Status>(HixlCSClientDisconnect(handles[i]));
@@ -57,10 +58,10 @@ Status DirectMultiChannelHandler::DisconnectWorkersLocked(const std::vector<Hixl
   return first_error;
 }
 
-Status DirectMultiChannelHandler::Connect(uint32_t timeout_ms) {
+Status DirectMultiChannelTransport::Connect(uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (is_connected_) {
-    HIXL_LOGW("DirectMultiChannelHandler already connected");
+    HIXL_LOGW("DirectMultiChannelTransport already connected");
     return ALREADY_CONNECTED;
   }
   const auto &handles = dispatcher_.Handles();
@@ -69,7 +70,7 @@ Status DirectMultiChannelHandler::Connect(uint32_t timeout_ms) {
     if (ret == SUCCESS) {
       continue;
     }
-    HIXL_LOGE(ret, "DirectMultiChannelHandler connect failed, worker:%zu, ret: %d", i, ret);
+    HIXL_LOGE(ret, "DirectMultiChannelTransport connect failed, worker:%zu, ret: %d", i, ret);
     // A later worker refused the connection: release the workers this call already connected.
     DisconnectWorkersLocked(handles, i);
     return ret;
@@ -78,11 +79,11 @@ Status DirectMultiChannelHandler::Connect(uint32_t timeout_ms) {
   return SUCCESS;
 }
 
-bool DirectMultiChannelHandler::IsConnected() const {
+bool DirectMultiChannelTransport::IsConnected() const {
   return is_connected_;
 }
 
-Status DirectMultiChannelHandler::Disconnect() {
+Status DirectMultiChannelTransport::Disconnect() {
   std::lock_guard<std::mutex> lock(mutex_);
   // A failed reconnect leaves entries behind as well, so the request table is dropped whether or not the
   // workers are connected.
@@ -95,7 +96,7 @@ Status DirectMultiChannelHandler::Disconnect() {
   return first_error;
 }
 
-Status DirectMultiChannelHandler::RegisterMem(const MemHandleInfo &mem_info) {
+Status DirectMultiChannelTransport::RegisterMem(const MemHandleInfo &mem_info) {
   CommMem hccl_mem{};
   hccl_mem.type = (mem_info.type == MemType::MEM_DEVICE) ? COMM_MEM_TYPE_DEVICE : COMM_MEM_TYPE_HOST;
   hccl_mem.addr = reinterpret_cast<void *>(mem_info.mem.addr);
@@ -117,7 +118,7 @@ Status DirectMultiChannelHandler::RegisterMem(const MemHandleInfo &mem_info) {
   for (HixlClientHandle handle : dispatcher_.Handles()) {
     MemHandle mem_handle = nullptr;
     Status ret = HixlCSClientRegMem(handle, nullptr, &hccl_mem, &mem_handle);
-    HIXL_CHK_STATUS_RET(ret, "DirectMultiChannelHandler register memory failed, addr: 0x%lx", mem_info.mem.addr);
+    HIXL_CHK_STATUS_RET(ret, "DirectMultiChannelTransport register memory failed, addr: 0x%lx", mem_info.mem.addr);
     mem_handles_.push_back({handle, mem_handle});
   }
   handle_to_mem_handles_[mem_info.mem_handle] = std::vector<std::pair<HixlClientHandle, MemHandle>>(
@@ -126,21 +127,22 @@ Status DirectMultiChannelHandler::RegisterMem(const MemHandleInfo &mem_info) {
   return SUCCESS;
 }
 
-Status DirectMultiChannelHandler::UnregOneMemHandle(HixlClientHandle handle, MemHandle mh, MemHandle mem_handle) const {
+Status DirectMultiChannelTransport::UnregOneMemHandle(HixlClientHandle handle, MemHandle mh,
+                                                      MemHandle mem_handle) const {
   HIXL_CHK_STATUS_RET(HixlCSClientUnregMem(handle, mh),
                       "Call api:HixlCSClientUnregMem failed, mem_handle:%p, client_handle:%p, cs_mem_handle:%p",
                       mem_handle, handle, mh);
   return SUCCESS;
 }
 
-void DirectMultiChannelHandler::EraseMemHandle(HixlClientHandle handle, MemHandle mh) {
+void DirectMultiChannelTransport::EraseMemHandle(HixlClientHandle handle, MemHandle mh) {
   auto mh_it = std::find(mem_handles_.begin(), mem_handles_.end(), std::make_pair(handle, mh));
   if (mh_it != mem_handles_.end()) {
     mem_handles_.erase(mh_it);
   }
 }
 
-Status DirectMultiChannelHandler::DeregisterMem(MemHandle mem_handle) {
+Status DirectMultiChannelTransport::DeregisterMem(MemHandle mem_handle) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = handle_to_mem_handles_.find(mem_handle);
   if (it == handle_to_mem_handles_.end()) {
@@ -164,16 +166,17 @@ Status DirectMultiChannelHandler::DeregisterMem(MemHandle mem_handle) {
   }
   HIXL_CHK_BOOL_RET_STATUS(
       first_err == SUCCESS, first_err,
-      "[DirectMultiChannelHandler] DeregisterMem partial failure, mem_handle:%p, remaining_channels:%zu", mem_handle,
+      "[DirectMultiChannelTransport] DeregisterMem partial failure, mem_handle:%p, remaining_channels:%zu", mem_handle,
       it->second.size());
   handle_to_mem_handles_.erase(it);
   return SUCCESS;
 }
 
-Status DirectMultiChannelHandler::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
+Status DirectMultiChannelTransport::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
   (void)timeout_ms;
   std::lock_guard<std::mutex> lock(mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "[DirectMultiChannelHandler] ImportRemoteMem: not connected");
+  HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED,
+                           "[DirectMultiChannelTransport] ImportRemoteMem: not connected");
   // Each channel keeps only the descriptors of its own peer endpoint; a repeated import is idempotent.
   Status first_error = SUCCESS;
   for (const auto handle : dispatcher_.Handles()) {
@@ -185,25 +188,25 @@ Status DirectMultiChannelHandler::ImportRemoteMem(const std::string &mem_json, u
   return first_error;
 }
 
-Status DirectMultiChannelHandler::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
-                                                TransferReq &req) {
+Status DirectMultiChannelTransport::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
+                                                  TransferReq &req) {
   std::lock_guard<std::mutex> lock(mutex_);
   return dispatcher_.Submit(op_descs, (operation != WRITE), 0U, MultiChannelDispatcher::SubmitMode::ASYNC, &req);
 }
 
-Status DirectMultiChannelHandler::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
-                                               uint32_t timeout_ms) {
+Status DirectMultiChannelTransport::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
+                                                 uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   return dispatcher_.Submit(op_descs, (operation != WRITE), timeout_ms, MultiChannelDispatcher::SubmitMode::SYNC,
                             nullptr);
 }
 
-Status DirectMultiChannelHandler::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
+Status DirectMultiChannelTransport::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
   std::lock_guard<std::mutex> lock(mutex_);
   return dispatcher_.CheckStatus(req, status);
 }
 
-Status DirectMultiChannelHandler::Finalize() {
+Status DirectMultiChannelTransport::Finalize() {
   std::lock_guard<std::mutex> lock(mutex_);
   dispatcher_.Reset();
   for (auto &[handle, mh] : mem_handles_) {
@@ -218,7 +221,7 @@ Status DirectMultiChannelHandler::Finalize() {
   return SUCCESS;
 }
 
-void DirectMultiChannelHandler::Dump(const char *reason, DumpLogLevel level) const {
+void DirectMultiChannelTransport::Dump(const char *reason, DumpLogLevel level) const {
   std::lock_guard<std::mutex> lock(mutex_);
   const char *comm_type = CommTypeToString(pair_.type);
   const std::string local_endpoint = pair_.local.ToString();
@@ -226,7 +229,7 @@ void DirectMultiChannelHandler::Dump(const char *reason, DumpLogLevel level) con
   for (size_t i = 0U; i < dispatcher_.Handles().size(); ++i) {
     if (level == DumpLogLevel::ERROR) {
       HIXL_LOGE(FAILED,
-                "[DirectMultiChannelHandler] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
+                "[DirectMultiChannelTransport] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
                 "is_connected:%d, mem_handle_count:%zu, worker_count:%zu, comm_type:%s, "
                 "local_endpoint:{%s}, remote_endpoint:{%s}",
                 reason, local_engine_.c_str(), remote_engine_.c_str(), dispatcher_.Handles()[i],
@@ -235,7 +238,7 @@ void DirectMultiChannelHandler::Dump(const char *reason, DumpLogLevel level) con
       continue;
     }
     HIXL_EVENT(
-        "[DirectMultiChannelHandler] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
+        "[DirectMultiChannelTransport] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
         "is_connected:%d, mem_handle_count:%zu, worker_count:%zu, comm_type:%s, "
         "local_endpoint:{%s}, remote_endpoint:{%s}",
         reason, local_engine_.c_str(), remote_engine_.c_str(), dispatcher_.Handles()[i],

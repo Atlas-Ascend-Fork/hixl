@@ -164,7 +164,7 @@ try {
 2. C/C++ 标准库头文件（如 `<string>`、`<vector>`、`<cstring>`）
 3. 系统库头文件（如 `<unistd.h>`、`<arpa/inet.h>`）
 4. 其他第三方库头文件（如 `securec.h`、`nlohmann/json.hpp`）
-5. 本项目内其他头文件（如 `common/hixl_log.h`、`engine/client_handler.h`）
+5. 本项目内其他头文件（如 `common/hixl_log.h`、`engine/client_transport.h`）
 
 将本文件对应的头文件置于首位，可在编译该翻译单元时第一时间暴露自身头文件的隐式依赖问题；按从"稳定/通用"到"项目专用"的顺序排列，可清晰区分依赖来源，便于排查与裁剪。
 

@@ -57,7 +57,7 @@ Hixl::Initialize / AdxlEngine::Initialize / HixlTransferEngine::Initialize
   -> Connect(remote)
        HixlClient 用控制面拉回对端 endpoint_list
        EndpointMatcher::MatchEndpoints 选出一对或多对
-       ClientHandlerFactory 把 EndpointConfig 转成 EndpointDesc
+       ClientTransportFactory 把 EndpointConfig 转成 EndpointDesc
        HixlCSClientCreate 创建真正的传输 endpoint
 ```
 
@@ -534,7 +534,7 @@ HixlClient::Initialize
   发送 kGetEndpointInfoReq
   对端把 data_endpoint_config_list_ 序列化成 JSON 发回
   EndpointMatcher::MatchEndpoints
-  ClientHandlerFactory::Create
+  ClientTransportFactory::Create
     只为选中的边再执行一次 EndpointCreate
 HixlClient::Connect
   HixlCSClientConnect
@@ -546,7 +546,7 @@ TCP 上传的不是已经 `EndpointCreate` 得到的 handle，而是生成阶段
 
 ### 5.1 同实例，且两边的 ub_ctp 全是 device
 
-先试一条专用规则，成功就不再看后面的表。它要求配出恰好一对，并且双方都是 `ub_ctp`、类型是 D2D。handler 用 DIRECT，链路类型是 `UB_D2D`。空 `protocol_desc` 的 V2 默认结果通常走这里，所以 device UB 会先于 ScaleOut 的 UBoE / UB_RTP。配不出这一对，才进入 5.2。
+先试一条专用规则，成功就不再看后面的表。它要求配出恰好一对，并且双方都是 `ub_ctp`、类型是 D2D。transport 用 DIRECT，链路类型是 `UB_D2D`。空 `protocol_desc` 的 V2 默认结果通常走这里，所以 device UB 会先于 ScaleOut 的 UBoE / UB_RTP。配不出这一对，才进入 5.2。
 
 D2D 怎么从多条 `ub_ctp` 里留一对，见 5.3。`link_priority` 只在这里起作用，缺省 `PEER2NET`，不改变 5.2 的协议顺序。
 
@@ -554,11 +554,11 @@ D2D 怎么从多条 `ub_ctp` 里留一对，见 5.3。`link_priority` 只在这�
 
 表里每一行是一条候选规则，从上到下试。这一行在两边都找到符合的边，就停，不再看后面的行。都找不到则 `Connect` 失败。
 
-「选中的链路」是停下来之后交给 handler 的 `CommType`。它不是函数返回码，也不是这一行会把列表里所有边都建上。DIRECT 只用各自找到的第一条。UB 那一行可以留下最多 4 对，每对一个方向。
+「选中的链路」是停下来之后交给 transport 的 `CommType`。它不是函数返回码，也不是这一行会把列表里所有边都建上。DIRECT 只用各自找到的第一条。UB 那一行可以留下最多 4 对，每对一个方向。
 
 同实例：
 
-| 顺序  | 两边都要有                        | handler | 选中的链路                  |
+| 顺序  | 两边都要有                        | transport | 选中的链路                  |
 | --- | ---------------------------- | ------- | ---------------------- |
 | 1   | `ubmem` 且 `placement=device` | DIRECT  | 一条 `UBMEM`             |
 | 2   | 能配上的 `ub_ctp`                | UB      | 最多 4 对：D2D、H2D、D2H、H2H |
@@ -568,9 +568,9 @@ D2D 怎么从多条 `ub_ctp` 里留一对，见 5.3。`link_priority` 只在这�
 | 6   | `roce:device`                | DIRECT  | 一条 `ROCE`              |
 | 7   | `roce:host`                  | DIRECT  | 一条 `ROCE`              |
 
-跨实例没有前三行。从高到低是 `uboe:device`、`ub_rtp:device`、`roce:device`、`roce:host`，handler 都是 DIRECT。所以跨 SuperPoD 时 ScaleOut 先于 RoCE；同实例时 device UB 先于 ScaleOut。
+跨实例没有前三行。从高到低是 `uboe:device`、`ub_rtp:device`、`roce:device`、`roce:host`，transport 都是 DIRECT。所以跨 SuperPoD 时 ScaleOut 先于 RoCE；同实例时 device UB 先于 ScaleOut。
 
-`num_workers > 1` 时，DIRECT 和 UB 都改用对应的 multi-channel handler。ubmem 即使 worker 数大于 1 仍走单通道 Direct handler。
+`num_workers > 1` 时，DIRECT 和 UB 都改用对应的 multi-channel transport。ubmem 即使 worker 数大于 1 仍走单通道 Direct transport。
 
 ### 5.3 UB 组怎么配
 
@@ -588,7 +588,7 @@ UB 只认 `protocol == ub_ctp`。对端索引是 `MatchKey`，字段为 `dst_eid
 
 ### 5.4 选中之后再建 client endpoint
 
-选中的 `EndpointConfig` 在 handler 里变成 `EndpointDesc`：
+选中的 `EndpointConfig` 在 transport 里变成 `EndpointDesc`：
 
 | 字段                                                       | 转换                                                                    |
 | -------------------------------------------------------- | --------------------------------------------------------------------- |
@@ -598,7 +598,7 @@ UB 只认 `protocol == ub_ctp`。对端索引是 `MatchKey`，字段为 `dst_eid
 | `hccs`、数字形式的 `ubmem`                                     | `comm_id` 解析成 device id                                               |
 | `ub_ctp`、`ub_rtp`                                        | `comm_id` 解析成 EID                                                     |
 
-单通道 `DirectClientHandler` 对这一对调用一次 `HixlCSClientCreate`。`num_workers` 大于 1 且类型不是 `ubmem` 时，`DirectMultiChannelHandler` 按 `num_workers` 各创建一次。UB handler 按每对 `CommType` 各调用一次。`HixlCSClient::InitBaseClient` 对选中的本地边再执行 `Endpoint::Initialize`，日志同样是 `EndpointCreate start`。这是建链用的 client endpoint，和初始化时为监听创建的那批不是同一个对象。
+单通道 `DirectClientTransport` 对这一对调用一次 `HixlCSClientCreate`。`num_workers` 大于 1 且类型不是 `ubmem` 时，`DirectMultiChannelTransport` 按 `num_workers` 各创建一次。UB transport 按每对 `CommType` 各调用一次。`HixlCSClient::InitBaseClient` 对选中的本地边再执行 `Endpoint::Initialize`，日志同样是 `EndpointCreate start`。这是建链用的 client endpoint，和初始化时为监听创建的那批不是同一个对象。
 
 `HixlClient::Initialize` 返回后，`HixlClient::Connect` 调用 `HixlCSClientConnect` 完成建链。UB lazy 模式不在这一步建链，把 `HixlCSClientConnect` 推迟到传输。
 
@@ -617,7 +617,7 @@ UB 只认 `protocol == ub_ctp`。对端索引是 `MatchKey`，字段为 `dst_eid
 | ScaleOut 边                       | 第 4.2 节 | `endpoint_generator_v2.cc` 的 `GenAutoScaleOutEndpoints` 及 `GenDefaultUbg/UboeEndpointConfig`          |
 | UB CTP 的 topo、NPU、rootinfo、边     | 第 4.3 节 | `local_comm_res_generator_v1.cc`、`rootinfo_builder_generator_v1.cc`                                   |
 | Host RoCE、ubmem、过滤               | 第 4.4 节 | `host_roce_endpoint_generator.cc`、`AppendRequestedUbMemEndpoint`、`FilterEndpointsByProtocolDescList`  |
-| 选边和创建 endpoint                   | 第 5 节   | `endpoint_matcher.cc`、`hixl_client.cc`、`client_handler_factory.cc`                                    |
+| 选边和创建 endpoint                   | 第 5 节   | `endpoint_matcher.cc`、`hixl_client.cc`、`client_transport_factory.cc`                                    |
 
 ---
 

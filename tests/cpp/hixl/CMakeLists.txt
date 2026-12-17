@@ -49,10 +49,10 @@ set(HIXL_TEST_FILES
         engine/hixl_utils_unittest.cc
         engine/hixl_named_engine_unittest.cc
         engine/hixl_options_unittest.cc
-        engine/client_handler_config_helper_ut.cc
-        engine/client_handler_factory_ut.cc
+        engine/client_transport_config_helper_ut.cc
+        engine/client_transport_factory_ut.cc
         engine/endpoint_matcher_route_plans_ut.cc
-        engine/routing_client_handler_ut.cc
+        engine/routing_client_transport_ut.cc
         engine/health_monitor_ut.cc
         engine/transfer_request_manager_ut.cc
         engine/hixl_engine_unittest.cc
@@ -63,7 +63,7 @@ set(HIXL_TEST_FILES
         engine/hixl_profiling_unittest.cc
         engine/hixl_engine_uboe_unittest.cc
         engine/hixl_engine_ubg_unittest.cc
-        engine/direct_multi_channel_handler_unittest.cc
+        engine/direct_multi_channel_transport_unittest.cc
         engine/local_comm_res_ut.cc
         engine/route_conf_generator_ut.cc
         engine/tcp_step_barrier_unittest.cc

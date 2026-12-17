@@ -15,8 +15,8 @@
 #include <string>
 #include <vector>
 #include "common/hixl_inner_types.h"
-#include "engine/client_handler.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport.h"
+#include "engine/client_transport_factory.h"
 #include "engine/hixl_options.h"
 #include "engine/route_types.h"
 
@@ -53,7 +53,7 @@ class EndpointMatcher {
  public:
   // ---------- Primary matching API ----------
   static Status MatchEndpoints(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                               std::vector<EndpointPair> &matched_pairs, HandlerType &handler_type,
+                               std::vector<EndpointPair> &matched_pairs, TransportKind &transport_kind,
                                const GlobalResourceConfig &global_config = {});
 
   // Collects every transport the endpoint lists can provide, ordered by match rule priority. plans[0] is the
@@ -64,7 +64,7 @@ class EndpointMatcher {
   // ---------- Type utility functions ----------
   static CommType ParseCommType(const std::string &local, const std::string &remote);
   static bool IsUbProtocol(const std::string &protocol);
-  static const char *HandlerTypeToString(HandlerType type);
+  static const char *TransportKindToString(TransportKind type);
 
   // ---------- Endpoint lookup tools ----------
   static void BuildMatchMap(const std::vector<EndpointConfig> &endpoints, std::map<MatchKey, EndpointConfig> &out);
@@ -100,13 +100,13 @@ class EndpointMatcher {
                                      std::vector<EndpointPair> &pairs);
 
   static Status TryOneMatchRule(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                                std::vector<EndpointPair> &pairs, HandlerType &handler_type, LinkType priority,
+                                std::vector<EndpointPair> &pairs, TransportKind &transport_kind, LinkType priority,
                                 const MatchRule &rule, bool log_selected = true);
 
   static Status TryMatchByPriority(const std::vector<EndpointConfig> &local, const std::vector<EndpointConfig> &remote,
-                                   std::vector<EndpointPair> &pairs, HandlerType &handler_type, LinkType priority);
+                                   std::vector<EndpointPair> &pairs, TransportKind &transport_kind, LinkType priority);
 
-  static void LogMatchedEndpoints(const std::vector<EndpointPair> &pairs, HandlerType handler_type);
+  static void LogMatchedEndpoints(const std::vector<EndpointPair> &pairs, TransportKind transport_kind);
 
   static Status TryMatchUb(const EndpointConfig &local, const std::map<MatchKey, EndpointConfig> &peers,
                            std::map<CommType, bool> &expected, uint32_t &count, std::vector<EndpointPair> &pairs);

@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "engine/ub_client_handler.h"
+#include "engine/ub_client_transport.h"
 #include "utils/extern_math_util.h"
 #include <algorithm>
 #include <chrono>
@@ -24,7 +24,7 @@
 #include "common/optional_aclrt_context.h"
 #include "common/scope_guard.h"
 #include "common/thread_pool.h"
-#include "engine/client_handler_config_helper.h"
+#include "engine/client_transport_config_helper.h"
 
 namespace hixl {
 namespace {
@@ -37,7 +37,7 @@ void LogUbDumpSummary(DumpLogLevel level, const char *reason, const std::string 
                       size_t remote_segment_count) {
   if (level == DumpLogLevel::ERROR) {
     HIXL_LOGE(FAILED,
-              "[UbClientHandler] dump, reason:%s, local_engine:%s, remote_engine:%s, handle_count:%zu, "
+              "[UbClientTransport] dump, reason:%s, local_engine:%s, remote_engine:%s, handle_count:%zu, "
               "connected_type_count:%zu, lazy_mode:%d, complete_req_count:%zu, local_segment_count:%zu, "
               "remote_segment_count:%zu",
               reason, local_engine.c_str(), remote_engine.c_str(), handle_count, connected_type_count,
@@ -45,7 +45,7 @@ void LogUbDumpSummary(DumpLogLevel level, const char *reason, const std::string 
     return;
   }
   HIXL_EVENT(
-      "[UbClientHandler] dump, reason:%s, local_engine:%s, remote_engine:%s, handle_count:%zu, "
+      "[UbClientTransport] dump, reason:%s, local_engine:%s, remote_engine:%s, handle_count:%zu, "
       "connected_type_count:%zu, lazy_mode:%d, complete_req_count:%zu, local_segment_count:%zu, "
       "remote_segment_count:%zu",
       reason, local_engine.c_str(), remote_engine.c_str(), handle_count, connected_type_count,
@@ -57,14 +57,14 @@ void LogUbDumpLink(DumpLogLevel level, const char *reason, const std::string &lo
                    const std::string &local_endpoint, const std::string &remote_endpoint) {
   if (level == DumpLogLevel::ERROR) {
     HIXL_LOGE(FAILED,
-              "[UbClientHandler] dump link, reason:%s, local_engine:%s, remote_engine:%s, comm_type:%s, "
+              "[UbClientTransport] dump link, reason:%s, local_engine:%s, remote_engine:%s, comm_type:%s, "
               "handle:%p, connected:%d, local_endpoint:{%s}, remote_endpoint:{%s}",
               reason, local_engine.c_str(), remote_engine.c_str(), CommTypeToString(type), handle,
               static_cast<int32_t>(connected), local_endpoint.c_str(), remote_endpoint.c_str());
     return;
   }
   HIXL_EVENT(
-      "[UbClientHandler] dump link, reason:%s, local_engine:%s, remote_engine:%s, comm_type:%s, "
+      "[UbClientTransport] dump link, reason:%s, local_engine:%s, remote_engine:%s, comm_type:%s, "
       "handle:%p, connected:%d, local_endpoint:{%s}, remote_endpoint:{%s}",
       reason, local_engine.c_str(), remote_engine.c_str(), CommTypeToString(type), handle,
       static_cast<int32_t>(connected), local_endpoint.c_str(), remote_endpoint.c_str());
@@ -119,32 +119,32 @@ Status FetchRemoteMemInfo(const CtrlMsgPluginPtr &connection, uint32_t timeout_m
   header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType));
   CtrlMsgType req_type = CtrlMsgType::kGetMemInfoReq;
   HIXL_CHK_STATUS_RET(connection->Send(&header, sizeof(header), timeout_ms),
-                      "[UbClientHandler] Failed to send mem info header, connection:%s", connection->Desc().c_str());
+                      "[UbClientTransport] Failed to send mem info header, connection:%s", connection->Desc().c_str());
   HIXL_CHK_STATUS_RET(connection->Send(&req_type, sizeof(req_type), timeout_ms),
-                      "[UbClientHandler] Failed to send GetMemInfoReq, connection:%s", connection->Desc().c_str());
+                      "[UbClientTransport] Failed to send GetMemInfoReq, connection:%s", connection->Desc().c_str());
 
   CtrlMsgHeader resp_header{};
   HIXL_CHK_STATUS_RET(connection->Recv(&resp_header, sizeof(resp_header), timeout_ms),
-                      "[UbClientHandler] Failed to recv mem info header, connection:%s", connection->Desc().c_str());
+                      "[UbClientTransport] Failed to recv mem info header, connection:%s", connection->Desc().c_str());
   HIXL_CHK_BOOL_RET_STATUS(resp_header.magic == kMagicNumber, PARAM_INVALID,
-                           "[UbClientHandler] Invalid magic in mem info resp, connection:%s, got:0x%X, expected:0x%X",
+                           "[UbClientTransport] Invalid magic in mem info resp, connection:%s, got:0x%X, expected:0x%X",
                            connection->Desc().c_str(), resp_header.magic, kMagicNumber);
   HIXL_CHK_BOOL_RET_STATUS(
       resp_header.body_size > sizeof(CtrlMsgType) && resp_header.body_size <= kMaxRecvMemInfoBodySize, PARAM_INVALID,
-      "[UbClientHandler] Invalid body_size=%" PRIu64 " in mem info resp, valid range:(%zu, %" PRIu64
+      "[UbClientTransport] Invalid body_size=%" PRIu64 " in mem info resp, valid range:(%zu, %" PRIu64
       "], "
       "connection:%s",
       resp_header.body_size, sizeof(CtrlMsgType), kMaxRecvMemInfoBodySize, connection->Desc().c_str());
 
   std::vector<uint8_t> body(resp_header.body_size);
   HIXL_CHK_STATUS_RET(connection->Recv(body.data(), resp_header.body_size, timeout_ms),
-                      "[UbClientHandler] Failed to recv mem info body, connection:%s", connection->Desc().c_str());
+                      "[UbClientTransport] Failed to recv mem info body, connection:%s", connection->Desc().c_str());
 
   CtrlMsgType resp_type{};
   errno_t rc = memcpy_s(&resp_type, sizeof(resp_type), body.data(), sizeof(resp_type));
-  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "[UbClientHandler] memcpy_s failed, rc=%d", static_cast<int32_t>(rc));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "[UbClientTransport] memcpy_s failed, rc=%d", static_cast<int32_t>(rc));
   HIXL_CHK_BOOL_RET_STATUS(resp_type == CtrlMsgType::kGetMemInfoResp, PARAM_INVALID,
-                           "[UbClientHandler] Unexpected msg_type=%d in mem info resp, expect=%d",
+                           "[UbClientTransport] Unexpected msg_type=%d in mem info resp, expect=%d",
                            static_cast<int32_t>(resp_type), static_cast<int32_t>(CtrlMsgType::kGetMemInfoResp));
 
   std::string json_str(reinterpret_cast<const char *>(body.data() + sizeof(resp_type)),
@@ -164,7 +164,7 @@ Status ComputeRemainingMs(const std::chrono::steady_clock::time_point &start, ui
 }
 }  // namespace
 
-Status UbClientHandler::InitRemoteState(const HandlerCreateArgs &args) {
+Status UbClientTransport::InitRemoteState(const TransportSessionArgs &args) {
   lazy_mode_ = args.is_lazy;
   if (args.is_lazy) {
     connect_timeout_ms_ = args.timeout_ms;
@@ -174,25 +174,25 @@ Status UbClientHandler::InitRemoteState(const HandlerCreateArgs &args) {
   return RefreshRemoteState(args.timeout_ms);
 }
 
-Status UbClientHandler::RefreshRemoteState(uint32_t timeout_ms) {
+Status UbClientTransport::RefreshRemoteState(uint32_t timeout_ms) {
   if (!remote_mem_changed_) {
     return SUCCESS;
   }
   if (ctrl_connection_ == nullptr) {
-    HIXL_LOGW("[UbClientHandler] remote memory table is not refreshed, control connection is closed");
+    HIXL_LOGW("[UbClientTransport] remote memory table is not refreshed, control connection is closed");
     return NOT_CONNECTED;
   }
   std::vector<MemInfo> remote_mem_info;
   HIXL_CHK_STATUS_RET(FetchRemoteMemInfo(ctrl_connection_, timeout_ms, remote_mem_info),
-                      "[UbClientHandler] Failed to fetch remote mem info");
+                      "[UbClientTransport] Failed to fetch remote mem info");
   // BuildRemoteSegmentsFromMemInfo 内部自持 remote_seg_mutex_，外层勿重复加锁
   HIXL_CHK_STATUS_RET(BuildRemoteSegmentsFromMemInfo(remote_mem_info),
-                      "[UbClientHandler] Failed to rebuild remote segments");
+                      "[UbClientTransport] Failed to rebuild remote segments");
   remote_mem_changed_ = false;
   return SUCCESS;
 }
 
-Status UbClientHandler::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
+Status UbClientTransport::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(handle_mutex_);
   // Each link keeps only the descriptors of its own peer endpoint; a repeated import is idempotent.
   Status first_error = SUCCESS;
@@ -204,7 +204,7 @@ Status UbClientHandler::ImportRemoteMem(const std::string &mem_json, uint32_t ti
     const Status refresh = RefreshRemoteState(timeout_ms);
     if (refresh != SUCCESS) {
       HIXL_LOGW(
-          "[UbClientHandler] peer memory table is not re-read after this import, it is re-read when the first "
+          "[UbClientTransport] peer memory table is not re-read after this import, it is re-read when the first "
           "link connects, ret:%d",
           refresh);
     }
@@ -225,14 +225,14 @@ Status UbClientHandler::ImportRemoteMem(const std::string &mem_json, uint32_t ti
   return first_error != SUCCESS ? first_error : refresh_ret;
 }
 
-bool UbClientHandler::IsConnected() const {
+bool UbClientTransport::IsConnected() const {
   return !connected_types_.empty();
 }
 
-Status UbClientHandler::Disconnect() {
+Status UbClientTransport::Disconnect() {
   std::lock_guard<std::mutex> lock(handle_mutex_);
   Status first_error = SUCCESS;
-  // Every client of this handler is disconnected, including the workers the multi-channel subclass keeps in
+  // Every client of this transport is disconnected, including the workers the multi-channel subclass keeps in
   // its dispatchers.
   for (const auto &entry : GetAllLinkHandles()) {
     for (HixlClientHandle handle : entry.second) {
@@ -253,15 +253,15 @@ Status UbClientHandler::Disconnect() {
   return first_error;
 }
 
-void UbClientHandler::ClearTransferStateLocked() {
+void UbClientTransport::ClearTransferStateLocked() {
   async_workers_.clear();
 }
 
-void UbClientHandler::ReleaseInflightRequestsLocked() {
+void UbClientTransport::ReleaseInflightRequestsLocked() {
   async_workers_.clear();
 }
 
-void UbClientHandler::DestroyHandlesLocked() {
+void UbClientTransport::DestroyHandlesLocked() {
   for (auto &pair : handles_) {
     if (pair.second != nullptr) {
       HixlCSClientDestroy(pair.second);
@@ -270,7 +270,7 @@ void UbClientHandler::DestroyHandlesLocked() {
   handles_.clear();
 }
 
-void UbClientHandler::UnregisterAllMemLocked() {
+void UbClientTransport::UnregisterAllMemLocked() {
   for (auto &[key, record] : handle_to_mem_record_) {
     (void)key;
     for (const auto &[client, mh] : record.handles) {
@@ -281,7 +281,7 @@ void UbClientHandler::UnregisterAllMemLocked() {
   mem_handles_.clear();
 }
 
-std::vector<HixlClientHandle> UbClientHandler::GetHandlesForType(CommType type) const {
+std::vector<HixlClientHandle> UbClientTransport::GetHandlesForType(CommType type) const {
   auto it = handles_.find(type);
   if (it == handles_.end()) {
     return {};
@@ -289,7 +289,7 @@ std::vector<HixlClientHandle> UbClientHandler::GetHandlesForType(CommType type) 
   return {it->second};
 }
 
-std::map<CommType, std::vector<HixlClientHandle>> UbClientHandler::GetAllLinkHandles() const {
+std::map<CommType, std::vector<HixlClientHandle>> UbClientTransport::GetAllLinkHandles() const {
   std::map<CommType, std::vector<HixlClientHandle>> all;
   for (const auto &[type, handle] : handles_) {
     all[type] = {handle};
@@ -297,15 +297,15 @@ std::map<CommType, std::vector<HixlClientHandle>> UbClientHandler::GetAllLinkHan
   return all;
 }
 
-UbClientHandler::UbClientHandler(std::map<CommType, HixlClientHandle> handles, const std::string &local_engine,
-                                 const std::string &remote_engine, std::map<CommType, EndpointPair> link_pairs)
+UbClientTransport::UbClientTransport(std::map<CommType, HixlClientHandle> handles, const std::string &local_engine,
+                                     const std::string &remote_engine, std::map<CommType, EndpointPair> link_pairs)
     : handles_(std::move(handles)),
       local_engine_(local_engine),
       remote_engine_(remote_engine),
       link_pairs_(std::move(link_pairs)) {}
 
-Status UbClientHandler::CreateHandlesForType(CommType type, const HixlClientDesc &desc, const HixlClientConfig &config,
-                                             const HandlerCreateArgs &args) {
+Status UbClientTransport::CreateHandlesForType(CommType type, const HixlClientDesc &desc,
+                                               const HixlClientConfig &config, const TransportSessionArgs &args) {
   (void)args;
   HixlClientHandle handle = nullptr;
   HIXL_CHK_STATUS_RET(HixlCSClientCreate(&desc, &config, &handle), "HixlCSClientCreate failed for type %s",
@@ -314,30 +314,30 @@ Status UbClientHandler::CreateHandlesForType(CommType type, const HixlClientDesc
   return SUCCESS;
 }
 
-Status UbClientHandler::InitLinkPairs(const HandlerCreateArgs &args, const HandlerSpec &spec) {
-  const std::string global_resource_config = ClientHandlerConfigHelper::BuildGlobalResourceConfig(args);
+Status UbClientTransport::InitLinkPairs(const TransportSessionArgs &args, const TransportRouteSpec &spec) {
+  const std::string global_resource_config = ClientTransportConfigHelper::BuildGlobalResourceConfig(args);
   for (const auto &pair : spec.pairs) {
     EndpointDesc le{};
     EndpointDesc re{};
     HixlClientDesc desc{};
-    HIXL_CHK_STATUS_RET(ClientHandlerConfigHelper::FillClientDesc(args, pair, le, re, desc),
-                        "UbClientHandler fill client desc failed for type %s", CommTypeToString(pair.type));
+    HIXL_CHK_STATUS_RET(ClientTransportConfigHelper::FillClientDesc(args, pair, le, re, desc),
+                        "UbClientTransport fill client desc failed for type %s", CommTypeToString(pair.type));
     HixlClientConfig config{};
     if (!global_resource_config.empty()) {
       config.global_resource_config = global_resource_config.c_str();
     }
     HIXL_CHK_STATUS_RET(CreateHandlesForType(pair.type, desc, config, args),
-                        "UbClientHandler create transport failed for type %s", CommTypeToString(pair.type));
+                        "UbClientTransport create transport failed for type %s", CommTypeToString(pair.type));
     link_pairs_[pair.type] = pair;
   }
   return SUCCESS;
 }
 
-Status UbClientHandler::Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
-                               std::unique_ptr<UbClientHandler> &out) {
-  out = MakeUnique<UbClientHandler>(std::map<CommType, HixlClientHandle>{}, args.local_engine, args.remote_engine,
-                                    std::map<CommType, EndpointPair>{});
-  HIXL_CHECK_NOTNULL(out, "UbClientHandler create failed");
+Status UbClientTransport::Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                                 std::unique_ptr<UbClientTransport> &out) {
+  out = MakeUnique<UbClientTransport>(std::map<CommType, HixlClientHandle>{}, args.local_engine, args.remote_engine,
+                                      std::map<CommType, EndpointPair>{});
+  HIXL_CHECK_NOTNULL(out, "UbClientTransport create failed");
 
   // 若后续步骤失败，通过 Finalize 释放已建资源，避免泄漏
   HIXL_DISMISSABLE_GUARD(finalize_guard, [&out]() {
@@ -346,24 +346,24 @@ Status UbClientHandler::Create(const HandlerCreateArgs &args, const HandlerSpec 
     }
   });
 
-  HIXL_CHK_STATUS_RET(out->InitLinkPairs(args, spec), "UbClientHandler create links failed");
-  HIXL_CHK_STATUS_RET(out->InitRemoteState(args), "UbClientHandler init remote state failed");
+  HIXL_CHK_STATUS_RET(out->InitLinkPairs(args, spec), "UbClientTransport create links failed");
+  HIXL_CHK_STATUS_RET(out->InitRemoteState(args), "UbClientTransport init remote state failed");
   HIXL_DISMISS_GUARD(finalize_guard);
   return SUCCESS;
 }
 
-Status UbClientHandler::Connect(uint32_t timeout_ms) {
+Status UbClientTransport::Connect(uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(handle_mutex_);
   const auto all_handles = GetAllLinkHandles();
   if (all_handles.empty()) {
     return FAILED;
   }
-  HIXL_CHK_STATUS_RET(RefreshRemoteState(timeout_ms), "[UbClientHandler] refresh remote state failed");
+  HIXL_CHK_STATUS_RET(RefreshRemoteState(timeout_ms), "[UbClientTransport] refresh remote state failed");
 
   // 非 lazy 模式：直接连接全部链路
   if (!lazy_mode_) {
     if (!connected_types_.empty()) {
-      HIXL_LOGW("[UbClientHandler] All links already connected");
+      HIXL_LOGW("[UbClientTransport] All links already connected");
       return ALREADY_CONNECTED;
     }
     return ConnectHandles(all_handles, timeout_ms);
@@ -372,15 +372,15 @@ Status UbClientHandler::Connect(uint32_t timeout_ms) {
   // lazy 模式首次调用：仅保存超时，延迟到 transfer 时按需建链
   if (!connect_triggered_) {
     connect_triggered_ = true;
-    HIXL_LOGI("[UbClientHandler] Auto-connect mode, deferring link connection to transfer time");
+    HIXL_LOGI("[UbClientTransport] Auto-connect mode, deferring link connection to transfer time");
     return SUCCESS;
   }
 
-  HIXL_LOGW("[UbClientHandler] Auto-connect mode already triggered");
+  HIXL_LOGW("[UbClientTransport] Auto-connect mode already triggered");
   return ALREADY_CONNECTED;
 }
 
-Status UbClientHandler::EnsureLinksConnected(const std::vector<CommType> &types, uint32_t timeout_ms) {
+Status UbClientTransport::EnsureLinksConnected(const std::vector<CommType> &types, uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(handle_mutex_);
 
   std::map<CommType, std::vector<HixlClientHandle>> pending;
@@ -392,7 +392,7 @@ Status UbClientHandler::EnsureLinksConnected(const std::vector<CommType> &types,
     std::vector<HixlClientHandle> type_handles = GetHandlesForType(type);
     HIXL_CHK_BOOL_RET_STATUS(
         !type_handles.empty(), FAILED,
-        "[UbClientHandler] Requested communication type:%s is unavailable, available communication types:%s, "
+        "[UbClientTransport] Requested communication type:%s is unavailable, available communication types:%s, "
         "local_engine:%s, remote_engine:%s",
         CommTypeToString(type), BuildAvailableCommTypes(GetAllLinkHandles()).c_str(), local_engine_.c_str(),
         remote_engine_.c_str());
@@ -408,15 +408,15 @@ Status UbClientHandler::EnsureLinksConnected(const std::vector<CommType> &types,
     // The control connection may be gone exactly because the link is being failed over: the first link is
     // still established on the last known table rather than refusing to take over.
     HIXL_LOGW(
-        "[UbClientHandler] failed to refresh remote state before connecting the first link, using the last known "
+        "[UbClientTransport] failed to refresh remote state before connecting the first link, using the last known "
         "table, ret:%d",
         refresh_ret);
   }
   return ConnectHandles(pending, timeout_ms);
 }
 
-Status UbClientHandler::ConnectHandles(const std::map<CommType, std::vector<HixlClientHandle>> &handles,
-                                       uint32_t timeout_ms) {
+Status UbClientTransport::ConnectHandles(const std::map<CommType, std::vector<HixlClientHandle>> &handles,
+                                         uint32_t timeout_ms) {
   std::vector<std::future<Status>> futures;
   std::vector<CommType> type_order;  // 与 futures 索引一一对应，worker 级并行提交
   std::map<CommType, size_t> worker_total;
@@ -435,25 +435,25 @@ Status UbClientHandler::ConnectHandles(const std::map<CommType, std::vector<Hixl
       type_order.push_back(type);
       futures.emplace_back(thread_pool.commit([type, handle, timeout_ms, &context]() -> Status {
         HIXL_CHK_STATUS_RET(context.SetCurrentContext(), "SetCurrentContext failed");
-        HIXL_CHK_STATUS_RET(HixlCSClientConnect(handle, timeout_ms), "UbClientHandler Connect failed for type:%s",
+        HIXL_CHK_STATUS_RET(HixlCSClientConnect(handle, timeout_ms), "UbClientTransport Connect failed for type:%s",
                             CommTypeToString(type));
         return SUCCESS;
       }));
     }
   }
   for (size_t i = 0; i < futures.size(); ++i) {
-    HIXL_CHK_STATUS_RET(futures[i].get(), "[UbClientHandler] ConnectHandles failed for type:%s",
+    HIXL_CHK_STATUS_RET(futures[i].get(), "[UbClientTransport] ConnectHandles failed for type:%s",
                         CommTypeToString(type_order[i]));
     if (++worker_done[type_order[i]] == worker_total[type_order[i]]) {
       connected_types_.insert(type_order[i]);
-      HIXL_LOGI("[UbClientHandler] Connected type:%s successfully", CommTypeToString(type_order[i]));
+      HIXL_LOGI("[UbClientTransport] Connected type:%s successfully", CommTypeToString(type_order[i]));
     }
   }
 
   return SUCCESS;
 }
 
-Status UbClientHandler::BuildRemoteSegmentsFromMemInfo(const std::vector<MemInfo> &mem_info_list) {
+Status UbClientTransport::BuildRemoteSegmentsFromMemInfo(const std::vector<MemInfo> &mem_info_list) {
   std::lock_guard<std::mutex> seg_lock(remote_seg_mutex_);
   remote_segments_.clear();
   SegmentPtr device_seg;
@@ -472,11 +472,11 @@ Status UbClientHandler::BuildRemoteSegmentsFromMemInfo(const std::vector<MemInfo
   if (host_seg != nullptr) {
     remote_segments_.push_back(host_seg);
   }
-  HIXL_LOGI("[UbClientHandler] Built remote segments from %zu exchanged mem info entries", mem_info_list.size());
+  HIXL_LOGI("[UbClientTransport] Built remote segments from %zu exchanged mem info entries", mem_info_list.size());
   return SUCCESS;
 }
 
-Status UbClientHandler::AddLocalRange(uintptr_t addr, uint64_t len, MemType type) {
+Status UbClientTransport::AddLocalRange(uintptr_t addr, uint64_t len, MemType type) {
   auto it = std::find_if(local_segments_.begin(), local_segments_.end(),
                          [type](const SegmentPtr &seg) { return seg->GetMemType() == type; });
   if (it != local_segments_.end()) {
@@ -489,7 +489,7 @@ Status UbClientHandler::AddLocalRange(uintptr_t addr, uint64_t len, MemType type
   return SUCCESS;
 }
 
-void UbClientHandler::RemoveLocalRange(uintptr_t addr, uint64_t len, MemType type) {
+void UbClientTransport::RemoveLocalRange(uintptr_t addr, uint64_t len, MemType type) {
   uint64_t end = 0U;
   if (ge::AddOverflow(addr, len, end)) {
     HIXL_LOGW("Skip removing local range due to overflow, addr:0x%lx, len:%lu bytes", addr, len);
@@ -509,8 +509,8 @@ void UbClientHandler::RemoveLocalRange(uintptr_t addr, uint64_t len, MemType typ
   }
 }
 
-Status UbClientHandler::RollbackRegisteredHandles(const std::map<HixlClientHandle, MemHandle> &addr_handles,
-                                                  uintptr_t addr) {
+Status UbClientTransport::RollbackRegisteredHandles(const std::map<HixlClientHandle, MemHandle> &addr_handles,
+                                                    uintptr_t addr) {
   Status first_err = SUCCESS;
   for (const auto &[client, mh] : addr_handles) {
     const Status ret = UnregOneHandle(client, mh, addr);
@@ -525,7 +525,7 @@ Status UbClientHandler::RollbackRegisteredHandles(const std::map<HixlClientHandl
   return first_err;
 }
 
-Status UbClientHandler::UnregOneHandle(HixlClientHandle client, MemHandle mh, uintptr_t addr) {
+Status UbClientTransport::UnregOneHandle(HixlClientHandle client, MemHandle mh, uintptr_t addr) {
   if (mh == nullptr) {
     return SUCCESS;
   }
@@ -534,7 +534,7 @@ Status UbClientHandler::UnregOneHandle(HixlClientHandle client, MemHandle mh, ui
   return SUCCESS;
 }
 
-void UbClientHandler::EraseMemHandle(MemHandle mh) {
+void UbClientTransport::EraseMemHandle(MemHandle mh) {
   for (auto &[ct, handles] : mem_handles_) {
     (void)ct;
     auto mh_it = std::find(handles.begin(), handles.end(), mh);
@@ -545,7 +545,7 @@ void UbClientHandler::EraseMemHandle(MemHandle mh) {
   }
 }
 
-Status UbClientHandler::RegisterMem(const MemHandleInfo &mem_info) {
+Status UbClientTransport::RegisterMem(const MemHandleInfo &mem_info) {
   const auto &mem = mem_info.mem;
   const auto type = mem_info.type;
   CommMem hccl_mem{};
@@ -585,7 +585,7 @@ Status UbClientHandler::RegisterMem(const MemHandleInfo &mem_info) {
   return SUCCESS;
 }
 
-Status UbClientHandler::DeregisterMem(MemHandle mem_handle) {
+Status UbClientTransport::DeregisterMem(MemHandle mem_handle) {
   std::scoped_lock lock(handle_mutex_, mem_handle_mutex_, local_seg_mutex_);
   auto handle_it = handle_to_mem_record_.find(mem_handle);
   if (handle_it == handle_to_mem_record_.end()) {
@@ -609,7 +609,7 @@ Status UbClientHandler::DeregisterMem(MemHandle mem_handle) {
     record.handles.erase(client);
   }
   HIXL_CHK_BOOL_RET_STATUS(first_err == SUCCESS, first_err,
-                           "[UbClientHandler] DeregisterMem partial failure, mem_handle:%p, addr:0x%lx, "
+                           "[UbClientTransport] DeregisterMem partial failure, mem_handle:%p, addr:0x%lx, "
                            "len:%lu bytes, remaining_comm_types:%zu",
                            mem_handle, record.addr, record.len, record.handles.size());
   RemoveLocalRange(record.addr, record.len, record.type);
@@ -617,15 +617,15 @@ Status UbClientHandler::DeregisterMem(MemHandle mem_handle) {
   return SUCCESS;
 }
 
-Status UbClientHandler::SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &descs, bool is_get,
-                                           uint32_t timeout_ms, bool is_async, TransferReq &req) {
+Status UbClientTransport::SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &descs, bool is_get,
+                                             uint32_t timeout_ms, bool is_async, TransferReq &req) {
   HixlClientHandle handle = nullptr;
   {
     std::lock_guard<std::mutex> lock(handle_mutex_);
     auto it = handles_.find(type);
     HIXL_CHK_BOOL_RET_STATUS(
         it != handles_.end(), FAILED,
-        "[UbClientHandler] Requested communication type:%s is unavailable, available communication types:%s, "
+        "[UbClientTransport] Requested communication type:%s is unavailable, available communication types:%s, "
         "local_engine:%s, remote_engine:%s",
         CommTypeToString(type), BuildAvailableCommTypes(handles_).c_str(), local_engine_.c_str(),
         remote_engine_.c_str());
@@ -652,26 +652,26 @@ Status UbClientHandler::SubmitDescsForType(CommType type, const std::vector<Tran
                 : HixlCSClientBatchPutSync(handle, list_num, hixl_descs.data(), timeout_ms);
 }
 
-Status UbClientHandler::CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status) {
+Status UbClientTransport::CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status) {
   HixlClientHandle handle = nullptr;
   {
     std::lock_guard<std::mutex> lock(handle_mutex_);
     auto it = handles_.find(sub.type);
     HIXL_CHK_BOOL_RET_STATUS(it != handles_.end(), FAILED,
-                             "[UbClientHandler] Requested communication type:%s is unavailable, "
+                             "[UbClientTransport] Requested communication type:%s is unavailable, "
                              "local_engine:%s, remote_engine:%s",
                              CommTypeToString(sub.type), local_engine_.c_str(), remote_engine_.c_str());
     handle = it->second;
   }
   HixlCompleteStatus cs = HIXL_COMPLETE_STATUS_WAITING;
   HIXL_CHK_STATUS_RET(HixlCSClientQueryCompleteStatus(handle, sub.req, &cs),
-                      "[UbClientHandler] query complete status failed, handle:%p", sub.req);
+                      "[UbClientTransport] query complete status failed, handle:%p", sub.req);
   sub_status = ToTransferStatus(cs);
   return SUCCESS;
 }
 
-Status UbClientHandler::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
-                                      TransferReq &req) {
+Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
+                                        TransferReq &req) {
   std::map<CommType, std::vector<TransferOpDesc>> table;
   HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table));
   if (lazy_mode_) {
@@ -691,19 +691,19 @@ Status UbClientHandler::TransferAsync(const std::vector<TransferOpDesc> &op_desc
     SubReq sub{};
     sub.type = type;
     HIXL_CHK_STATUS_RET(SubmitDescsForType(type, descs, (operation != WRITE), 0U, true, sub.req),
-                        "[UbClientHandler] async submit failed for type:%s", CommTypeToString(type));
+                        "[UbClientTransport] async submit failed for type:%s", CommTypeToString(type));
     sub_reqs.push_back(sub);
   }
   HIXL_CHK_BOOL_RET_STATUS(!sub_reqs.empty(), PARAM_INVALID,
-                           "[UbClientHandler] SubmitAsync failed, no sub request "
+                           "[UbClientTransport] SubmitAsync failed, no sub request "
                            "submitted");
   req = sub_reqs[0].req;
   async_workers_[req] = std::move(sub_reqs);
   return SUCCESS;
 }
 
-Status UbClientHandler::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
-                                     uint32_t timeout_ms) {
+Status UbClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
+                                       uint32_t timeout_ms) {
   std::map<CommType, std::vector<TransferOpDesc>> table;
   HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table));
 
@@ -729,16 +729,16 @@ Status UbClientHandler::TransferSync(const std::vector<TransferOpDesc> &op_descs
   return SUCCESS;
 }
 
-Status UbClientHandler::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
+Status UbClientTransport::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
   std::lock_guard<std::mutex> ch_lock(complete_handles_mutex_);
   if (async_workers_.empty()) {
-    HIXL_LOGE(FAILED, "[UbClientHandler] GetTransferStatus failed, no transfer tasks in progress, req:%p", req);
+    HIXL_LOGE(FAILED, "[UbClientTransport] GetTransferStatus failed, no transfer tasks in progress, req:%p", req);
     status = TransferStatus::FAILED;
     return FAILED;
   }
   auto it = async_workers_.find(req);
   if (it == async_workers_.end()) {
-    HIXL_LOGE(PARAM_INVALID, "[UbClientHandler] GetTransferStatus failed, invalid req:%p", req);
+    HIXL_LOGE(PARAM_INVALID, "[UbClientTransport] GetTransferStatus failed, invalid req:%p", req);
     status = TransferStatus::FAILED;
     return PARAM_INVALID;
   }
@@ -762,7 +762,7 @@ Status UbClientHandler::GetTransferStatus(const TransferReq &req, TransferStatus
     }
     if (sub_status != TransferStatus::COMPLETED) {
       status = sub_status;
-      HIXL_LOGE(FAILED, "UbClientHandler GetTransferStatus failed, sub status:%d, req:%p",
+      HIXL_LOGE(FAILED, "UbClientTransport GetTransferStatus failed, sub status:%d, req:%p",
                 static_cast<int32_t>(sub_status), req);
       async_workers_.erase(it);
       return SUCCESS;
@@ -772,15 +772,15 @@ Status UbClientHandler::GetTransferStatus(const TransferReq &req, TransferStatus
 
   status = all_complete ? TransferStatus::COMPLETED : TransferStatus::WAITING;
   if (all_complete) {
-    HIXL_LOGI("UbClientHandler GetTransferStatus completed, req:%p", req);
+    HIXL_LOGI("UbClientTransport GetTransferStatus completed, req:%p", req);
     async_workers_.erase(it);
   } else {
-    HIXL_LOGI("UbClientHandler GetTransferStatus waiting, req:%p", req);
+    HIXL_LOGI("UbClientTransport GetTransferStatus waiting, req:%p", req);
   }
   return SUCCESS;
 }
 
-Status UbClientHandler::Finalize() {
+Status UbClientTransport::Finalize() {
   {
     // 传输记账复位与并发 GetTransferStatus/TransferSync 同斥
     std::scoped_lock lock(complete_handles_mutex_, sync_submit_mutex_);
@@ -807,7 +807,7 @@ Status UbClientHandler::Finalize() {
   return SUCCESS;
 }
 
-void UbClientHandler::Dump(const char *reason, DumpLogLevel level) const {
+void UbClientTransport::Dump(const char *reason, DumpLogLevel level) const {
   struct DumpLink {
     CommType type;
     HixlClientHandle handle;
@@ -855,8 +855,8 @@ void UbClientHandler::Dump(const char *reason, DumpLogLevel level) const {
   }
 }
 
-Status UbClientHandler::ClassifyTransfers(const std::vector<TransferOpDesc> &op_descs,
-                                          std::map<CommType, std::vector<TransferOpDesc>> &table) const {
+Status UbClientTransport::ClassifyTransfers(const std::vector<TransferOpDesc> &op_descs,
+                                            std::map<CommType, std::vector<TransferOpDesc>> &table) const {
   for (const auto &op : op_descs) {
     uint64_t local_end = 0U;
     uint64_t remote_end = 0U;
@@ -887,8 +887,8 @@ Status UbClientHandler::ClassifyTransfers(const std::vector<TransferOpDesc> &op_
   return SUCCESS;
 }
 
-Status UbClientHandler::GetMemType(const std::vector<SegmentPtr> &segments, uintptr_t addr, size_t len,
-                                   MemType &mem_type) const {
+Status UbClientTransport::GetMemType(const std::vector<SegmentPtr> &segments, uintptr_t addr, size_t len,
+                                     MemType &mem_type) const {
   for (const auto &seg : segments) {
     if (seg->Contains(addr, addr + len)) {
       mem_type = seg->GetMemType();

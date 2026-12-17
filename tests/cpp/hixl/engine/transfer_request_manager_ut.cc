@@ -45,7 +45,7 @@ extern "C" void *__wrap__Znwm(size_t size) {
 
 namespace hixl {
 namespace {
-class RequestIdHandler : public IClientHandler {
+class RequestIdTransport : public IClientTransport {
  public:
   Status Connect(uint32_t) override {
     return SUCCESS;
@@ -103,7 +103,7 @@ std::shared_ptr<HixlClient> MakeIdClient() {
   ClientConfig config{};
   config.remote_engine = "127.0.0.1:26300";
   auto client = std::make_shared<HixlClient>("127.0.0.1", 26300, config);
-  client->client_handler_ = std::make_unique<RequestIdHandler>();
+  client->client_transport_ = std::make_unique<RequestIdTransport>();
   client->is_connected_ = true;
   return client;
 }
@@ -204,63 +204,63 @@ TEST_F(ClientRequestIdTest, IdExhaustionDoesNotSubmitBackend) {
   auto other = MakeIdClient();
   const auto old_id = SubmitId(*client);
   const auto other_id = SubmitId(*other);
-  auto &handler = static_cast<RequestIdHandler &>(*client->client_handler_);
-  auto &other_handler = static_cast<RequestIdHandler &>(*other->client_handler_);
+  auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
+  auto &other_transport = static_cast<RequestIdTransport &>(*other->client_transport_);
   const auto saved = TransferRequestManager::next_id_.exchange(std::numeric_limits<uintptr_t>::max());
   HIXL_MAKE_GUARD(restore, ([saved]() { TransferRequestManager::next_id_.store(saved); }));
   TransferReq req = old_id;
   EXPECT_EQ(client->TransferAsync({{1, 2, 1}}, READ, {}, req), RESOURCE_EXHAUSTED);
   EXPECT_EQ(req, nullptr);
-  EXPECT_EQ(handler.submit_calls, 1U);
-  EXPECT_EQ(handler.finalize_calls, 0U);
-  EXPECT_EQ(handler.pending_tasks, 1U);
-  EXPECT_EQ(handler.dump_calls, 1U);
+  EXPECT_EQ(transport.submit_calls, 1U);
+  EXPECT_EQ(transport.finalize_calls, 0U);
+  EXPECT_EQ(transport.pending_tasks, 1U);
+  EXPECT_EQ(transport.dump_calls, 1U);
   EXPECT_NE(client->request_manager_.Get(old_id), nullptr);
   EXPECT_TRUE(client->is_connected_);
   EXPECT_FALSE(client->is_finalized_);
   EXPECT_EQ(client->Finalize(), SUCCESS);
-  EXPECT_EQ(handler.finalize_calls, 1U);
-  EXPECT_EQ(handler.pending_tasks, 0U);
+  EXPECT_EQ(transport.finalize_calls, 1U);
+  EXPECT_EQ(transport.pending_tasks, 0U);
   EXPECT_TRUE(client->request_manager_.Empty());
   EXPECT_EQ(client->Finalize(), SUCCESS);
-  EXPECT_EQ(handler.finalize_calls, 1U);
+  EXPECT_EQ(transport.finalize_calls, 1U);
   EXPECT_NE(other->request_manager_.Get(other_id), nullptr);
   EXPECT_TRUE(other->is_connected_);
-  EXPECT_EQ(other_handler.finalize_calls, 0U);
+  EXPECT_EQ(other_transport.finalize_calls, 0U);
   EXPECT_EQ(other->Finalize(), SUCCESS);
 }
 
 TEST_F(ClientRequestIdTest, ReusedBackendHandleGetsNewPublicId) {
   auto client = MakeIdClient();
-  auto &handler = static_cast<RequestIdHandler &>(*client->client_handler_);
+  auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
   const auto first = SubmitId(*client);
-  EXPECT_NE(first, handler.backend_req);
+  EXPECT_NE(first, transport.backend_req);
   EXPECT_TRUE(client->IsBusy());
   TransferStatus status = TransferStatus::FAILED;
   EXPECT_EQ(client->GetTransferStatus(first, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
   EXPECT_NE(client->request_manager_.Get(first), nullptr);
-  handler.query_status = TransferStatus::COMPLETED;
+  transport.query_status = TransferStatus::COMPLETED;
   EXPECT_EQ(client->GetTransferStatus(first, status), SUCCESS);
   EXPECT_EQ(client->request_manager_.Get(first), nullptr);
   EXPECT_FALSE(client->IsBusy());
   const auto second = SubmitId(*client);
   EXPECT_NE(second, first);
   EXPECT_EQ(client->GetTransferStatus(first, status), PARAM_INVALID);
-  EXPECT_EQ(handler.query_calls, 2U);
+  EXPECT_EQ(transport.query_calls, 2U);
   EXPECT_NE(client->request_manager_.Get(second), nullptr);
   EXPECT_EQ(client->GetTransferStatus(second, status), SUCCESS);
-  EXPECT_EQ(handler.query_calls, 3U);
+  EXPECT_EQ(transport.query_calls, 3U);
   EXPECT_EQ(client->Finalize(), SUCCESS);
 }
 
 TEST_F(ClientRequestIdTest, OldEngineCleanupCannotRemoveReusedBackendRequest) {
   HixlEngine engine("127.0.0.1:26200");
   auto client = MakeIdClient();
-  auto &handler = static_cast<RequestIdHandler &>(*client->client_handler_);
+  auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
   auto old_id = SubmitId(*client);
   engine.client_manager_.RegisterTransferReq(old_id, client, nullptr);
-  handler.query_status = TransferStatus::COMPLETED;
+  transport.query_status = TransferStatus::COMPLETED;
   TransferStatus status;
   // Deterministically pause the old Engine query after Client returns, before index removal.
   ASSERT_EQ(client->GetTransferStatus(old_id, status), SUCCESS);
@@ -293,20 +293,20 @@ TEST_F(ClientRequestIdTest, IdsDoNotRestartWhenClientsAreRecreated) {
 
 TEST_F(ClientRequestIdTest, SubmissionFailureDoesNotRegisterOrFinalize) {
   auto client = MakeIdClient();
-  auto &handler = static_cast<RequestIdHandler &>(*client->client_handler_);
-  handler.submit_ret = FAILED;
+  auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
+  transport.submit_ret = FAILED;
   TransferReq req = reinterpret_cast<TransferReq>(0x99);
   EXPECT_EQ(client->TransferAsync({{1, 2, 1}}, READ, {}, req), FAILED);
   EXPECT_EQ(req, nullptr);
   EXPECT_TRUE(client->request_manager_.Empty());
-  EXPECT_EQ(handler.submit_calls, 1U);
-  EXPECT_EQ(handler.finalize_calls, 0U);
+  EXPECT_EQ(transport.submit_calls, 1U);
+  EXPECT_EQ(transport.finalize_calls, 0U);
   EXPECT_EQ(client->Finalize(), SUCCESS);
 }
 
 TEST_F(ClientRequestIdTest, RecordAllocationFailureDoesNotSubmitBackend) {
   auto client = MakeIdClient();
-  auto &handler = static_cast<RequestIdHandler &>(*client->client_handler_);
+  auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
   const auto old_id = SubmitId(*client);
   const std::vector<TransferOpDesc> descs{{1, 2, 1}};
   const TransferArgs args{};
@@ -317,29 +317,29 @@ TEST_F(ClientRequestIdTest, RecordAllocationFailureDoesNotSubmitBackend) {
   g_request_allocations_before_failure = -1;
   EXPECT_EQ(ret, RESOURCE_EXHAUSTED);
   EXPECT_EQ(req, nullptr);
-  EXPECT_EQ(handler.submit_calls, 1U);
-  EXPECT_EQ(handler.finalize_calls, 0U);
-  EXPECT_EQ(handler.pending_tasks, 1U);
+  EXPECT_EQ(transport.submit_calls, 1U);
+  EXPECT_EQ(transport.finalize_calls, 0U);
+  EXPECT_EQ(transport.pending_tasks, 1U);
   EXPECT_NE(client->request_manager_.Get(old_id), nullptr);
   EXPECT_FALSE(client->is_finalized_);
   EXPECT_TRUE(client->is_connected_);
   EXPECT_EQ(client->Finalize(), SUCCESS);
-  EXPECT_EQ(handler.pending_tasks, 0U);
+  EXPECT_EQ(transport.pending_tasks, 0U);
   EXPECT_TRUE(client->request_manager_.Empty());
-  EXPECT_EQ(handler.finalize_calls, 1U);
+  EXPECT_EQ(transport.finalize_calls, 1U);
 }
 
 TEST_F(ClientRequestIdTest, ReservationFailureDoesNotCreatePendingWork) {
   auto client = MakeIdClient();
-  auto &handler = static_cast<RequestIdHandler &>(*client->client_handler_);
+  auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
   const auto saved = TransferRequestManager::next_id_.exchange(std::numeric_limits<uintptr_t>::max());
   HIXL_MAKE_GUARD(restore, ([saved]() { TransferRequestManager::next_id_.store(saved); }));
   TransferReq req = nullptr;
   EXPECT_EQ(client->TransferAsync({{1, 2, 1}}, READ, {}, req), RESOURCE_EXHAUSTED);
   EXPECT_EQ(req, nullptr);
-  EXPECT_EQ(handler.submit_calls, 0U);
-  EXPECT_EQ(handler.pending_tasks, 0U);
-  EXPECT_EQ(handler.finalize_calls, 0U);
+  EXPECT_EQ(transport.submit_calls, 0U);
+  EXPECT_EQ(transport.pending_tasks, 0U);
+  EXPECT_EQ(transport.finalize_calls, 0U);
   EXPECT_TRUE(client->request_manager_.Empty());
   EXPECT_FALSE(client->IsBusy());
   EXPECT_TRUE(client->is_connected_);
@@ -349,31 +349,31 @@ TEST_F(ClientRequestIdTest, ReservationFailureDoesNotCreatePendingWork) {
 
 TEST_F(ClientRequestIdTest, QueryFailureAndEveryTerminalStatusRemoveRecord) {
   auto client = MakeIdClient();
-  auto &handler = static_cast<RequestIdHandler &>(*client->client_handler_);
+  auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
   for (const auto terminal : {TransferStatus::COMPLETED, TransferStatus::FAILED, TransferStatus::TIMEOUT}) {
     auto req = SubmitId(*client);
-    handler.query_status = terminal;
+    transport.query_status = terminal;
     TransferStatus status = TransferStatus::WAITING;
     EXPECT_EQ(client->GetTransferStatus(req, status), SUCCESS);
     EXPECT_EQ(status, terminal);
     EXPECT_EQ(client->request_manager_.Get(req), nullptr);
   }
   auto req = SubmitId(*client);
-  handler.query_ret = FAILED;
+  transport.query_ret = FAILED;
   TransferStatus status;
   EXPECT_EQ(client->GetTransferStatus(req, status), FAILED);
   EXPECT_EQ(client->request_manager_.Get(req), nullptr);
-  const auto calls = handler.query_calls;
+  const auto calls = transport.query_calls;
   EXPECT_EQ(client->GetTransferStatus(req, status), PARAM_INVALID);
   EXPECT_EQ(client->GetTransferStatus(nullptr, status), PARAM_INVALID);
-  EXPECT_EQ(handler.query_calls, calls);
+  EXPECT_EQ(transport.query_calls, calls);
   EXPECT_EQ(status, TransferStatus::FAILED);
   EXPECT_EQ(client->Finalize(), SUCCESS);
 }
 
 TEST_F(ClientRequestIdTest, BusyClientReturnsWaitingWithoutQueryingBackend) {
   auto client = MakeIdClient();
-  auto &handler = static_cast<RequestIdHandler &>(*client->client_handler_);
+  auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
   auto req = SubmitId(*client);
   std::unique_lock<std::mutex> lock(client->mutex_);
   auto query = std::async(std::launch::async, [&]() {
@@ -382,7 +382,7 @@ TEST_F(ClientRequestIdTest, BusyClientReturnsWaitingWithoutQueryingBackend) {
     EXPECT_EQ(status, TransferStatus::WAITING);
   });
   query.get();
-  EXPECT_EQ(handler.query_calls, 0U);
+  EXPECT_EQ(transport.query_calls, 0U);
   lock.unlock();
   EXPECT_NE(client->request_manager_.Get(req), nullptr);
   EXPECT_EQ(client->Finalize(), SUCCESS);

@@ -57,7 +57,7 @@ Hixl::Initialize / AdxlEngine::Initialize / HixlTransferEngine::Initialize
   -> Connect(remote)
        HixlClient fetches the peer endpoint_list on the control plane
        EndpointMatcher::MatchEndpoints selects one or more pairs
-       ClientHandlerFactory converts EndpointConfig to EndpointDesc
+       ClientTransportFactory converts EndpointConfig to EndpointDesc
        HixlCSClientCreate creates the real transfer endpoint
 ```
 
@@ -534,7 +534,7 @@ HixlClient::Initialize
   Send kGetEndpointInfoReq
   The peer serializes data_endpoint_config_list_ as JSON and sends it back
   EndpointMatcher::MatchEndpoints
-  ClientHandlerFactory::Create
+  ClientTransportFactory::Create
     Run EndpointCreate once more, only for the selected edges
 HixlClient::Connect
   HixlCSClientConnect
@@ -546,7 +546,7 @@ Auto-generated ScaleOut and UB CTP both use `superpod_<super_pod_id>` from DCMI 
 
 ### 5.1 Same Instance, and Every ub_ctp Edge on Both Sides Is device
 
-A dedicated rule runs first. If it succeeds, the later table is not used. It requires exactly one pair, both sides `ub_ctp`, and the type D2D. The handler is DIRECT, and the link type is `UB_D2D`. The default V2 result of an empty `protocol_desc` usually takes this path, so device UB is tried before ScaleOut UBoE or UB_RTP. If this pair cannot be formed, continue at 5.2.
+A dedicated rule runs first. If it succeeds, the later table is not used. It requires exactly one pair, both sides `ub_ctp`, and the type D2D. The transport is DIRECT, and the link type is `UB_D2D`. The default V2 result of an empty `protocol_desc` usually takes this path, so device UB is tried before ScaleOut UBoE or UB_RTP. If this pair cannot be formed, continue at 5.2.
 
 How D2D keeps one pair out of many `ub_ctp` edges is in 5.3. `link_priority` matters only here. The default is `PEER2NET`. It does not change the protocol order in 5.2.
 
@@ -554,11 +554,11 @@ How D2D keeps one pair out of many `ub_ctp` edges is in 5.3. `link_priority` mat
 
 Each row of the table is one candidate rule, tried from top to bottom. When that row finds a matching edge on both sides, it stops. Later rows are not examined. If no row matches, `Connect` fails.
 
-The selected link is the `CommType` passed to the handler after the search stops. It is not a function return code, and the row does not create every edge in the list. DIRECT uses only the first edge found on each side. The UB row can keep at most 4 pairs, one for each direction.
+The selected link is the `CommType` passed to the transport after the search stops. It is not a function return code, and the row does not create every edge in the list. DIRECT uses only the first edge found on each side. The UB row can keep at most 4 pairs, one for each direction.
 
 Same instance:
 
-| Order | Required on both sides | handler | Selected link |
+| Order | Required on both sides | transport | Selected link |
 | --- | --- | --- | --- |
 | 1 | `ubmem` and `placement=device` | DIRECT | One `UBMEM` |
 | 2 | A matching `ub_ctp` | UB | At most 4 pairs: D2D, H2D, D2H, and H2H |
@@ -568,9 +568,9 @@ Same instance:
 | 6 | `roce:device` | DIRECT | One `ROCE` |
 | 7 | `roce:host` | DIRECT | One `ROCE` |
 
-A cross-instance link has no first three rows. From high to low it is `uboe:device`, `ub_rtp:device`, `roce:device`, and `roce:host`. Every handler is DIRECT. Across SuperPoDs, ScaleOut comes before RoCE. In the same instance, device UB comes before ScaleOut.
+A cross-instance link has no first three rows. From high to low it is `uboe:device`, `ub_rtp:device`, `roce:device`, and `roce:host`. Every transport is DIRECT. Across SuperPoDs, ScaleOut comes before RoCE. In the same instance, device UB comes before ScaleOut.
 
-When `num_workers > 1`, both DIRECT and UB switch to the matching multi-channel handler. ubmem still uses the single-channel Direct handler even when the worker count is greater than 1.
+When `num_workers > 1`, both DIRECT and UB switch to the matching multi-channel transport. ubmem still uses the single-channel Direct transport even when the worker count is greater than 1.
 
 ### 5.3 How a UB Group Is Paired
 
@@ -588,7 +588,7 @@ UB accepts only `protocol == ub_ctp`. The remote index is `MatchKey`, with field
 
 ### 5.4 Create the Client Endpoint After Selection
 
-The selected `EndpointConfig` becomes an `EndpointDesc` inside the handler:
+The selected `EndpointConfig` becomes an `EndpointDesc` inside the transport:
 
 | Field | Conversion |
 | --- | --- |
@@ -598,7 +598,7 @@ The selected `EndpointConfig` becomes an `EndpointDesc` inside the handler:
 | `hccs`, and numeric `ubmem` | `comm_id` is parsed as a device id |
 | `ub_ctp` and `ub_rtp` | `comm_id` is parsed as an EID |
 
-A single-channel `DirectClientHandler` calls `HixlCSClientCreate` once for this pair. When `num_workers` is greater than 1 and the type is not `ubmem`, `DirectMultiChannelHandler` creates one client for each `num_workers`. A UB handler creates once for each `CommType`. `HixlCSClient::InitBaseClient` runs `Endpoint::Initialize` again on the selected local edge. The log is again `EndpointCreate start`. This is the client endpoint used for the link. It is not the same object as the endpoints created for listening during initialization.
+A single-channel `DirectClientTransport` calls `HixlCSClientCreate` once for this pair. When `num_workers` is greater than 1 and the type is not `ubmem`, `DirectMultiChannelTransport` creates one client for each `num_workers`. A UB transport creates once for each `CommType`. `HixlCSClient::InitBaseClient` runs `Endpoint::Initialize` again on the selected local edge. The log is again `EndpointCreate start`. This is the client endpoint used for the link. It is not the same object as the endpoints created for listening during initialization.
 
 After `HixlClient::Initialize` returns, `HixlClient::Connect` calls `HixlCSClientConnect` to finish the link. UB lazy mode does not connect at this step. It defers `HixlCSClientConnect` until transfer.
 
@@ -617,7 +617,7 @@ When generation or edge selection changes, update the code first, then update th
 | ScaleOut edges | Section 4.2 | `GenAutoScaleOutEndpoints` and `GenDefaultUbg/UboeEndpointConfig` in `endpoint_generator_v2.cc` |
 | UB CTP topo, NPUs, rootinfo, and edges | Section 4.3 | `local_comm_res_generator_v1.cc` and `rootinfo_builder_generator_v1.cc` |
 | Host RoCE, ubmem, and filtering | Section 4.4 | `host_roce_endpoint_generator.cc`, `AppendRequestedUbMemEndpoint`, and `FilterEndpointsByProtocolDescList` |
-| Edge selection and endpoint creation | Section 5 | `endpoint_matcher.cc`, `hixl_client.cc`, and `client_handler_factory.cc` |
+| Edge selection and endpoint creation | Section 5 | `endpoint_matcher.cc`, `hixl_client.cc`, and `client_transport_factory.cc` |
 
 ---
 

@@ -8,27 +8,27 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_CONFIG_HELPER_H_
-#define CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_CONFIG_HELPER_H_
+#ifndef CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_CONFIG_HELPER_H_
+#define CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_CONFIG_HELPER_H_
 
 #include <string>
 
 #include "common/hixl_checker.h"
 #include "common/hixl_inner_types.h"
 #include "cs/hixl_cs.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport_factory.h"
 #include "engine/endpoint_generator/endpoint_generator.h"
 #include "hixl_options.h"
 
 namespace hixl {
 
-class ClientHandlerConfigHelper {
+class ClientTransportConfigHelper {
  public:
-  static std::string BuildGlobalResourceConfig(const HandlerCreateArgs &args) {
+  static std::string BuildGlobalResourceConfig(const TransportSessionArgs &args) {
     return SerializeGlobalResourceConfigForClient(args.global_config, args.rdma_tc, args.rdma_sl);
   }
 
-  static Status FillClientDesc(const HandlerCreateArgs &args, const EndpointPair &pair, EndpointDesc &local_endpoint,
+  static Status FillClientDesc(const TransportSessionArgs &args, const EndpointPair &pair, EndpointDesc &local_endpoint,
                                EndpointDesc &remote_endpoint, HixlClientDesc &desc) {
     HIXL_CHK_STATUS_RET(EndpointGenerator::ConvertToEndpointDesc(pair.local, local_endpoint),
                         "ConvertToEndpointDesc failed for local endpoint");
@@ -46,4 +46,4 @@ class ClientHandlerConfigHelper {
 
 }  // namespace hixl
 
-#endif  // CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_CONFIG_HELPER_H_
+#endif  // CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_CONFIG_HELPER_H_

@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_H_
-#define CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_H_
+#ifndef CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_H_
+#define CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_H_
 
 #include <cstdint>
 #include <string>
@@ -33,17 +33,22 @@ inline TransferStatus ToTransferStatus(HixlCompleteStatus cs) {
   }
 }
 
-class IClientHandler {
+class IClientTransport {
  public:
-  virtual ~IClientHandler() = default;
+  virtual ~IClientTransport() = default;
 
   virtual Status Connect(uint32_t timeout_ms) = 0;
   // Whether the leaf currently holds a connected link, as far as the leaf can tell: it mirrors the result of
   // its last Connect/Disconnect. The route layer consults it before trusting its own connected flag, so a
-  // link that went down behind the route layer is reconnected. A handler that does not implement it counts
+  // link that went down behind the route layer is reconnected. A transport that does not implement it counts
   // as not connected, which only costs an idempotent Connect.
   virtual bool IsConnected() const {
     return false;
+  }
+  // Reconnects DOWN routes this transport owns whose probe is due. A leaf transport owns no routes and succeeds
+  // without doing anything; only a routing transport overrides it.
+  virtual Status RecoverRoutes() {
+    return SUCCESS;
   }
   // 只拆传输通道（hcomm channel 句柄），endpoint 与已注册内存保留；之后可再次 Connect。
   virtual Status Disconnect() = 0;
@@ -63,4 +68,4 @@ class IClientHandler {
 
 }  // namespace hixl
 
-#endif  // CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_HANDLER_H_
+#endif  // CANN_HIXL_SRC_HIXL_ENGINE_CLIENT_TRANSPORT_H_

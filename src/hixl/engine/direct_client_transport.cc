@@ -8,23 +8,23 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "engine/direct_client_handler.h"
+#include "engine/direct_client_transport.h"
 #include <algorithm>
 #include "cs/hixl_cs_inner.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/transfer_config.h"
 #include "common/hixl_utils.h"
-#include "engine/client_handler_config_helper.h"
+#include "engine/client_transport_config_helper.h"
 #include "engine/endpoint_generator/endpoint_generator.h"
 
 namespace hixl {
-DirectClientHandler::DirectClientHandler(HixlClientHandle handle, const std::string &local_engine,
-                                         const std::string &remote_engine, const EndpointPair &pair)
+DirectClientTransport::DirectClientTransport(HixlClientHandle handle, const std::string &local_engine,
+                                             const std::string &remote_engine, const EndpointPair &pair)
     : handle_(handle), local_engine_(local_engine), remote_engine_(remote_engine), pair_(pair) {}
 
-Status DirectClientHandler::Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
-                                   std::unique_ptr<DirectClientHandler> &out) {
+Status DirectClientTransport::Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                                     std::unique_ptr<DirectClientTransport> &out) {
   const auto &pair = spec.pairs[0];
   // HCCS and fabric mem both drive a fixed-size queue whose depth is bounded by
   // kMaxFixedQueueTransferCountPerBatch, so the per-batch descriptor count must stay inside that budget.
@@ -47,37 +47,37 @@ Status DirectClientHandler::Create(const HandlerCreateArgs &args, const HandlerS
   desc.sl = args.rdma_sl.value_or(kRdmaServiceLevel);
   HixlClientHandle handle = nullptr;
   HixlClientConfig config{};
-  const std::string global_resource_config = ClientHandlerConfigHelper::BuildGlobalResourceConfig(args);
+  const std::string global_resource_config = ClientTransportConfigHelper::BuildGlobalResourceConfig(args);
   if (!global_resource_config.empty()) {
     config.global_resource_config = global_resource_config.c_str();
   }
   HIXL_CHK_STATUS_RET(HixlCSClientCreate(&desc, &config, &handle), "HixlCSClientCreate failed for type %s",
                       CommTypeToString(pair.type));
-  out = MakeUnique<DirectClientHandler>(handle, args.local_engine, args.remote_engine, pair);
-  HIXL_CHECK_NOTNULL(out, "DirectClientHandler create failed");
+  out = MakeUnique<DirectClientTransport>(handle, args.local_engine, args.remote_engine, pair);
+  HIXL_CHECK_NOTNULL(out, "DirectClientTransport create failed");
   return SUCCESS;
 }
 
-Status DirectClientHandler::Connect(uint32_t timeout_ms) {
+Status DirectClientTransport::Connect(uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (is_connected_) {
-    HIXL_LOGW("DirectClientHandler already connected");
+    HIXL_LOGW("DirectClientTransport already connected");
     return ALREADY_CONNECTED;
   }
   Status ret = static_cast<Status>(HixlCSClientConnect(handle_, timeout_ms));
   if (ret == SUCCESS) {
     is_connected_ = true;
   } else {
-    HIXL_LOGE(ret, "DirectClientHandler connect failed, ret: %d", ret);
+    HIXL_LOGE(ret, "DirectClientTransport connect failed, ret: %d", ret);
   }
   return ret;
 }
 
-bool DirectClientHandler::IsConnected() const {
+bool DirectClientTransport::IsConnected() const {
   return is_connected_;
 }
 
-Status DirectClientHandler::Disconnect() {
+Status DirectClientTransport::Disconnect() {
   std::scoped_lock lock(mutex_, complete_handles_mutex_);
   Status ret = SUCCESS;
   if (is_connected_) {
@@ -90,10 +90,10 @@ Status DirectClientHandler::Disconnect() {
   return ret;
 }
 
-Status DirectClientHandler::RegisterMem(const MemHandleInfo &mem_info) {
+Status DirectClientTransport::RegisterMem(const MemHandleInfo &mem_info) {
   if (mem_info.mem.local_only && (pair_.type == CommType::COMM_TYPE_HCCS || pair_.type == CommType::COMM_TYPE_UBMEM)) {
     HIXL_LOGI(
-        "[DirectClientHandler] Skip client mem registration for hccs/ubmem local_only=true, "
+        "[DirectClientTransport] Skip client mem registration for hccs/ubmem local_only=true, "
         "mem_handle:%p, addr:0x%lx",
         mem_info.mem_handle, mem_info.mem.addr);
     return SUCCESS;
@@ -109,13 +109,13 @@ Status DirectClientHandler::RegisterMem(const MemHandleInfo &mem_info) {
   }
   MemHandle mem_handle = nullptr;
   HIXL_CHK_STATUS_RET(HixlCSClientRegMem(handle_, nullptr, &hccl_mem, &mem_handle),
-                      "DirectClientHandler register memory failed, addr: 0x%lx", mem_info.mem.addr);
+                      "DirectClientTransport register memory failed, addr: 0x%lx", mem_info.mem.addr);
   mem_handles_.push_back(mem_handle);
   handle_to_mem_handle_[mem_info.mem_handle] = mem_handle;
   return SUCCESS;
 }
 
-Status DirectClientHandler::DeregisterMem(MemHandle mem_handle) {
+Status DirectClientTransport::DeregisterMem(MemHandle mem_handle) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = handle_to_mem_handle_.find(mem_handle);
   if (it == handle_to_mem_handle_.end()) {
@@ -132,14 +132,14 @@ Status DirectClientHandler::DeregisterMem(MemHandle mem_handle) {
   return SUCCESS;
 }
 
-Status DirectClientHandler::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
+Status DirectClientTransport::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
   (void)timeout_ms;
   std::lock_guard<std::mutex> lock(mutex_);
   return static_cast<Status>(HixlCSClientImportRemoteMem(handle_, mem_json));
 }
 
-Status DirectClientHandler::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
-                                          TransferReq &req) {
+Status DirectClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
+                                            TransferReq &req) {
   const uint32_t list_num = static_cast<uint32_t>(op_descs.size());
   std::vector<HixlOneSideOpDesc> hixl_descs(list_num);
   for (size_t i = 0; i < list_num; i++) {
@@ -170,8 +170,8 @@ Status DirectClientHandler::TransferAsync(const std::vector<TransferOpDesc> &op_
   return SUCCESS;
 }
 
-Status DirectClientHandler::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
-                                         uint32_t timeout_ms) {
+Status DirectClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
+                                           uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   const uint32_t list_num = static_cast<uint32_t>(op_descs.size());
   std::vector<HixlOneSideOpDesc> hixl_descs(list_num);
@@ -186,17 +186,17 @@ Status DirectClientHandler::TransferSync(const std::vector<TransferOpDesc> &op_d
   return static_cast<Status>(HixlCSClientBatchGetSync(handle_, list_num, hixl_descs.data(), timeout_ms));
 }
 
-Status DirectClientHandler::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
-  // Only the handle table is touched here, so the handler-wide mutex_ stays free for the other operations.
+Status DirectClientTransport::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
+  // Only the handle table is touched here, so the transport-wide mutex_ stays free for the other operations.
   std::lock_guard<std::mutex> lock(complete_handles_mutex_);
   if (complete_handles_.empty()) {
-    HIXL_LOGE(FAILED, "DirectClientHandler GetTransferStatus failed, no transfer tasks in progress, req:%p", req);
+    HIXL_LOGE(FAILED, "DirectClientTransport GetTransferStatus failed, no transfer tasks in progress, req:%p", req);
     status = TransferStatus::FAILED;
     return FAILED;
   }
   auto it = complete_handles_.find(req);
   if (it == complete_handles_.end()) {
-    HIXL_LOGE(PARAM_INVALID, "DirectClientHandler GetTransferStatus failed, invalid req:%p", req);
+    HIXL_LOGE(PARAM_INVALID, "DirectClientTransport GetTransferStatus failed, invalid req:%p", req);
     status = TransferStatus::FAILED;
     return PARAM_INVALID;
   }
@@ -209,19 +209,19 @@ Status DirectClientHandler::GetTransferStatus(const TransferReq &req, TransferSt
   }
   status = ToTransferStatus(cs);
   if (status == TransferStatus::WAITING) {
-    HIXL_LOGD("DirectClientHandler GetTransferStatus waiting, req:%p", req);
+    HIXL_LOGD("DirectClientTransport GetTransferStatus waiting, req:%p", req);
     return SUCCESS;
   }
   if (status == TransferStatus::COMPLETED) {
-    HIXL_LOGI("DirectClientHandler GetTransferStatus completed, req:%p", req);
+    HIXL_LOGI("DirectClientTransport GetTransferStatus completed, req:%p", req);
   } else {
-    HIXL_LOGE(FAILED, "DirectClientHandler GetTransferStatus failed, cs=%d, req:%p", static_cast<int32_t>(cs), req);
+    HIXL_LOGE(FAILED, "DirectClientTransport GetTransferStatus failed, cs=%d, req:%p", static_cast<int32_t>(cs), req);
   }
   complete_handles_.erase(req);
   return SUCCESS;
 }
 
-Status DirectClientHandler::Finalize() {
+Status DirectClientTransport::Finalize() {
   std::scoped_lock lock(mutex_, complete_handles_mutex_);
   complete_handles_.clear();
   for (auto &mh : mem_handles_) {
@@ -239,11 +239,11 @@ Status DirectClientHandler::Finalize() {
   return SUCCESS;
 }
 
-void DirectClientHandler::Dump(const char *reason, DumpLogLevel level) const {
+void DirectClientTransport::Dump(const char *reason, DumpLogLevel level) const {
   std::scoped_lock lock(mutex_, complete_handles_mutex_);
   if (level == DumpLogLevel::ERROR) {
     HIXL_LOGE(FAILED,
-              "[DirectClientHandler] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
+              "[DirectClientTransport] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
               "is_connected:%d, mem_handle_count:%zu, complete_handle_count:%zu, comm_type:%s, "
               "local_endpoint:{%s}, remote_endpoint:{%s}",
               reason, local_engine_.c_str(), remote_engine_.c_str(), handle_, static_cast<int32_t>(is_connected_),
@@ -252,7 +252,7 @@ void DirectClientHandler::Dump(const char *reason, DumpLogLevel level) const {
     return;
   }
   HIXL_EVENT(
-      "[DirectClientHandler] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
+      "[DirectClientTransport] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
       "is_connected:%d, mem_handle_count:%zu, complete_handle_count:%zu, comm_type:%s, "
       "local_endpoint:{%s}, remote_endpoint:{%s}",
       reason, local_engine_.c_str(), remote_engine_.c_str(), handle_, static_cast<int32_t>(is_connected_),

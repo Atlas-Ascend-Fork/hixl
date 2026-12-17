@@ -10,7 +10,7 @@ HCCL直传不支持D2RH。A3 上的 Buffer中转会占HBM，干扰推理。Fabri
 
 ### 假设与待确认
 
-- **批次上限校验挂在哪一层。** 接口文档把FabricMem的 `transfer_config.max_transfer_count_per_batch` 写成 `[1, 1920]`。代码里 `GlobalConfig` 先按全局范围 `[1, 32766]` 解析；`DirectClientHandler` 目前只对HCCS再卡1920。AICPU内核在途RTSQ预算是 `kFabricMemMaxInFlightRtsqTasks = 1920`。若要让文档和实现一致，需要确认是补Handler校验，还是改文档口径。这影响验收和错误码。
+- **批次上限校验挂在哪一层。** 接口文档把FabricMem的 `transfer_config.max_transfer_count_per_batch` 写成 `[1, 1920]`。代码里 `GlobalConfig` 先按全局范围 `[1, 32766]` 解析；`DirectClientTransport` 目前只对HCCS再卡1920。AICPU内核在途RTSQ预算是 `kFabricMemMaxInFlightRtsqTasks = 1920`。若要让文档和实现一致，需要确认是补Transport校验，还是改文档口径。这影响验收和错误码。
 - **进程级VMM归谁管。** 进程内唯一的单例是 `VirtualMemoryManager`（VA池），生命周期跟随进程；endpoint和 `adxl::MallocMem` 分配都只是使用方。`UbMemEndpoint::EndpointCreate` 只负责按首个配置初始化VMM，`EndpointDestroy` 不释放全局VA池，最终由单例析构释放。本端注册表归每个 `UbMemEndpoint` 自己所有，随endpoint销毁而释放。
 
 ## 功能要点
@@ -39,7 +39,7 @@ FabricMem不再是旁路引擎。传输集成层就是 `Endpoint` / `Channel` �
 
 同超节点优先选ubmem，再才是UB组、HCCS、UBOE、UB_RTP、RoCE。跨超节点规则里没有ubmem。所以 `["ubmem","roce:device"]` 的效果是：超内走FabricMem，跨超走Device RoCE。
 
-Handler类型是DIRECT。ubmem始终是Device endpoint；AICPU展开只允许 `num_workers=1`，memcpy展开也保持一个 `DirectClientHandler`。
+Transport类型是DIRECT。ubmem始终是Device endpoint；AICPU展开只允许 `num_workers=1`，memcpy展开也保持一个 `DirectClientTransport`。
 
 ### 模块关系
 
@@ -55,11 +55,11 @@ classDiagram
         +TransferSync()
         +TransferAsync()
     }
-    class ClientHandlerFactory {
+    class ClientTransportFactory {
         +Create()
     }
-    class DirectClientHandler
-    class DirectMultiChannelHandler
+    class DirectClientTransport
+    class DirectMultiChannelTransport
     class HixlCSClient {
         +Connect()
         +RegMem()
@@ -113,10 +113,10 @@ classDiagram
 
     EngineFactory --> HixlEngine : EnableFabricMem 或 ubmem
     HixlEngine --> HixlCSServer
-    HixlEngine --> ClientHandlerFactory
-    ClientHandlerFactory --> DirectClientHandler : 默认
-    ClientHandlerFactory --> DirectMultiChannelHandler : Host 且 workers 大于 1
-    DirectClientHandler --> HixlCSClient
+    HixlEngine --> ClientTransportFactory
+    ClientTransportFactory --> DirectClientTransport : 默认
+    ClientTransportFactory --> DirectMultiChannelTransport : Host 且 workers 大于 1
+    DirectClientTransport --> HixlCSClient
     HixlCSClient --> Endpoint
     Endpoint --> ChannelFactory : creates concrete channel
     Endpoint <|-- UbMemEndpoint
@@ -275,7 +275,7 @@ sequenceDiagram
 
 ### 清理、并发与心跳
 
-`Disconnect` / `Finalize` 走CS原路径：`ClientManager::DestroyClient` → handler `Finalize` → `HixlCSClient::Destroy`。Destroy先 `client_channel_->Destroy()`（device channel先Abort在途句柄并释放notify资源，`UbMemChannel` 先关闭 `UbMemEngine`，再拆channel），随后 `ClearRemoteMemInfo()`，最后 `Endpoint::Finalize`：MemUnreg、`EndpointDestroy`。`EndpointDestroy` 释放本端注册；已import的远端映射由 `UnimportMem`（经 `ClearRemoteMemInfo`）正常释放，`UbMemMemory` 的unmap在endpoint销毁时兜底。传输的slot由channel / engine持有并在completion handle释放时归还；slot上的 `ubmem_stream` 由pool在abort和销毁时释放。
+`Disconnect` / `Finalize` 走CS原路径：`ClientManager::DestroyClient` → transport `Finalize` → `HixlCSClient::Destroy`。Destroy先 `client_channel_->Destroy()`（device channel先Abort在途句柄并释放notify资源，`UbMemChannel` 先关闭 `UbMemEngine`，再拆channel），随后 `ClearRemoteMemInfo()`，最后 `Endpoint::Finalize`：MemUnreg、`EndpointDestroy`。`EndpointDestroy` 释放本端注册；已import的远端映射由 `UnimportMem`（经 `ClearRemoteMemInfo`）正常释放，`UbMemMemory` 的unmap在endpoint销毁时兜底。传输的slot由channel / engine持有并在completion handle释放时归还；slot上的 `ubmem_stream` 由pool在abort和销毁时释放。
 
 对端存活仍靠CS：`auto_connect` 开启时 `ClientManager` 发心跳；失败则DestroyClient。Server用 `EPOLLRDHUP` 和TCP keepalive回收会话。`enable_fabric_mem` 本身不单独拉心跳线程。
 
@@ -331,7 +331,7 @@ Status TransferOneBatch(UbMemEngine &engine, bool is_get, const HixlOneSideOpDes
 - `tests/cpp/hixl/ubmem/ubmem_cs_client_ut.cc`
 - `tests/cpp/hixl/ubmem/ubmem_cs_server_ut.cc`
 - `tests/cpp/hixl/ubmem/ubmem_aicpu_param_ut.cc`
-- `tests/cpp/hixl/engine/client_handler_factory_ut.cc`
+- `tests/cpp/hixl/engine/client_transport_factory_ut.cc`
 - `tests/cpp/hixl/engine/endpoint_generator_ut.cc`
 - `tests/cpp/hixl/engine/hixl_options_unittest.cc`
 - `tests/cpp/hixl/engine/hixl_engine_unittest.cc`
@@ -348,7 +348,7 @@ Status TransferOneBatch(UbMemEngine &engine, bool is_get, const HixlOneSideOpDes
 | Initialize/Finalize配对 | `UbMemEndpoint` / `VirtualMemoryManager` | 每个endpoint成对占/放一个引用；最后一个endpoint销毁才拆全局VA池；本端注册表是per-endpoint的，由endpoint自己释放 |
 | 等价开关 | `HixlOptions::ApplyUbMemEquivalence` | `EnableUseFabricMem=1` 写入 `ubmem`；`task_stream_num` 与 `num_workers` 对齐；AICPU且workers>1返回 `PARAM_INVALID` |
 | Endpoint生成 | `AppendUbMemIfRequested`（V1）/ `AppendRequestedUbMemEndpoint`（V2） | 生成device ubmem；A5（V2）仅当 `protocol_desc` 显式包含ubmem时追加；`enable_aicpu_unfold` 只选择数据面展开方式；可与 `roce:device` 共存；`ubmem:host` 非法 |
-| Handler选择 | `ClientHandlerFactory` | Device保持单client；memcpy展开不切换DirectMultiChannelHandler |
+| Transport选择 | `ClientTransportFactory` | Device保持单client；memcpy展开不切换DirectMultiChannelTransport |
 | 注册/导出/导入 | `UbMemMemory` / `UbMemEndpoint` | 本端export、对端import后 `TranslateRemoteDescs` 改写远端地址；空地址拒绝；重复区间复用handle |
 | 自连判归属 | `UbMemMemory::Import` | 命中本endpoint或本进程的导出记录；伪造handle字节、同handle改va/len都不命中；恒等路径不import、不map，`Finalize` 不unmap；伪造handle的desc仍走import；导出随注册注销而失效 |
 | 描述符编解码 | `EncodeShareHandles` / `DecodeShareHandles` | 往返后va/len/share_handle/mem_type一致；空payload失败 |

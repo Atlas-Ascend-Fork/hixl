@@ -162,7 +162,7 @@ In `.cpp`/`.cc` source files, `#include` directives should be arranged in the fo
 2. C/C++ standard library headers (e.g., `<string>`, `<vector>`, `<cstring>`)
 3. System library headers (e.g., `<unistd.h>`, `<arpa/inet.h>`)
 4. Other third-party library headers (e.g., `securec.h`, `nlohmann/json.hpp`)
-5. Other headers within this project (e.g., `common/hixl_log.h`, `engine/client_handler.h`)
+5. Other headers within this project (e.g., `common/hixl_log.h`, `engine/client_transport.h`)
 
 Placing the corresponding header first surfaces any implicit dependency of the header itself at the earliest opportunity when compiling this translation unit. Arranging the remaining includes from "stable/generic" to "project-specific" clarifies dependency sources and facilitates troubleshooting and trimming.
 

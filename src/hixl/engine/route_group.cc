@@ -20,8 +20,8 @@ namespace hixl {
 namespace {
 Route BuildRoute(const RoutePlan &plan, size_t plan_index, size_t route_count) {
   Route route{};
-  route.key = {plan.protocol, plan.executor_kind == HandlerType::UB ? kUbGroupRail : ""};
-  route.executor_kind = plan.executor_kind;
+  route.key = {plan.protocol, plan.transport_kind == TransportKind::UB ? kUbGroupRail : ""};
+  route.transport_kind = plan.transport_kind;
   route.is_primary = plan_index == 0U;
   route.state = plan_index == 0U ? RouteState::ACTIVE : RouteState::STANDBY;
   for (size_t i = 0U; i < route_count; ++i) {
@@ -33,18 +33,18 @@ Route BuildRoute(const RoutePlan &plan, size_t plan_index, size_t route_count) {
 }
 }  // namespace
 
-Status RouteGroup::Build(const std::vector<RoutePlan> &plans, const HandlerCreateArgs &args,
-                         const RouteGroupConfig &config, const ExecutorFactory &factory,
+Status RouteGroup::Build(const std::vector<RoutePlan> &plans, const TransportSessionArgs &args,
+                         const RouteGroupConfig &config, const TransportFactory &factory,
                          std::unique_ptr<RouteGroup> &out) {
   out.reset();
   HIXL_CHK_BOOL_RET_STATUS(!plans.empty(), PARAM_INVALID, "[RouteGroup] build requires at least one route plan");
   auto group = MakeUnique<RouteGroup>();
   HIXL_CHECK_NOTNULL(group, "[RouteGroup] build failed to allocate route group");
-  // A leaf executor only releases its CS handle in Finalize, so a later route failing to build must not leave the
+  // A leaf transport only releases its CS handle in Finalize, so a later route failing to build must not leave the
   // earlier ones behind.
   HIXL_DISMISSABLE_GUARD(release_built, [&group]() {
     for (Route &built : group->routes_) {
-      (void)built.executor->Finalize();
+      (void)built.transport->Finalize();
     }
   });
   group->config_ = config;
@@ -55,15 +55,15 @@ Status RouteGroup::Build(const std::vector<RoutePlan> &plans, const HandlerCreat
   const size_t route_count = config.failover_enable ? plans.size() : 1U;
   group->routes_.reserve(route_count);
   for (size_t i = 0U; i < route_count; ++i) {
-    const HandlerSpec spec{plans[i].executor_kind, plans[i].pairs};
+    const TransportRouteSpec spec{plans[i].transport_kind, plans[i].pairs};
     Route route = BuildRoute(plans[i], i, route_count);
-    HIXL_CHK_STATUS_RET(factory(args, spec, route.executor),
-                        "[RouteGroup] create executor failed, route:%s, local_engine:%s, remote_engine:%s",
+    HIXL_CHK_STATUS_RET(factory(args, spec, route.transport),
+                        "[RouteGroup] create transport failed, route:%s, local_engine:%s, remote_engine:%s",
                         route.key.ToString().c_str(), args.local_engine.c_str(), args.remote_engine.c_str());
-    HIXL_CHECK_NOTNULL(route.executor, "[RouteGroup] executor factory returned null, route:%s",
+    HIXL_CHECK_NOTNULL(route.transport, "[RouteGroup] transport factory returned null, route:%s",
                        route.key.ToString().c_str());
-    HIXL_EVENT("[RouteGroup] route[%zu] planned, key:%s, handler:%s, state:%s, local_engine:%s, remote_engine:%s", i,
-               route.key.ToString().c_str(), EndpointMatcher::HandlerTypeToString(route.executor_kind),
+    HIXL_EVENT("[RouteGroup] route[%zu] planned, key:%s, transport:%s, state:%s, local_engine:%s, remote_engine:%s", i,
+               route.key.ToString().c_str(), EndpointMatcher::TransportKindToString(route.transport_kind),
                RouteStateToString(route.state), args.local_engine.c_str(), args.remote_engine.c_str());
     group->routes_.push_back(std::move(route));
   }
@@ -105,7 +105,7 @@ bool RouteGroup::HasActiveRoute() const {
 
 Status RouteGroup::ConnectRoute(size_t index, uint32_t timeout_ms) {
   Route &route = routes_[index];
-  Status ret = route.executor->Connect(timeout_ms);
+  Status ret = route.transport->Connect(timeout_ms);
   if (ret == ALREADY_CONNECTED) {
     ret = SUCCESS;
   }
@@ -121,10 +121,10 @@ void RouteGroup::MarkDown(size_t index) {
   const bool was_down = route.state == RouteState::DOWN;
   route.state = RouteState::DOWN;
   route.connected = false;
-  // The executor is torn down: completion handles handed out before this point are no longer trustworthy.
+  // The transport is torn down: completion handles handed out before this point are no longer trustworthy.
   ++route.epoch;
   route.next_probe = std::chrono::steady_clock::now() + std::chrono::seconds(config_.failover_pause_seconds);
-  (void)route.executor->Disconnect();
+  (void)route.transport->Disconnect();
   if (!was_down) {
     HIXL_LOGW("[RouteGroup] route down, key:%s, next_probe_in:%u s", route.key.ToString().c_str(),
               config_.failover_pause_seconds);
@@ -137,7 +137,7 @@ void RouteGroup::MarkDown(size_t index) {
   for (size_t i = 0U; i < routes_.size(); ++i) {
     // Only a standby whose leaf still holds the link may take over: the connected flag alone may be stale.
     if (i != index && routes_[i].state == RouteState::STANDBY && routes_[i].connected &&
-        routes_[i].executor->IsConnected()) {
+        routes_[i].transport->IsConnected()) {
       Promote(i);
       return;
     }
@@ -189,8 +189,8 @@ bool RouteGroup::PlannedActive(size_t index) const {
 
 Status RouteGroup::RecoverRoute(size_t index) {
   Route &route = routes_[index];
-  (void)route.executor->Disconnect();
-  Status ret = route.executor->Connect(connect_timeout_ms_);
+  (void)route.transport->Disconnect();
+  Status ret = route.transport->Connect(connect_timeout_ms_);
   if (ret == ALREADY_CONNECTED) {
     ret = SUCCESS;
   }
@@ -294,7 +294,7 @@ size_t RouteGroup::ConnectStandby(uint32_t timeout_ms) {
 void RouteGroup::DisconnectConnected() {
   for (Route &route : routes_) {
     if (route.connected) {
-      (void)route.executor->Disconnect();
+      (void)route.transport->Disconnect();
       route.connected = false;
     }
   }
@@ -302,14 +302,14 @@ void RouteGroup::DisconnectConnected() {
 
 Status RouteGroup::RegisterMemAll(const MemHandleInfo &mem_info) {
   for (size_t i = 0U; i < routes_.size(); ++i) {
-    const Status ret = routes_[i].executor->RegisterMem(mem_info);
+    const Status ret = routes_[i].transport->RegisterMem(mem_info);
     if (ret == SUCCESS) {
       continue;
     }
     // Undo the routes that already recorded this memory so the registration can be retried as a whole. The route
     // that just rejected it holds no registration: rolling it back would only mask ret with a deregister error.
     for (size_t j = 0U; j < i; ++j) {
-      const Status rollback = routes_[j].executor->DeregisterMem(mem_info.mem_handle);
+      const Status rollback = routes_[j].transport->DeregisterMem(mem_info.mem_handle);
       if (rollback != SUCCESS) {
         HIXL_LOGW("[RouteGroup] rollback of registered memory failed, ret:%d, key:%s, mem_handle:%p", rollback,
                   routes_[j].key.ToString().c_str(), mem_info.mem_handle);
@@ -325,10 +325,10 @@ Status RouteGroup::ImportMemAll(const std::string &mem_json, uint32_t timeout_ms
   for (Route &route : routes_) {
     // A DIRECT standby pulls the whole peer table in the CS layer when it connects, so its import waits for
     // that. A UB standby keeps its own copy of the table and must see every import, connected or not.
-    if (!route.connected && route.executor_kind != HandlerType::UB) {
+    if (!route.connected && route.transport_kind != TransportKind::UB) {
       continue;
     }
-    const Status ret = route.executor->ImportRemoteMem(mem_json, timeout_ms);
+    const Status ret = route.transport->ImportRemoteMem(mem_json, timeout_ms);
     if (ret != SUCCESS && first_error == SUCCESS) {
       first_error = ret;
     }
@@ -340,7 +340,7 @@ Status RouteGroup::DeregisterMemAll(MemHandle mem_handle) {
   // Deregister every route even if one fails, so the routes do not drift apart; report the first error.
   Status first_error = SUCCESS;
   for (size_t i = 0U; i < routes_.size(); ++i) {
-    const Status ret = routes_[i].executor->DeregisterMem(mem_handle);
+    const Status ret = routes_[i].transport->DeregisterMem(mem_handle);
     if (ret != SUCCESS) {
       HIXL_LOGE(ret, "[RouteGroup] deregister memory failed, key:%s, mem_handle:%p", routes_[i].key.ToString().c_str(),
                 mem_handle);
@@ -358,7 +358,7 @@ Status RouteGroup::DisconnectAll() {
     if (!route.connected) {
       continue;
     }
-    const Status ret = route.executor->Disconnect();
+    const Status ret = route.transport->Disconnect();
     route.connected = false;
     if (ret != SUCCESS && first_error == SUCCESS) {
       first_error = ret;
@@ -371,7 +371,7 @@ Status RouteGroup::DisconnectAll() {
 Status RouteGroup::FinalizeAll() {
   Status first_error = SUCCESS;
   for (Route &route : routes_) {
-    const Status ret = route.executor->Finalize();
+    const Status ret = route.transport->Finalize();
     route.connected = false;
     if (ret != SUCCESS && first_error == SUCCESS) {
       first_error = ret;
@@ -396,7 +396,7 @@ void RouteGroup::DumpAll(const char *reason, DumpLogLevel level) const {
           reason, local_engine_.c_str(), remote_engine_.c_str(), i, routes_.size(), route.key.ToString().c_str(),
           RouteStateToString(route.state), static_cast<int32_t>(route.connected));
     }
-    route.executor->Dump(reason, level);
+    route.transport->Dump(reason, level);
   }
 }
 

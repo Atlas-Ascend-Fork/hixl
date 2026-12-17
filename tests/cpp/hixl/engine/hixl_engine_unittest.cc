@@ -38,12 +38,12 @@
 #include "engine/endpoint_test_utils.h"
 #define private public
 #include "engine/hixl_engine.h"
-#include "engine/direct_client_handler.h"
-#include "engine/ub_client_handler.h"
+#include "engine/direct_client_transport.h"
+#include "engine/ub_client_transport.h"
 #include "cs/hixl_cs_server.h"
-#include "engine/routing_client_handler.h"
+#include "engine/routing_client_transport.h"
 #undef private
-#include "engine/client_handler.h"
+#include "engine/client_transport.h"
 #include "hixl/hixl_types.h"
 #include "engine/engine_factory.h"
 #include "common/ctrl_msg_plugin.h"
@@ -294,7 +294,7 @@ class HixlEngineTest : public ::testing::Test {
     EXPECT_EQ(engine1.Connect("127.0.0.1:26300", kTimeOut), SUCCESS);
   }
 
-  // same_instance: true → 同 net_instance_id → UB handler; false → 不同 → Direct handler
+  // same_instance: true → 同 net_instance_id → UB transport; false → 不同 → Direct transport
   void InitAutoConnectEngines(HixlEngine &engine1, HixlEngine &engine2, int32_t &src, int32_t &dst, MemHandle &handle1,
                               MemHandle &handle2, bool same_instance = false) {
     std::map<AscendString, AscendString> auto_connect_options = options1;
@@ -1542,7 +1542,7 @@ class ErrorCountingSlogStub : public llm::SlogStub {
   uint32_t error_count_{0U};
 };
 
-class MockClientHandler : public IClientHandler, public IRouteRecovery {
+class MockClientTransport : public IClientTransport {
  public:
   Status Connect(uint32_t) override {
     ++connect_calls;
@@ -1624,36 +1624,36 @@ static ClientPtr CreateMockClient() {
   ClientConfig config{};
   config.remote_engine = "127.0.0.1:26300";
   auto client = std::make_shared<HixlClient>("127.0.0.1", 26300, config);
-  auto handler = std::make_unique<MockClientHandler>();
-  client->client_handler_ = std::move(handler);
+  auto transport = std::make_unique<MockClientTransport>();
+  client->client_transport_ = std::move(transport);
   client->is_connected_ = true;
   return client;
 }
 
-static ClientPtr CreateMockClient(std::unique_ptr<MockClientHandler> handler) {
+static ClientPtr CreateMockClient(std::unique_ptr<MockClientTransport> transport) {
   ClientConfig config{};
   config.remote_engine = "127.0.0.1:26300";
   auto client = std::make_shared<HixlClient>("127.0.0.1", 26300, config);
-  client->client_handler_ = std::move(handler);
+  client->client_transport_ = std::move(transport);
   client->is_connected_ = true;
   return client;
 }
 
 static bool ClientHasLocalMem(const ClientPtr &client, MemHandle mem_handle) {
-  if (client == nullptr || client->client_handler_ == nullptr) {
+  if (client == nullptr || client->client_transport_ == nullptr) {
     return false;
   }
-  // HixlClient always holds a RoutingClientHandler; the leaf executor sits on its primary route.
-  IClientHandler *primary = client->client_handler_.get();
-  const auto *routing = dynamic_cast<const RoutingClientHandler *>(primary);
+  // HixlClient always holds a RoutingClientTransport; the leaf transport sits on its primary route.
+  IClientTransport *primary = client->client_transport_.get();
+  const auto *routing = dynamic_cast<const RoutingClientTransport *>(primary);
   if (routing != nullptr) {
-    primary = routing->group_->RouteAt(0U).executor.get();
+    primary = routing->group_->RouteAt(0U).transport.get();
   }
-  auto *direct = dynamic_cast<DirectClientHandler *>(primary);
+  auto *direct = dynamic_cast<DirectClientTransport *>(primary);
   if (direct != nullptr) {
     return direct->handle_to_mem_handle_.count(mem_handle) != 0U;
   }
-  auto *ub = dynamic_cast<UbClientHandler *>(primary);
+  auto *ub = dynamic_cast<UbClientTransport *>(primary);
   if (ub != nullptr) {
     return ub->handle_to_mem_record_.count(mem_handle) != 0U;
   }
@@ -1681,9 +1681,9 @@ static void SetupDisconnectedEngineWithFailedTransferReqs(
   engine.is_initialized_ = true;
   engine.auto_connect_ = true;
   ASSERT_EQ(engine.client_manager_.Initialize(true), SUCCESS);
-  auto handler = std::make_unique<MockClientHandler>();
-  handler->default_ret = FAILED;
-  ctx.client = CreateMockClient(std::move(handler));
+  auto transport = std::make_unique<MockClientTransport>();
+  transport->default_ret = FAILED;
+  ctx.client = CreateMockClient(std::move(transport));
   ctx.req1 = reinterpret_cast<TransferReq>(0x1000);
   ctx.req2 = reinterpret_cast<TransferReq>(0x2000);
   ctx.user_data1 = user_data1;
@@ -1758,25 +1758,25 @@ TEST_F(ClientManagerTest, RecoveryRoundRestoresTheContextCapturedAtInitialize) {
 TEST_F(ClientManagerTest, RecoverClientsRecoversEveryClientRegardlessOfUseCount) {
   ClientManager manager;
   ASSERT_EQ(manager.Initialize(false), SUCCESS);
-  auto idle_handler = std::make_unique<MockClientHandler>();
-  auto *idle_handler_ptr = idle_handler.get();
-  auto idle = CreateMockClient(std::move(idle_handler));
+  auto idle_transport = std::make_unique<MockClientTransport>();
+  auto *idle_transport_ptr = idle_transport.get();
+  auto idle = CreateMockClient(std::move(idle_transport));
   manager.clients_["127.0.0.1:26300"] = idle;
-  auto pinned_handler = std::make_unique<MockClientHandler>();
-  auto *pinned_handler_ptr = pinned_handler.get();
-  auto pinned = CreateMockClient(std::move(pinned_handler));
+  auto pinned_transport = std::make_unique<MockClientTransport>();
+  auto *pinned_transport_ptr = pinned_transport.get();
+  auto pinned = CreateMockClient(std::move(pinned_transport));
   pinned->AcquireUse();
   manager.clients_["127.0.0.1:26301"] = pinned;
 
   manager.RecoverClients();
-  EXPECT_EQ(idle_handler_ptr->recover_calls, 1U);
-  EXPECT_EQ(pinned_handler_ptr->recover_calls, 1U);
+  EXPECT_EQ(idle_transport_ptr->recover_calls, 1U);
+  EXPECT_EQ(pinned_transport_ptr->recover_calls, 1U);
 
   // A failing client is skipped and the round still moves on to the next client.
-  idle_handler_ptr->recover_ret = FAILED;
+  idle_transport_ptr->recover_ret = FAILED;
   manager.RecoverClients();
-  EXPECT_EQ(idle_handler_ptr->recover_calls, 2U);
-  EXPECT_EQ(pinned_handler_ptr->recover_calls, 2U);
+  EXPECT_EQ(idle_transport_ptr->recover_calls, 2U);
+  EXPECT_EQ(pinned_transport_ptr->recover_calls, 2U);
   pinned->ReleaseUse();
   ASSERT_EQ(manager.Finalize(), SUCCESS);
 }
@@ -1800,21 +1800,21 @@ TEST_F(ClientManagerTest, FinalizePropagatesFailureAfterFinalizingAllClients) {
   ClientManager manager;
   ASSERT_EQ(manager.Initialize(false), SUCCESS);
 
-  auto failed_handler = std::make_unique<MockClientHandler>();
-  failed_handler->finalize_ret = FAILED;
-  auto *failed_handler_ptr = failed_handler.get();
-  auto failed_client = CreateMockClient(std::move(failed_handler));
+  auto failed_transport = std::make_unique<MockClientTransport>();
+  failed_transport->finalize_ret = FAILED;
+  auto *failed_transport_ptr = failed_transport.get();
+  auto failed_client = CreateMockClient(std::move(failed_transport));
 
-  auto successful_handler = std::make_unique<MockClientHandler>();
-  auto *successful_handler_ptr = successful_handler.get();
-  auto successful_client = CreateMockClient(std::move(successful_handler));
+  auto successful_transport = std::make_unique<MockClientTransport>();
+  auto *successful_transport_ptr = successful_transport.get();
+  auto successful_client = CreateMockClient(std::move(successful_transport));
 
   manager.clients_["127.0.0.1:26300"] = failed_client;
   manager.clients_["127.0.0.1:26301"] = successful_client;
 
   EXPECT_EQ(manager.Finalize(), FAILED);
-  EXPECT_EQ(failed_handler_ptr->finalize_calls, 1U);
-  EXPECT_EQ(successful_handler_ptr->finalize_calls, 1U);
+  EXPECT_EQ(failed_transport_ptr->finalize_calls, 1U);
+  EXPECT_EQ(successful_transport_ptr->finalize_calls, 1U);
   EXPECT_TRUE(manager.IsEmpty());
 }
 
@@ -1863,15 +1863,15 @@ TEST_F(ClientManagerTest, HeartbeatDestroysClientWithInvalidSocket) {
 
 // A failed push must not dirty the link; a successful retry does.
 TEST_F(ClientManagerTest, FailedRegisterMemKeepsLinkClean) {
-  auto handler = std::make_unique<MockClientHandler>();
-  MockClientHandler *raw_handler = handler.get();
-  raw_handler->register_ret = FAILED;
-  const ClientPtr client = CreateMockClient(std::move(handler));
+  auto transport = std::make_unique<MockClientTransport>();
+  MockClientTransport *raw_transport = transport.get();
+  raw_transport->register_ret = FAILED;
+  const ClientPtr client = CreateMockClient(std::move(transport));
   const MemHandleInfo mem_info{reinterpret_cast<MemHandle>(0x3000), MemDesc{}, MEM_DEVICE};
   EXPECT_EQ(client->RegisterMem({mem_info}), FAILED);
   EXPECT_FALSE(client->local_mem_changed_);
 
-  raw_handler->register_ret = SUCCESS;
+  raw_transport->register_ret = SUCCESS;
   EXPECT_EQ(client->RegisterMem({mem_info}), SUCCESS);
   EXPECT_TRUE(client->local_mem_changed_);
 }
@@ -1896,9 +1896,9 @@ TEST_F(ClientManagerTest, HeartbeatSkipsBusyClient) {
 TEST_F(ClientManagerTest, ImportRemoteMDWhileBusy) {
   ClientManager manager;
   EXPECT_EQ(manager.Initialize(false), SUCCESS);
-  auto handler = std::make_unique<MockClientHandler>();
-  MockClientHandler *raw = handler.get();
-  const ClientPtr client = CreateMockClient(std::move(handler));
+  auto transport = std::make_unique<MockClientTransport>();
+  MockClientTransport *raw = transport.get();
+  const ClientPtr client = CreateMockClient(std::move(transport));
   manager.clients_["127.0.0.1:26300"] = client;
   ClientConfig config{};
   config.remote_engine = "127.0.0.1:26300";
@@ -2080,9 +2080,9 @@ TEST_F(ClientManagerTest, ChannelPoolDisabledNeverEvictsClient) {
 TEST_F(ClientManagerTest, ChannelPoolReserveAfterEvictFinalizeFailureStillRespectsMax) {
   ClientManager manager;
   ASSERT_EQ(manager.Initialize(false, 1U), SUCCESS);
-  auto failed_handler = std::make_unique<MockClientHandler>();
-  failed_handler->finalize_ret = FAILED;
-  manager.clients_["127.0.0.1:26301"] = CreateMockClient(std::move(failed_handler));
+  auto failed_transport = std::make_unique<MockClientTransport>();
+  failed_transport->finalize_ret = FAILED;
+  manager.clients_["127.0.0.1:26301"] = CreateMockClient(std::move(failed_transport));
 
   ClientManager::ClientLock first_lock;
   bool first_reserved = false;
@@ -2255,12 +2255,12 @@ TEST_F(ClientManagerTest, RegisterDuplicateTransferReqRemovesOldOrderNode) {
 TEST(HixlEngineBatchStatusTest, BusyClientReturnsWaitingAndBatchQueriesOtherClients) {
   HixlEngine engine("127.0.0.1:26200");
   ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
-  auto busy_handler = std::make_unique<MockClientHandler>();
-  auto other_handler = std::make_unique<MockClientHandler>();
-  busy_handler->default_status = TransferStatus::COMPLETED;
-  other_handler->default_status = TransferStatus::COMPLETED;
-  auto busy_client = CreateMockClient(std::move(busy_handler));
-  auto other_client = CreateMockClient(std::move(other_handler));
+  auto busy_transport = std::make_unique<MockClientTransport>();
+  auto other_transport = std::make_unique<MockClientTransport>();
+  busy_transport->default_status = TransferStatus::COMPLETED;
+  other_transport->default_status = TransferStatus::COMPLETED;
+  auto busy_client = CreateMockClient(std::move(busy_transport));
+  auto other_client = CreateMockClient(std::move(other_transport));
   const auto busy_req = reinterpret_cast<TransferReq>(0x1000);
   const auto other_req = reinterpret_cast<TransferReq>(0x2000);
   RegisterMockTransferReq(engine, busy_client, busy_req, nullptr);
@@ -2307,12 +2307,12 @@ TEST_F(ClientManagerTest, DestroyClientClearsTransferReqIndex) {
 TEST(HixlEngineBatchStatusTest, ReturnsResultsInSubmitOrderWithUserData) {
   HixlEngine engine("127.0.0.1:26200");
   ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
-  auto handler = std::make_unique<MockClientHandler>();
+  auto transport = std::make_unique<MockClientTransport>();
   TransferReq req1 = reinterpret_cast<TransferReq>(0x1000);
   TransferReq req2 = reinterpret_cast<TransferReq>(0x2000);
-  handler->status_by_req[req1] = TransferStatus::WAITING;
-  handler->status_by_req[req2] = TransferStatus::COMPLETED;
-  auto client = CreateMockClient(std::move(handler));
+  transport->status_by_req[req1] = TransferStatus::WAITING;
+  transport->status_by_req[req2] = TransferStatus::COMPLETED;
+  auto client = CreateMockClient(std::move(transport));
 
   const void *user_data1 = reinterpret_cast<const void *>(0x3000);
   const void *user_data2 = reinterpret_cast<const void *>(0x4000);
@@ -2338,14 +2338,14 @@ TEST(HixlEngineBatchStatusTest, ReturnsResultsInSubmitOrderWithUserData) {
 TEST(HixlEngineBatchStatusTest, SkipWaitingAndMaxQueryCountFilterResults) {
   HixlEngine engine("127.0.0.1:26200");
   ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
-  auto handler = std::make_unique<MockClientHandler>();
+  auto transport = std::make_unique<MockClientTransport>();
   TransferReq waiting_req = reinterpret_cast<TransferReq>(0x1000);
   TransferReq completed_req1 = reinterpret_cast<TransferReq>(0x2000);
   TransferReq completed_req2 = reinterpret_cast<TransferReq>(0x3000);
-  handler->status_by_req[waiting_req] = TransferStatus::WAITING;
-  handler->status_by_req[completed_req1] = TransferStatus::COMPLETED;
-  handler->status_by_req[completed_req2] = TransferStatus::COMPLETED;
-  auto client = CreateMockClient(std::move(handler));
+  transport->status_by_req[waiting_req] = TransferStatus::WAITING;
+  transport->status_by_req[completed_req1] = TransferStatus::COMPLETED;
+  transport->status_by_req[completed_req2] = TransferStatus::COMPLETED;
+  auto client = CreateMockClient(std::move(transport));
 
   const void *waiting_user_data = reinterpret_cast<const void *>(0x4000);
   const void *completed_user_data1 = reinterpret_cast<const void *>(0x5000);
@@ -2375,14 +2375,14 @@ TEST(HixlEngineBatchStatusTest, SkipWaitingAndMaxQueryCountFilterResults) {
 TEST(HixlEngineBatchStatusTest, RequestsBeyondMaxQueryCountAreReportedByTheNextRound) {
   HixlEngine engine("127.0.0.1:26200");
   ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
-  auto handler = std::make_unique<MockClientHandler>();
+  auto transport = std::make_unique<MockClientTransport>();
   const TransferReq first = reinterpret_cast<TransferReq>(0x2000);
   const TransferReq second = reinterpret_cast<TransferReq>(0x3000);
   const TransferReq third = reinterpret_cast<TransferReq>(0x7000);
-  handler->status_by_req[first] = TransferStatus::COMPLETED;
-  handler->status_by_req[second] = TransferStatus::COMPLETED;
-  handler->status_by_req[third] = TransferStatus::COMPLETED;
-  auto client = CreateMockClient(std::move(handler));
+  transport->status_by_req[first] = TransferStatus::COMPLETED;
+  transport->status_by_req[second] = TransferStatus::COMPLETED;
+  transport->status_by_req[third] = TransferStatus::COMPLETED;
+  auto client = CreateMockClient(std::move(transport));
   RegisterMockTransferReq(engine, client, first, nullptr);
   RegisterMockTransferReq(engine, client, second, nullptr);
   RegisterMockTransferReq(engine, client, third, nullptr);
@@ -2414,18 +2414,18 @@ TEST(HixlEngineBatchStatusTest, RequestsBeyondMaxQueryCountAreReportedByTheNextR
 TEST(HixlEngineBatchStatusTest, MaxQueryCountIsSharedByAllClients) {
   HixlEngine engine("127.0.0.1:26200");
   ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
-  auto first_handler = std::make_unique<MockClientHandler>();
+  auto first_transport = std::make_unique<MockClientTransport>();
   const TransferReq first_a = reinterpret_cast<TransferReq>(0x2000);
   const TransferReq first_b = reinterpret_cast<TransferReq>(0x3000);
-  first_handler->status_by_req[first_a] = TransferStatus::COMPLETED;
-  first_handler->status_by_req[first_b] = TransferStatus::COMPLETED;
-  auto first_client = CreateMockClient(std::move(first_handler));
-  auto second_handler = std::make_unique<MockClientHandler>();
+  first_transport->status_by_req[first_a] = TransferStatus::COMPLETED;
+  first_transport->status_by_req[first_b] = TransferStatus::COMPLETED;
+  auto first_client = CreateMockClient(std::move(first_transport));
+  auto second_transport = std::make_unique<MockClientTransport>();
   const TransferReq second_a = reinterpret_cast<TransferReq>(0x7000);
   const TransferReq second_b = reinterpret_cast<TransferReq>(0x8000);
-  second_handler->status_by_req[second_a] = TransferStatus::COMPLETED;
-  second_handler->status_by_req[second_b] = TransferStatus::COMPLETED;
-  auto second_client = CreateMockClient(std::move(second_handler));
+  second_transport->status_by_req[second_a] = TransferStatus::COMPLETED;
+  second_transport->status_by_req[second_b] = TransferStatus::COMPLETED;
+  auto second_client = CreateMockClient(std::move(second_transport));
   RegisterMockTransferReq(engine, first_client, first_a, nullptr);
   RegisterMockTransferReq(engine, first_client, first_b, nullptr);
   RegisterMockTransferReq(engine, second_client, second_a, nullptr);
@@ -2456,16 +2456,16 @@ TEST(HixlEngineBatchStatusTest, MaxQueryCountIsSharedByAllClients) {
 TEST(HixlEngineBatchStatusTest, InterleavedClientsQueryOnlyReportedRequests) {
   HixlEngine engine("127.0.0.1:26200");
   ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
-  auto first_handler = std::make_unique<MockClientHandler>();
+  auto first_transport = std::make_unique<MockClientTransport>();
   const TransferReq a1 = reinterpret_cast<TransferReq>(0x2000);
   const TransferReq a2 = reinterpret_cast<TransferReq>(0x3000);
-  first_handler->status_by_req[a1] = TransferStatus::COMPLETED;
-  first_handler->status_by_req[a2] = TransferStatus::COMPLETED;
-  auto first_client = CreateMockClient(std::move(first_handler));
-  auto second_handler = std::make_unique<MockClientHandler>();
+  first_transport->status_by_req[a1] = TransferStatus::COMPLETED;
+  first_transport->status_by_req[a2] = TransferStatus::COMPLETED;
+  auto first_client = CreateMockClient(std::move(first_transport));
+  auto second_transport = std::make_unique<MockClientTransport>();
   const TransferReq b1 = reinterpret_cast<TransferReq>(0x7000);
-  second_handler->status_by_req[b1] = TransferStatus::COMPLETED;
-  auto second_client = CreateMockClient(std::move(second_handler));
+  second_transport->status_by_req[b1] = TransferStatus::COMPLETED;
+  auto second_client = CreateMockClient(std::move(second_transport));
   // Global order is a1(client1), b1(client2), a2(client1).
   RegisterMockTransferReq(engine, first_client, a1, nullptr);
   RegisterMockTransferReq(engine, second_client, b1, nullptr);
@@ -2592,8 +2592,8 @@ TEST_F(HixlEngineTest, TestAutoConnectExplicitConnectBeforeTransfer) {
   engine2.Finalize();
 }
 
-// auto_connect=1 + Direct handler：先 transfer 再显式 Connect
-// Direct handler 在内部 AutoConnect 时已全量建链，显式 Connect 返回 ALREADY_CONNECTED
+// auto_connect=1 + Direct transport：先 transfer 再显式 Connect
+// Direct transport 在内部 AutoConnect 时已全量建链，显式 Connect 返回 ALREADY_CONNECTED
 TEST_F(HixlEngineTest, TestAutoConnectTransferThenExplicitConnect) {
   HixlEngine engine1("127.0.0.1");
   HixlEngine engine2("127.0.0.1:26300");
@@ -2647,7 +2647,7 @@ TEST_F(HixlEngineTest, TestAutoConnectDoubleConnectReturnsAlreadyConnected) {
   engine2.Finalize();
 }
 
-// auto_connect=1 + 同实例（UB handler）：显式 Connect 后再 transfer
+// auto_connect=1 + 同实例（UB transport）：显式 Connect 后再 transfer
 TEST_F(HixlEngineTest, TestAutoConnectUbExplicitConnectBeforeTransfer) {
   HixlEngine engine1("127.0.0.1");
   HixlEngine engine2("127.0.0.1:26300");
@@ -2667,7 +2667,7 @@ TEST_F(HixlEngineTest, TestAutoConnectUbExplicitConnectBeforeTransfer) {
   engine2.Finalize();
 }
 
-// auto_connect=1 + 同实例（UB handler 1条链路）：先 transfer 再显式 Connect 再 transfer
+// auto_connect=1 + 同实例（UB transport 1条链路）：先 transfer 再显式 Connect 再 transfer
 // 仅 D2D 一条链路，transfer 已建完，显式 Connect 无链路可补 → ALREADY_CONNECTED
 TEST_F(HixlEngineTest, TestAutoConnectUbTransferThenExplicitConnect) {
   HixlEngine engine1("127.0.0.1");
@@ -2691,7 +2691,7 @@ TEST_F(HixlEngineTest, TestAutoConnectUbTransferThenExplicitConnect) {
   engine2.Finalize();
 }
 
-// auto_connect=1 + 同实例（UB handler 4条链路）：先 transfer 再显式 Connect 再 transfer
+// auto_connect=1 + 同实例（UB transport 4条链路）：先 transfer 再显式 Connect 再 transfer
 // client 已存在时，显式 Connect 直接返回 ALREADY_CONNECTED
 TEST_F(HixlEngineTest, TestAutoConnectUb4LinksTransferThenExplicitConnect) {
   HixlEngine engine1("127.0.0.1");
@@ -2720,7 +2720,7 @@ TEST_F(HixlEngineTest, TestAutoConnectUb4LinksTransferThenExplicitConnect) {
   engine2.Finalize();
 }
 
-// auto_connect=1 + 同实例（UB handler）：显式 Connect 两次
+// auto_connect=1 + 同实例（UB transport）：显式 Connect 两次
 // 二次 Connect 返回 ALREADY_CONNECTED
 TEST_F(HixlEngineTest, TestAutoConnectUbDoubleConnect) {
   HixlEngine engine1("127.0.0.1");
@@ -2767,12 +2767,12 @@ TEST_F(HixlEngineTest, DeregisterMemWhileConnectedReturnsSuccess) {
 TEST_F(ClientManagerTest, DeregisterMemInvokesEveryClient) {
   ClientManager manager;
   EXPECT_EQ(manager.Initialize(false), SUCCESS);
-  auto handler_a = std::make_unique<MockClientHandler>();
-  auto handler_b = std::make_unique<MockClientHandler>();
-  MockClientHandler *raw_a = handler_a.get();
-  MockClientHandler *raw_b = handler_b.get();
-  manager.clients_["engine-a"] = CreateMockClient(std::move(handler_a));
-  manager.clients_["engine-b"] = CreateMockClient(std::move(handler_b));
+  auto transport_a = std::make_unique<MockClientTransport>();
+  auto transport_b = std::make_unique<MockClientTransport>();
+  MockClientTransport *raw_a = transport_a.get();
+  MockClientTransport *raw_b = transport_b.get();
+  manager.clients_["engine-a"] = CreateMockClient(std::move(transport_a));
+  manager.clients_["engine-b"] = CreateMockClient(std::move(transport_b));
 
   MemHandle mem_handle = reinterpret_cast<MemHandle>(0x2000);
   EXPECT_EQ(manager.DeregisterMem(mem_handle), SUCCESS);
@@ -2786,13 +2786,13 @@ TEST_F(ClientManagerTest, DeregisterMemInvokesEveryClient) {
 TEST_F(ClientManagerTest, DeregisterMemStopsOnFailure) {
   ClientManager manager;
   EXPECT_EQ(manager.Initialize(false), SUCCESS);
-  auto handler_a = std::make_unique<MockClientHandler>();
-  auto handler_b = std::make_unique<MockClientHandler>();
-  MockClientHandler *raw_a = handler_a.get();
-  MockClientHandler *raw_b = handler_b.get();
+  auto transport_a = std::make_unique<MockClientTransport>();
+  auto transport_b = std::make_unique<MockClientTransport>();
+  MockClientTransport *raw_a = transport_a.get();
+  MockClientTransport *raw_b = transport_b.get();
   raw_a->deregister_ret = FAILED;
-  manager.clients_["engine-a"] = CreateMockClient(std::move(handler_a));
-  manager.clients_["engine-b"] = CreateMockClient(std::move(handler_b));
+  manager.clients_["engine-a"] = CreateMockClient(std::move(transport_a));
+  manager.clients_["engine-b"] = CreateMockClient(std::move(transport_b));
 
   EXPECT_EQ(manager.DeregisterMem(reinterpret_cast<MemHandle>(0x3000)), FAILED);
   EXPECT_EQ(raw_a->deregistered_handles.size(), 1U);
@@ -2804,16 +2804,16 @@ TEST_F(ClientManagerTest, DeregisterMemStopsOnFailure) {
 TEST_F(ClientManagerTest, RegisterMemFailureRollsBackAttemptedClients) {
   ClientManager manager;
   EXPECT_EQ(manager.Initialize(false), SUCCESS);
-  auto handler_a = std::make_unique<MockClientHandler>();
-  auto handler_b = std::make_unique<MockClientHandler>();
-  auto handler_c = std::make_unique<MockClientHandler>();
-  MockClientHandler *raw_a = handler_a.get();
-  MockClientHandler *raw_b = handler_b.get();
-  MockClientHandler *raw_c = handler_c.get();
+  auto transport_a = std::make_unique<MockClientTransport>();
+  auto transport_b = std::make_unique<MockClientTransport>();
+  auto transport_c = std::make_unique<MockClientTransport>();
+  MockClientTransport *raw_a = transport_a.get();
+  MockClientTransport *raw_b = transport_b.get();
+  MockClientTransport *raw_c = transport_c.get();
   raw_b->register_ret = FAILED;
-  manager.clients_["engine-a"] = CreateMockClient(std::move(handler_a));
-  manager.clients_["engine-b"] = CreateMockClient(std::move(handler_b));
-  manager.clients_["engine-c"] = CreateMockClient(std::move(handler_c));
+  manager.clients_["engine-a"] = CreateMockClient(std::move(transport_a));
+  manager.clients_["engine-b"] = CreateMockClient(std::move(transport_b));
+  manager.clients_["engine-c"] = CreateMockClient(std::move(transport_c));
 
   const MemHandleInfo mem_info{reinterpret_cast<MemHandle>(0x3000), MemDesc{}, MEM_DEVICE};
   EXPECT_EQ(manager.RegisterMem(mem_info), FAILED);
@@ -2826,16 +2826,16 @@ TEST_F(ClientManagerTest, RegisterMemFailureRollsBackAttemptedClients) {
   EXPECT_EQ(manager.Finalize(), SUCCESS);
 }
 
-TEST(HixlClientDeregisterTest, DeregisterMemWithoutHandlerSucceeds) {
+TEST(HixlClientDeregisterTest, DeregisterMemWithoutTransportSucceeds) {
   ClientConfig config{};
   HixlClient client("127.0.0.1", 26300, config);
   EXPECT_EQ(client.DeregisterMem(reinterpret_cast<MemHandle>(0x1000)), SUCCESS);
 }
 
-TEST(HixlClientDeregisterTest, DeregisterMemPropagatesHandlerError) {
-  auto handler = std::make_unique<MockClientHandler>();
-  handler->deregister_ret = FAILED;
-  ClientPtr client = CreateMockClient(std::move(handler));
+TEST(HixlClientDeregisterTest, DeregisterMemPropagatesTransportError) {
+  auto transport = std::make_unique<MockClientTransport>();
+  transport->deregister_ret = FAILED;
+  ClientPtr client = CreateMockClient(std::move(transport));
   EXPECT_EQ(client->DeregisterMem(reinterpret_cast<MemHandle>(0x1000)), FAILED);
 }
 
@@ -3279,17 +3279,17 @@ static ClientPtr InjectClient(HixlEngine &engine, const std::string &remote_engi
   return client;
 }
 
-// Injects a live link synced with `baseline` and gives it a mock transport. `handler` keeps pointing
+// Injects a live link synced with `baseline` and gives it a mock transport. `transport` keeps pointing
 // at the mock after the unique_ptr is moved into the link.
 static ClientPtr InjectLiveLink(HixlEngine &engine, const std::string &remote_engine, const CtrlMsgPlugin &listener,
-                                uint16_t port, const EngineMd &baseline, std::unique_ptr<MockClientHandler> handler,
-                                MockClientHandler *&raw_handler) {
+                                uint16_t port, const EngineMd &baseline, std::unique_ptr<MockClientTransport> transport,
+                                MockClientTransport *&raw_transport) {
   const ClientPtr client = InjectClient(engine, remote_engine, &listener, port, "127.0.0.1", &baseline);
   if (client == nullptr) {
     return nullptr;
   }
-  raw_handler = handler.get();
-  client->client_handler_ = std::move(handler);
+  raw_transport = transport.get();
+  client->client_transport_ = std::move(transport);
   return client;
 }
 
@@ -3303,13 +3303,13 @@ TEST_F(HixlEngineTest, TransferAsyncKeepsTheLinkWhenThePoolIsExhausted) {
   const uint16_t free_port = RequireFreeLoopbackPort();
   const std::string addr = "127.0.0.1:" + std::to_string(free_port);
   const EngineMd baseline{kEngineMdVersion, "node-A", addr, {}};
-  MockClientHandler *raw_handler = nullptr;
+  MockClientTransport *raw_transport = nullptr;
   const ClientPtr link = InjectLiveLink(engine, "node-A", listener, free_port, baseline,
-                                        std::make_unique<MockClientHandler>(), raw_handler);
+                                        std::make_unique<MockClientTransport>(), raw_transport);
   ASSERT_NE(link, nullptr);
   // With automatic connections a failed transfer tears its link down; an exhausted pool must not.
   engine.auto_connect_ = true;
-  raw_handler->transfer_async_ret = RESOURCE_EXHAUSTED;
+  raw_transport->transfer_async_ret = RESOURCE_EXHAUSTED;
   auto slog = std::make_shared<ErrorCountingSlogStub>();
   llm::SlogStub::SetInstance(slog);
 
@@ -3320,11 +3320,11 @@ TEST_F(HixlEngineTest, TransferAsyncKeepsTheLinkWhenThePoolIsExhausted) {
   TransferReq req = nullptr;
   EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), RESOURCE_EXHAUSTED);
   EXPECT_EQ(slog->error_count_, 0U);
-  EXPECT_EQ(raw_handler->disconnect_calls, 0U);
+  EXPECT_EQ(raw_transport->disconnect_calls, 0U);
   EXPECT_EQ(engine.client_manager_.GetClient("node-A"), link);
 
   // Any other failure still tears the link down and is reported as an error.
-  raw_handler->transfer_async_ret = FAILED;
+  raw_transport->transfer_async_ret = FAILED;
   EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), FAILED);
   EXPECT_GE(slog->error_count_, 1U);
   EXPECT_EQ(engine.client_manager_.GetClient("node-A"), nullptr);
@@ -3333,7 +3333,7 @@ TEST_F(HixlEngineTest, TransferAsyncKeepsTheLinkWhenThePoolIsExhausted) {
 }
 
 // The engine does not switch context for a transfer on an existing link: the CS layer runs the transfer in the
-// context of its slot. Through a handler that never switches context, neither transfer interface switches.
+// context of its slot. Through a transport that never switches context, neither transfer interface switches.
 TEST_F(HixlEngineTest, TransferOnExistingLinkDoesNotSwitchContext) {
   CtrlMsgPlugin listener;  // declared first so it outlives the engine
   HixlEngine engine("127.0.0.1");
@@ -3342,11 +3342,11 @@ TEST_F(HixlEngineTest, TransferOnExistingLinkDoesNotSwitchContext) {
   const uint16_t free_port = RequireFreeLoopbackPort();
   const std::string addr = "127.0.0.1:" + std::to_string(free_port);
   const EngineMd baseline{kEngineMdVersion, "node-A", addr, {}};
-  MockClientHandler *raw_handler = nullptr;
+  MockClientTransport *raw_transport = nullptr;
   const ClientPtr link = InjectLiveLink(engine, "node-A", listener, free_port, baseline,
-                                        std::make_unique<MockClientHandler>(), raw_handler);
+                                        std::make_unique<MockClientTransport>(), raw_transport);
   ASSERT_NE(link, nullptr);
-  ASSERT_NE(raw_handler, nullptr);
+  ASSERT_NE(raw_transport, nullptr);
   int32_t payload = 0;
   const TransferOpDesc desc{reinterpret_cast<uintptr_t>(&payload), reinterpret_cast<uintptr_t>(&payload),
                             sizeof(payload)};
@@ -3355,9 +3355,9 @@ TEST_F(HixlEngineTest, TransferOnExistingLinkDoesNotSwitchContext) {
   const int32_t set_calls_before = acl_stub_->set_current_context_calls_;
   EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), SUCCESS);
   EXPECT_EQ(engine.TransferSync(AscendString("node-A"), WRITE, descs, kTimeOut), SUCCESS);
-  // Both transfers reached the handler of the link; returning before it would keep the context untouched as well.
-  EXPECT_EQ(raw_handler->transfer_async_calls, 1U);
-  EXPECT_EQ(raw_handler->transfer_sync_calls, 1U);
+  // Both transfers reached the transport of the link; returning before it would keep the context untouched as well.
+  EXPECT_EQ(raw_transport->transfer_async_calls, 1U);
+  EXPECT_EQ(raw_transport->transfer_sync_calls, 1U);
   EXPECT_EQ(acl_stub_->set_current_context_calls_, set_calls_before);
   engine.Finalize();
 }
@@ -3372,9 +3372,9 @@ TEST_F(HixlEngineTest, ImportRemoteMDChangedMemSetRebuildsLink) {
   const uint16_t free_port = RequireFreeLoopbackPort();
   const std::string addr = "127.0.0.1:" + std::to_string(free_port);
   const EngineMd baseline{kEngineMdVersion, "node-B", addr, ""};
-  MockClientHandler *raw_handler = nullptr;
+  MockClientTransport *raw_transport = nullptr;
   const ClientPtr link = InjectLiveLink(engine, "node-B", listener, free_port, baseline,
-                                        std::make_unique<MockClientHandler>(), raw_handler);
+                                        std::make_unique<MockClientTransport>(), raw_transport);
   ASSERT_NE(link, nullptr);
   const TransferReq stale_req = reinterpret_cast<TransferReq>(0x5150);
   RegisterMockTransferReq(engine, link, stale_req, nullptr);
@@ -3384,8 +3384,8 @@ TEST_F(HixlEngineTest, ImportRemoteMDChangedMemSetRebuildsLink) {
   EXPECT_EQ(engine.ImportRemoteMD(md, remote_engine), FAILED);
   EXPECT_EQ(engine.client_manager_.GetClientByReq(stale_req), link);
   EXPECT_EQ(engine.client_manager_.GetClient("node-B"), link);
-  EXPECT_EQ(raw_handler->disconnect_calls, 0U);
-  EXPECT_EQ(raw_handler->connect_calls, 0U);
+  EXPECT_EQ(raw_transport->disconnect_calls, 0U);
+  EXPECT_EQ(raw_transport->connect_calls, 0U);
   // Baseline unchanged (empty set at injection).
   ASSERT_TRUE(link->imported_mem_.has_value());
   EXPECT_TRUE(link->imported_mem_->empty());
@@ -3395,9 +3395,9 @@ TEST_F(HixlEngineTest, ImportRemoteMDChangedMemSetRebuildsLink) {
   engine.client_manager_.EraseTransferReq(stale_req);
   ASSERT_EQ(engine.ImportRemoteMD(md, remote_engine), SUCCESS);
   EXPECT_EQ(engine.client_manager_.GetClient("node-B"), link);
-  EXPECT_EQ(raw_handler->disconnect_calls, 1U);
-  EXPECT_EQ(raw_handler->connect_calls, 1U);
-  EXPECT_TRUE(raw_handler->registered_mems.empty());
+  EXPECT_EQ(raw_transport->disconnect_calls, 1U);
+  EXPECT_EQ(raw_transport->connect_calls, 1U);
+  EXPECT_TRUE(raw_transport->registered_mems.empty());
   ASSERT_TRUE(link->imported_mem_.has_value());
   EXPECT_EQ(*link->imported_mem_, R"([{"addr":"0x1000","size":4096}])");
 
@@ -3430,9 +3430,9 @@ TEST_F(HixlEngineTest, ImportRemoteMDExistingLinkAddressRules) {
   const std::string dial_addr = "127.0.0.1:" + std::to_string(free_port);
   const ClientPtr link = InjectClient(engine, "node-B", &listener, free_port);
   ASSERT_NE(link, nullptr);
-  auto node_b_handler = std::make_unique<MockClientHandler>();
-  MockClientHandler *node_b_raw = node_b_handler.get();
-  link->client_handler_ = std::move(node_b_handler);
+  auto node_b_transport = std::make_unique<MockClientTransport>();
+  MockClientTransport *node_b_raw = node_b_transport.get();
+  link->client_transport_ = std::move(node_b_transport);
   EXPECT_EQ(engine.ImportRemoteMD(MakeMd("node-B", dial_addr, R"([{"addr":"0x1000","size":4096}])"), remote_engine),
             SUCCESS);
   EXPECT_EQ(node_b_raw->disconnect_calls, 1U);
@@ -3487,22 +3487,22 @@ TEST_F(HixlEngineTest, ImportRemoteMDNewLocalMemTriggersRebuild) {
   ASSERT_TRUE(StartLoopbackListener(listener));
   const EngineMd baseline{kEngineMdVersion, "node-A", addr, R"([{"addr":"0x1000","size":4096}])"};
   const std::string md = MakeMd("node-A", addr, R"([{"addr":"0x1000","size":4096}])");
-  MockClientHandler *raw_handler = nullptr;
+  MockClientTransport *raw_transport = nullptr;
   const ClientPtr client = InjectLiveLink(engine, "node-A", listener, free_port, baseline,
-                                          std::make_unique<MockClientHandler>(), raw_handler);
+                                          std::make_unique<MockClientTransport>(), raw_transport);
   ASSERT_NE(client, nullptr);
   std::string remote_engine;
   int32_t late_mem = 0;
   MemHandle late_handle = nullptr;
   Register(engine, &late_mem, late_handle);
-  // Local additions are pushed on register, so the handler sees them before import.
-  ASSERT_EQ(raw_handler->registered_mems.size(), 1U);
-  EXPECT_EQ(raw_handler->registered_mems[0].mem_handle, late_handle);
+  // Local additions are pushed on register, so the transport sees them before import.
+  ASSERT_EQ(raw_transport->registered_mems.size(), 1U);
+  EXPECT_EQ(raw_transport->registered_mems[0].mem_handle, late_handle);
   ASSERT_EQ(engine.ImportRemoteMD(md, remote_engine), SUCCESS);
-  EXPECT_EQ(raw_handler->disconnect_calls, 1U);
-  EXPECT_EQ(raw_handler->connect_calls, 1U);
-  ASSERT_EQ(raw_handler->registered_mems.size(), 1U);
-  EXPECT_EQ(raw_handler->registered_mems[0].mem_handle, late_handle);
+  EXPECT_EQ(raw_transport->disconnect_calls, 1U);
+  EXPECT_EQ(raw_transport->connect_calls, 1U);
+  ASSERT_EQ(raw_transport->registered_mems.size(), 1U);
+  EXPECT_EQ(raw_transport->registered_mems[0].mem_handle, late_handle);
   EXPECT_EQ(engine.client_manager_.GetClient("node-A"), client);
 
   engine.Finalize();
@@ -3516,10 +3516,11 @@ TEST_F(HixlEngineTest, ImportRemoteMDFailsWhenTeardownFails) {
   const uint16_t port = RequireFreeLoopbackPort();
   const std::string addr = "127.0.0.1:" + std::to_string(port);
   const EngineMd baseline{kEngineMdVersion, "node-A", addr, R"([{"addr":"0x1000","size":4096}])"};
-  auto handler = std::make_unique<MockClientHandler>();
-  handler->disconnect_ret = FAILED;
-  MockClientHandler *raw_handler = nullptr;
-  const ClientPtr client = InjectLiveLink(engine, "node-A", listener, port, baseline, std::move(handler), raw_handler);
+  auto transport = std::make_unique<MockClientTransport>();
+  transport->disconnect_ret = FAILED;
+  MockClientTransport *raw_transport = nullptr;
+  const ClientPtr client =
+      InjectLiveLink(engine, "node-A", listener, port, baseline, std::move(transport), raw_transport);
   ASSERT_NE(client, nullptr);
 
   const std::string md = MakeMd("node-A", addr, R"([{"addr":"0x2000","size":8192}])");
@@ -3527,7 +3528,7 @@ TEST_F(HixlEngineTest, ImportRemoteMDFailsWhenTeardownFails) {
   // A failed teardown is reported as-is; the link stays in the pool for the transfer path or the
   // heartbeat to deal with, and the address stays resolvable for a retry.
   EXPECT_EQ(engine.ImportRemoteMD(md, remote_engine), FAILED);
-  EXPECT_EQ(raw_handler->disconnect_calls, 1U);
+  EXPECT_EQ(raw_transport->disconnect_calls, 1U);
   EXPECT_EQ(engine.client_manager_.GetClient("node-A"), client);
   EXPECT_EQ(GetListenAddr(engine, "node-A"), addr);
 
@@ -3545,19 +3546,19 @@ TEST_F(HixlEngineTest, ImportRemoteMDReusesInSyncLink) {
   const std::string addr = "127.0.0.1:" + std::to_string(port);
   const EngineMd baseline{kEngineMdVersion, "node-A", addr,
                           R"([{"addr":"0x1000","size":4096},{"addr":"0x2000","size":8192}])"};
-  MockClientHandler *raw_handler = nullptr;
-  const ClientPtr client =
-      InjectLiveLink(engine, "node-A", listener, port, baseline, std::make_unique<MockClientHandler>(), raw_handler);
+  MockClientTransport *raw_transport = nullptr;
+  const ClientPtr client = InjectLiveLink(engine, "node-A", listener, port, baseline,
+                                          std::make_unique<MockClientTransport>(), raw_transport);
   ASSERT_NE(client, nullptr);
   std::string remote_engine;
   EXPECT_EQ(
       engine.ImportRemoteMD(MakeMd("node-A", addr, R"([{"addr":"0x1000","size":4096},{"addr":"0x2000","size":8192}])"),
                             remote_engine),
       SUCCESS);
-  EXPECT_EQ(raw_handler->connect_calls, 0U);
-  EXPECT_EQ(raw_handler->disconnect_calls, 0U);
-  EXPECT_EQ(raw_handler->finalize_calls, 0U);
-  EXPECT_TRUE(raw_handler->registered_mems.empty());
+  EXPECT_EQ(raw_transport->connect_calls, 0U);
+  EXPECT_EQ(raw_transport->disconnect_calls, 0U);
+  EXPECT_EQ(raw_transport->finalize_calls, 0U);
+  EXPECT_TRUE(raw_transport->registered_mems.empty());
   EXPECT_EQ(engine.client_manager_.GetClient("node-A"), client);
   EXPECT_FALSE(client->is_finalized_);
 
@@ -3638,12 +3639,12 @@ TEST_F(HixlEngineTest, ImportRemoteMDRebuildsLinkBuiltWithoutBaseline) {
   // The injected link claims to have dialed the exporter's address, which the md announces.
   CtrlMsgPlugin listener;  // declared first so it outlives the engine
   ASSERT_TRUE(StartLoopbackListener(listener));
-  MockClientHandler *raw_handler = nullptr;
-  auto handler = std::make_unique<MockClientHandler>();
-  raw_handler = handler.get();
+  MockClientTransport *raw_transport = nullptr;
+  auto transport = std::make_unique<MockClientTransport>();
+  raw_transport = transport.get();
   const ClientPtr link = InjectClient(peer, "node-G", &listener, listen_port, listen_ip.c_str());
   ASSERT_NE(link, nullptr);
-  link->client_handler_ = std::move(handler);
+  link->client_transport_ = std::move(transport);
   std::string md;
   std::string remote_engine;
   ASSERT_EQ(exporter.ExportLocalMD(md), SUCCESS);
@@ -3651,15 +3652,15 @@ TEST_F(HixlEngineTest, ImportRemoteMDRebuildsLinkBuiltWithoutBaseline) {
   ASSERT_EQ(EngineMd::Deserialize(md, parsed), SUCCESS);
 
   EXPECT_EQ(peer.ImportRemoteMD(md, remote_engine), SUCCESS);
-  EXPECT_EQ(raw_handler->disconnect_calls, 1U);
-  EXPECT_EQ(raw_handler->connect_calls, 1U);
+  EXPECT_EQ(raw_transport->disconnect_calls, 1U);
+  EXPECT_EQ(raw_transport->connect_calls, 1U);
   EXPECT_EQ(peer.client_manager_.GetClient("node-G"), link);
   ASSERT_TRUE(link->imported_mem_.has_value());
   EXPECT_EQ(*link->imported_mem_, parsed.mem);
 
   EXPECT_EQ(peer.ImportRemoteMD(md, remote_engine), SUCCESS);
-  EXPECT_EQ(raw_handler->connect_calls, 1U);
-  EXPECT_EQ(raw_handler->disconnect_calls, 1U);
+  EXPECT_EQ(raw_transport->connect_calls, 1U);
+  EXPECT_EQ(raw_transport->disconnect_calls, 1U);
 
   EXPECT_EQ(peer.Disconnect(AscendString("node-G"), 1000), SUCCESS);
   EXPECT_EQ(peer.ImportRemoteMD(md, remote_engine), SUCCESS);
@@ -3758,17 +3759,17 @@ EngineMd MakeRemoteMemMd(const std::vector<RemoteMem> &mem) {
 // ImportRemoteMD takes this path once HCOMM can import on an established link; the tests call it directly.
 class HixlClientRemoteMemImportTest : public hixl::test::PlainTlsTest {};
 
-// A connected mock link whose handler counts the calls it receives.
-ClientPtr CreateImportLink(MockClientHandler *&raw) {
-  auto handler = std::make_unique<MockClientHandler>();
-  raw = handler.get();
-  return CreateMockClient(std::move(handler));
+// A connected mock link whose transport counts the calls it receives.
+ClientPtr CreateImportLink(MockClientTransport *&raw) {
+  auto transport = std::make_unique<MockClientTransport>();
+  raw = transport.get();
+  return CreateMockClient(std::move(transport));
 }
 
-// A connected link imports without rebuilding it, the mem text reaches the handler unchanged, and the link is
+// A connected link imports without rebuilding it, the mem text reaches the transport unchanged, and the link is
 // held for the whole import. A failed import returns the raw error and keeps the link.
 TEST_F(HixlClientRemoteMemImportTest, ConnectedLinkImportsMemsWithoutRebuild) {
-  MockClientHandler *raw = nullptr;
+  MockClientTransport *raw = nullptr;
   const ClientPtr client = CreateImportLink(raw);
   bool busy_during_import = false;
   raw->import_remote_mem_hook = [&client, &busy_during_import]() { busy_during_import = client->IsBusy(); };
@@ -3779,7 +3780,7 @@ TEST_F(HixlClientRemoteMemImportTest, ConnectedLinkImportsMemsWithoutRebuild) {
   EXPECT_TRUE(busy_during_import);
   EXPECT_FALSE(client->IsBusy());
   EXPECT_FALSE(client->local_mem_changed_);
-  // Every import reaches the handler, and an extended md is passed on the same way; the link is never rebuilt.
+  // Every import reaches the transport, and an extended md is passed on the same way; the link is never rebuilt.
   const EngineMd extended = MakeRemoteMemMd(
       {MakeRemoteMem(0x1000U, 0x200U, "same", 0x11U, {4U}), MakeRemoteMem(0x2000U, 0x100U, "new", 0x11U, {5U})});
   ASSERT_EQ(client->ImportRemoteMemWithoutRebuild(1000U, extended), SUCCESS);
@@ -3795,7 +3796,7 @@ TEST_F(HixlClientRemoteMemImportTest, ConnectedLinkImportsMemsWithoutRebuild) {
 
 // A disconnected link rejects the import: no connect, no import, and the link state stays untouched.
 TEST_F(HixlClientRemoteMemImportTest, DisconnectedLinkRejectsImportWithoutReconnect) {
-  MockClientHandler *raw = nullptr;
+  MockClientTransport *raw = nullptr;
   const ClientPtr client = CreateImportLink(raw);
   client->is_connected_ = false;
   client->local_mem_changed_ = true;

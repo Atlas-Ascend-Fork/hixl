@@ -35,11 +35,11 @@ Status TransferRouter::SelectActive(size_t &first) {
 }
 
 Status TransferRouter::SubmitRoute(size_t route, SubReq &sub, TransferOp op, uint32_t timeout_ms, bool is_async) const {
-  IClientHandler &executor = *group_.RouteAt(route).executor;
+  IClientTransport &transport = *group_.RouteAt(route).transport;
   if (is_async) {
-    return executor.TransferAsync(sub.descs, op, sub.backend_req);
+    return transport.TransferAsync(sub.descs, op, sub.backend_req);
   }
-  return executor.TransferSync(sub.descs, op, timeout_ms);
+  return transport.TransferSync(sub.descs, op, timeout_ms);
 }
 
 Status TransferRouter::FailoverFromError(SubReq &sub, TransferOp op, uint32_t timeout_ms, bool is_async, Status error) {
@@ -57,7 +57,7 @@ Status TransferRouter::TransferSync(const std::vector<TransferOpDesc> &descs, Tr
                       "[TransferRouter] select active route failed, local_engine:%s, remote_engine:%s",
                       local_engine_.c_str(), remote_engine_.c_str());
   // Forward the batch unchanged and only plan a failover when it fails.
-  const Status ret = group_.RouteAt(first).executor->TransferSync(descs, operation, timeout_ms);
+  const Status ret = group_.RouteAt(first).transport->TransferSync(descs, operation, timeout_ms);
   if (ret == SUCCESS) {
     return ret;
   }
@@ -75,8 +75,8 @@ Status TransferRouter::TransferAsync(const std::vector<TransferOpDesc> &descs, T
                       local_engine_.c_str(), remote_engine_.c_str());
   // Forward the batch unchanged and only plan a failover when it fails.
   if (!group_.Config().failover_enable) {
-    // The route cannot go down while failover is off, so the executor request can be handed back directly.
-    const Status ret = group_.RouteAt(first).executor->TransferAsync(descs, operation, req);
+    // The route cannot go down while failover is off, so the transport request can be handed back directly.
+    const Status ret = group_.RouteAt(first).transport->TransferAsync(descs, operation, req);
     if (ret == SUCCESS && req != nullptr) {
       passthrough_reqs_[req] = first;
     }
@@ -111,7 +111,7 @@ Status TransferRouter::TransferAsync(const std::vector<TransferOpDesc> &descs, T
 
 Status TransferRouter::EnsureConnected(size_t index) {
   Route &route = group_.RouteAt(index);
-  if (route.connected && route.executor->IsConnected()) {
+  if (route.connected && route.transport->IsConnected()) {
     return SUCCESS;
   }
   // The leaf reports the link as down while the route still counts it as connected: trust the leaf.
@@ -154,7 +154,7 @@ Status TransferRouter::Failover(SubReq &sub, TransferOp op, uint32_t timeout_ms,
   if (!single_route) {
     return last_error;
   }
-  // Single route: its executor was torn down when the route went DOWN, so reconnect it and retry once.
+  // Single route: its transport was torn down when the route went DOWN, so reconnect it and retry once.
   Status ret = EnsureConnected(sub.route);
   if (ret == SUCCESS) {
     group_.Promote(sub.route);
@@ -173,7 +173,7 @@ Status TransferRouter::Failover(SubReq &sub, TransferOp op, uint32_t timeout_ms,
 
 void TransferRouter::PollSubReq(SubReq &sub, TransferOp op, bool &any_waiting, bool &any_failed) {
   if (group_.RouteAt(sub.route).epoch != sub.route_epoch) {
-    // The route was torn down after this slice was submitted, so backend_req belongs to the old executor and
+    // The route was torn down after this slice was submitted, so backend_req belongs to the old transport and
     // must never be queried again. The slice is re-submitted (at-least-once) when failover is available.
     if (!group_.Config().failover_enable) {
       sub.terminal = true;
@@ -191,7 +191,7 @@ void TransferRouter::PollSubReq(SubReq &sub, TransferOp op, bool &any_waiting, b
     return;
   }
   TransferStatus sub_status = TransferStatus::WAITING;
-  const Status ret = group_.RouteAt(sub.route).executor->GetTransferStatus(sub.backend_req, sub_status);
+  const Status ret = group_.RouteAt(sub.route).transport->GetTransferStatus(sub.backend_req, sub_status);
   if (ret != SUCCESS) {
     sub_status = TransferStatus::FAILED;
   }
@@ -231,9 +231,9 @@ TransferRouter::RoutingTransferReq *TransferRouter::FindReq(const TransferReq &r
 Status TransferRouter::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
   const auto passthrough = passthrough_reqs_.find(req);
   if (passthrough != passthrough_reqs_.end()) {
-    // A single-route submission returned the executor request itself; delegate to the route that accepted it
+    // A single-route submission returned the transport request itself; delegate to the route that accepted it
     // until the transfer terminates.
-    const Status ret = group_.RouteAt(passthrough->second).executor->GetTransferStatus(req, status);
+    const Status ret = group_.RouteAt(passthrough->second).transport->GetTransferStatus(req, status);
     if (ret != SUCCESS || status != TransferStatus::WAITING) {
       passthrough_reqs_.erase(passthrough);
     }

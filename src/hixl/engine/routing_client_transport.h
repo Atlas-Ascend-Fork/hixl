@@ -8,29 +8,29 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CANN_HIXL_SRC_HIXL_ENGINE_ROUTING_CLIENT_HANDLER_H_
-#define CANN_HIXL_SRC_HIXL_ENGINE_ROUTING_CLIENT_HANDLER_H_
+#ifndef CANN_HIXL_SRC_HIXL_ENGINE_ROUTING_CLIENT_TRANSPORT_H_
+#define CANN_HIXL_SRC_HIXL_ENGINE_ROUTING_CLIENT_TRANSPORT_H_
 
 #include <memory>
 #include <string>
 #include <vector>
 
-#include "engine/client_handler.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport.h"
+#include "engine/client_transport_factory.h"
 #include "engine/route_group.h"
 #include "engine/transfer_router.h"
 
 namespace hixl {
-// IClientHandler facade over the routes of one remote engine. HixlClient talks to it instead of a single
-// Direct*/Ub* handler; each route owns one leaf executor and TransferRouter forwards to the active route and
+// IClientTransport facade over the routes of one remote engine. HixlClient talks to it instead of a single
+// Direct*/Ub* transport; each route owns one leaf transport and TransferRouter forwards to the active route and
 // fails a transfer over to the next one.
 
-class RoutingClientHandler : public IClientHandler, public IRouteRecovery {
+class RoutingClientTransport : public IClientTransport {
  public:
-  // Builds one route per plan. factory creates the leaf executors and defaults to ClientHandlerFactory.
-  static Status Create(const HandlerCreateArgs &args, const std::vector<RoutePlan> &plans,
-                       std::unique_ptr<IClientHandler> &out,
-                       const ExecutorFactory &factory = ClientHandlerFactory::Create);
+  // Builds one route per plan. factory creates the leaf transports and defaults to ClientTransportFactory.
+  static Status Create(const TransportSessionArgs &args, const std::vector<RoutePlan> &plans,
+                       std::unique_ptr<IClientTransport> &out,
+                       const TransportFactory &factory = ClientTransportFactory::Create);
 
   Status Connect(uint32_t timeout_ms) override;
   Status Disconnect() override;
@@ -44,7 +44,7 @@ class RoutingClientHandler : public IClientHandler, public IRouteRecovery {
   Status RecoverRoutes() override;
   void Dump(const char *reason, DumpLogLevel level = DumpLogLevel::EVENT) const override;
 
-  RoutingClientHandler() = default;
+  RoutingClientTransport() = default;
 
  private:
   std::unique_ptr<RouteGroup> group_;
@@ -55,4 +55,4 @@ class RoutingClientHandler : public IClientHandler, public IRouteRecovery {
 };
 }  // namespace hixl
 
-#endif  // CANN_HIXL_SRC_HIXL_ENGINE_ROUTING_CLIENT_HANDLER_H_
+#endif  // CANN_HIXL_SRC_HIXL_ENGINE_ROUTING_CLIENT_TRANSPORT_H_

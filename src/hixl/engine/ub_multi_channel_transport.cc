@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "engine/ub_multi_channel_handler.h"
+#include "engine/ub_multi_channel_transport.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
@@ -16,43 +16,43 @@
 
 namespace hixl {
 
-UbMultiChannelHandler::UbMultiChannelHandler(const std::string &local_engine, const std::string &remote_engine,
-                                             std::map<CommType, EndpointPair> link_pairs)
-    : UbClientHandler({}, local_engine, remote_engine, std::move(link_pairs)) {}
+UbMultiChannelTransport::UbMultiChannelTransport(const std::string &local_engine, const std::string &remote_engine,
+                                                 std::map<CommType, EndpointPair> link_pairs)
+    : UbClientTransport({}, local_engine, remote_engine, std::move(link_pairs)) {}
 
-Status UbMultiChannelHandler::CreateHandlesForType(CommType type, const HixlClientDesc &desc,
-                                                   const HixlClientConfig &config, const HandlerCreateArgs &args) {
+Status UbMultiChannelTransport::CreateHandlesForType(CommType type, const HixlClientDesc &desc,
+                                                     const HixlClientConfig &config, const TransportSessionArgs &args) {
   MultiChannelDispatcher &dispatcher = dispatchers_[type];
   HIXL_CHK_STATUS_RET(dispatcher.CreateHandles(desc, config, args.MultiWorkerNum(), args.MultiChannelSplitBatchSize()),
-                      "UbMultiChannelHandler create workers failed for type:%s", CommTypeToString(type));
-  HIXL_EVENT("UbMultiChannelHandler created %u workers for type:%s, split_batch_size:%u", args.MultiWorkerNum(),
+                      "UbMultiChannelTransport create workers failed for type:%s", CommTypeToString(type));
+  HIXL_EVENT("UbMultiChannelTransport created %u workers for type:%s, split_batch_size:%u", args.MultiWorkerNum(),
              CommTypeToString(type), args.MultiChannelSplitBatchSize());
   return SUCCESS;
 }
 
-Status UbMultiChannelHandler::Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
-                                     std::unique_ptr<UbMultiChannelHandler> &out) {
-  auto handler =
-      MakeUnique<UbMultiChannelHandler>(args.local_engine, args.remote_engine, std::map<CommType, EndpointPair>{});
-  HIXL_CHK_BOOL_RET_STATUS(handler != nullptr, FAILED,
-                           "UbMultiChannelHandler create failed: MakeUnique returned nullptr");
+Status UbMultiChannelTransport::Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                                       std::unique_ptr<UbMultiChannelTransport> &out) {
+  auto transport =
+      MakeUnique<UbMultiChannelTransport>(args.local_engine, args.remote_engine, std::map<CommType, EndpointPair>{});
+  HIXL_CHK_BOOL_RET_STATUS(transport != nullptr, FAILED,
+                           "UbMultiChannelTransport create failed: MakeUnique returned nullptr");
 
   // 创建期单线程，可直接调用 Finalize 钩子清理已建 worker
-  auto cleanup_fn = [&handler]() {
-    if (handler != nullptr) {
-      handler->DestroyHandlesLocked();
+  auto cleanup_fn = [&transport]() {
+    if (transport != nullptr) {
+      transport->DestroyHandlesLocked();
     }
   };
   HIXL_DISMISSABLE_GUARD(cleanup, cleanup_fn);
 
-  HIXL_CHK_STATUS_RET(handler->InitLinkPairs(args, spec), "UbMultiChannelHandler create links failed");
-  HIXL_CHK_STATUS_RET(handler->InitRemoteState(args), "UbMultiChannelHandler init remote state failed");
+  HIXL_CHK_STATUS_RET(transport->InitLinkPairs(args, spec), "UbMultiChannelTransport create links failed");
+  HIXL_CHK_STATUS_RET(transport->InitRemoteState(args), "UbMultiChannelTransport init remote state failed");
   HIXL_DISMISS_GUARD(cleanup);
-  out = std::move(handler);
+  out = std::move(transport);
   return SUCCESS;
 }
 
-std::vector<HixlClientHandle> UbMultiChannelHandler::GetHandlesForType(CommType type) const {
+std::vector<HixlClientHandle> UbMultiChannelTransport::GetHandlesForType(CommType type) const {
   auto it = dispatchers_.find(type);
   if (it != dispatchers_.end()) {
     return it->second.Handles();
@@ -60,7 +60,7 @@ std::vector<HixlClientHandle> UbMultiChannelHandler::GetHandlesForType(CommType 
   return {};
 }
 
-std::map<CommType, std::vector<HixlClientHandle>> UbMultiChannelHandler::GetAllLinkHandles() const {
+std::map<CommType, std::vector<HixlClientHandle>> UbMultiChannelTransport::GetAllLinkHandles() const {
   std::map<CommType, std::vector<HixlClientHandle>> all;
   for (const auto &[type, dispatcher] : dispatchers_) {
     all[type] = dispatcher.Handles();
@@ -68,43 +68,43 @@ std::map<CommType, std::vector<HixlClientHandle>> UbMultiChannelHandler::GetAllL
   return all;
 }
 
-Status UbMultiChannelHandler::SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &descs, bool is_get,
-                                                 uint32_t timeout_ms, bool is_async, TransferReq &req) {
+Status UbMultiChannelTransport::SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &descs, bool is_get,
+                                                   uint32_t timeout_ms, bool is_async, TransferReq &req) {
   auto it = dispatchers_.find(type);
   HIXL_CHK_BOOL_RET_STATUS(it != dispatchers_.end(), FAILED,
-                           "[UbMultiChannelHandler] Requested communication type:%s is unavailable, "
+                           "[UbMultiChannelTransport] Requested communication type:%s is unavailable, "
                            "local_engine:%s, remote_engine:%s",
                            CommTypeToString(type), local_engine_.c_str(), remote_engine_.c_str());
   const auto mode = is_async ? MultiChannelDispatcher::SubmitMode::ASYNC : MultiChannelDispatcher::SubmitMode::SYNC;
   return it->second.Submit(descs, is_get, timeout_ms, mode, is_async ? &req : nullptr);
 }
 
-Status UbMultiChannelHandler::CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status) {
+Status UbMultiChannelTransport::CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status) {
   auto it = dispatchers_.find(sub.type);
   HIXL_CHK_BOOL_RET_STATUS(it != dispatchers_.end(), FAILED,
-                           "[UbMultiChannelHandler] Requested communication type:%s is unavailable, "
+                           "[UbMultiChannelTransport] Requested communication type:%s is unavailable, "
                            "local_engine:%s, remote_engine:%s",
                            CommTypeToString(sub.type), local_engine_.c_str(), remote_engine_.c_str());
   return it->second.CheckStatus(sub.req, sub_status);
 }
 
-void UbMultiChannelHandler::ReleaseInflightRequestsLocked() {
-  UbClientHandler::ReleaseInflightRequestsLocked();
+void UbMultiChannelTransport::ReleaseInflightRequestsLocked() {
+  UbClientTransport::ReleaseInflightRequestsLocked();
   for (auto &[type, dispatcher] : dispatchers_) {
     (void)type;
     dispatcher.ReleaseInflightRequests();
   }
 }
 
-void UbMultiChannelHandler::ClearTransferStateLocked() {
-  UbClientHandler::ClearTransferStateLocked();
+void UbMultiChannelTransport::ClearTransferStateLocked() {
+  UbClientTransport::ClearTransferStateLocked();
   for (auto &[type, dispatcher] : dispatchers_) {
     (void)type;
     dispatcher.Reset();
   }
 }
 
-void UbMultiChannelHandler::DestroyHandlesLocked() {
+void UbMultiChannelTransport::DestroyHandlesLocked() {
   for (auto &[type, dispatcher] : dispatchers_) {
     (void)type;
     dispatcher.DestroyHandles();

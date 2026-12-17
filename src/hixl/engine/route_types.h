@@ -16,18 +16,18 @@
 #include <string>
 #include <vector>
 
-#include "engine/client_handler.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport.h"
+#include "engine/client_transport_factory.h"
 
 namespace hixl {
 // Rail name of the UB group route: the whole group is one executable unit and is never split by plane.
 constexpr const char kUbGroupRail[] = "group";
 
-// One transport that a single IClientHandler executes as a whole: a single protocol for DIRECT handlers,
-// or the whole UB group for UB handlers. Route plans are ordered by match rule priority.
+// One planned route: a single protocol for DIRECT transports, or the whole UB group for UB transports. Route
+// plans are ordered by match rule priority.
 struct RoutePlan {
   std::string protocol;  // "hccs:device" / "roce:device" / "ub_group"
-  HandlerType executor_kind;
+  TransportKind transport_kind;
   std::vector<EndpointPair> pairs;
 };
 
@@ -47,17 +47,9 @@ struct RouteKey {
 
 enum class RouteState { ACTIVE, STANDBY, DOWN };
 
-// Capability of a handler that owns several routes and can therefore recover the ones that went DOWN. A leaf
-// handler has nothing to recover, so this is not part of IClientHandler.
-class IRouteRecovery {
- public:
-  virtual ~IRouteRecovery() = default;
-  virtual Status RecoverRoutes() = 0;
-};
-
-// Creates the leaf executor (Direct*/Ub*) of one route. Injectable so that unit tests can script route behavior.
-using ExecutorFactory =
-    std::function<Status(const HandlerCreateArgs &args, const HandlerSpec &spec, std::unique_ptr<IClientHandler> &out)>;
+// Creates the leaf transport (Direct*/Ub*) of one route. Injectable so that unit tests can script route behavior.
+using TransportFactory = std::function<Status(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                                              std::unique_ptr<IClientTransport> &out)>;
 
 // Switches consumed by the route layer; resolved from comm_resource_config before the group is built.
 struct RouteGroupConfig {

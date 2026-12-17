@@ -15,7 +15,7 @@
 #include <gtest/gtest.h>
 
 #include "common/hixl_inner_types.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport_factory.h"
 #include "engine/endpoint_matcher.h"
 #include "engine/route_types.h"
 
@@ -58,7 +58,7 @@ TEST(EndpointMatcherRoutePlansUt, SameInstanceKeepsEveryDeviceTransportInRuleOrd
   // hccs ranks before roce in the same-instance rules and stays the transport a single link would use.
   EXPECT_EQ(PlanProtocols(plans), (std::vector<std::string>{"hccs:device", "roce:device"}));
   for (const auto &plan : plans) {
-    EXPECT_EQ(plan.executor_kind, HandlerType::DIRECT);
+    EXPECT_EQ(plan.transport_kind, TransportKind::DIRECT);
     ASSERT_EQ(plan.pairs.size(), 1U);
   }
   EXPECT_EQ(plans[0].pairs[0].type, CommType::COMM_TYPE_HCCS);
@@ -69,9 +69,9 @@ TEST(EndpointMatcherRoutePlansUt, SameInstanceKeepsEveryDeviceTransportInRuleOrd
 
   // The first plan is exactly what MatchEndpoints selects on its own.
   std::vector<EndpointPair> matched;
-  HandlerType handler_type = HandlerType::UB;
-  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched, handler_type), SUCCESS);
-  EXPECT_EQ(handler_type, plans[0].executor_kind);
+  TransportKind transport_kind = TransportKind::UB;
+  ASSERT_EQ(EndpointMatcher::MatchEndpoints(local, remote, matched, transport_kind), SUCCESS);
+  EXPECT_EQ(transport_kind, plans[0].transport_kind);
   ASSERT_EQ(matched.size(), plans[0].pairs.size());
   EXPECT_EQ(matched[0].local.comm_id, plans[0].pairs[0].local.comm_id);
   EXPECT_EQ(matched[0].remote.comm_id, plans[0].pairs[0].remote.comm_id);
@@ -93,7 +93,7 @@ TEST(EndpointMatcherRoutePlansUt, DeviceOnlyUbCtpIsOneDirectPlanWithoutDuplicati
   std::vector<RoutePlan> plans;
   ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans), SUCCESS);
   EXPECT_EQ(PlanProtocols(plans), (std::vector<std::string>{"ub_ctp:device", "hccs:device"}));
-  EXPECT_EQ(plans[0].executor_kind, HandlerType::DIRECT);
+  EXPECT_EQ(plans[0].transport_kind, TransportKind::DIRECT);
   EXPECT_EQ(plans[0].pairs[0].type, CommType::COMM_TYPE_UB_D2D);
 }
 
@@ -130,7 +130,7 @@ TEST(EndpointMatcherRoutePlansUt, DeviceAndHostUbCtpIsOneGroupPlanWithEveryDirec
   ASSERT_EQ(EndpointMatcher::MatchRoutePlans(local, remote, plans), SUCCESS);
   ASSERT_EQ(plans.size(), 1U);
   EXPECT_EQ(plans[0].protocol, "ub_group");
-  EXPECT_EQ(plans[0].executor_kind, HandlerType::UB);
+  EXPECT_EQ(plans[0].transport_kind, TransportKind::UB);
   ASSERT_EQ(plans[0].pairs.size(), 4U);
   std::map<CommType, size_t> types;
   for (const auto &pair : plans[0].pairs) {
@@ -153,7 +153,7 @@ TEST(EndpointMatcherRoutePlansUt, SameProtocolOnDeviceAndHostIsTwoDirectPlans) {
   // Device roce ranks before host roce in the rule table; each placement is its own Route.
   EXPECT_EQ(PlanProtocols(plans), (std::vector<std::string>{"roce:device", "roce:host"}));
   for (const auto &plan : plans) {
-    EXPECT_EQ(plan.executor_kind, HandlerType::DIRECT);
+    EXPECT_EQ(plan.transport_kind, TransportKind::DIRECT);
     ASSERT_EQ(plan.pairs.size(), 1U);
     EXPECT_EQ(plan.pairs[0].type, CommType::COMM_TYPE_ROCE);
   }

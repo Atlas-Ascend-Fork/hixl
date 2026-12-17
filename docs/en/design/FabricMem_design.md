@@ -10,7 +10,7 @@ HCCL direct transfer cannot do D2RH. Buffer relay on A3 burns HBM bandwidth and 
 
 ### Assumptions and open items
 
-- **Where the per-batch cap is enforced.** The public API documents FabricMem `transfer_config.max_transfer_count_per_batch` as `[1, 1920]`. `GlobalConfig` first accepts the global range `[1, 32766]`. `DirectClientHandler` currently reapplies 1920 only for HCCS. The AICPU in-flight RTSQ budget is `kFabricMemMaxInFlightRtsqTasks = 1920`. Acceptance and error codes change depending on whether Handler validation is added or the document is relaxed.
+- **Where the per-batch cap is enforced.** The public API documents FabricMem `transfer_config.max_transfer_count_per_batch` as `[1, 1920]`. `GlobalConfig` first accepts the global range `[1, 32766]`. `DirectClientTransport` currently reapplies 1920 only for HCCS. The AICPU in-flight RTSQ budget is `kFabricMemMaxInFlightRtsqTasks = 1920`. Acceptance and error codes change depending on whether Transport validation is added or the document is relaxed.
 - **Who owns the process-wide VMM.** `VirtualMemoryManager` (the VA pool) is the only process-wide singleton and follows the process lifetime; endpoints and `adxl::MallocMem` allocations are users. `UbMemEndpoint::EndpointCreate` only initializes the pool with the first endpoint's configured capacity/start address. `EndpointDestroy` does not release the global VA pool; the singleton destructor releases it. Local registrations belong to each endpoint and are released with it.
 
 ## Feature points
@@ -39,7 +39,7 @@ Callers have two equivalent switches after parse:
 
 `HixlOptions::ApplyUbMemEquivalence()` sets `enable_fabric_mem` to true and ensures `protocol_desc` contains `ubmem`. `fabric_memory.task_stream_num` and `multi_channel.num_workers` are aligned: one copies to the other; both set must match. AICPU unfolding allows `num_workers=1` only.
 
-The handler type is DIRECT. UB_MEM always keeps a single `DirectClientHandler`, regardless of the AICPU or memcpy mode and worker count.
+The transport type is DIRECT. UB_MEM always keeps a single `DirectClientTransport`, regardless of the AICPU or memcpy mode and worker count.
 
 ### Module relationships
 
@@ -55,11 +55,11 @@ classDiagram
         +TransferSync()
         +TransferAsync()
     }
-    class ClientHandlerFactory {
+    class ClientTransportFactory {
         +Create()
     }
-    class DirectClientHandler
-    class DirectMultiChannelHandler
+    class DirectClientTransport
+    class DirectMultiChannelTransport
     class HixlCSClient {
         +Connect()
         +RegMem()
@@ -110,10 +110,10 @@ classDiagram
 
     EngineFactory --> HixlEngine : EnableFabricMem or ubmem
     HixlEngine --> HixlCSServer
-    HixlEngine --> ClientHandlerFactory
-    ClientHandlerFactory --> DirectClientHandler : default
-    ClientHandlerFactory --> DirectMultiChannelHandler : UBOE/UBG and workers greater than 1
-    DirectClientHandler --> HixlCSClient
+    HixlEngine --> ClientTransportFactory
+    ClientTransportFactory --> DirectClientTransport : default
+    ClientTransportFactory --> DirectMultiChannelTransport : UBOE/UBG and workers greater than 1
+    DirectClientTransport --> HixlCSClient
     HixlCSClient --> Endpoint
     Endpoint --> ChannelFactory : creates concrete channel
     Endpoint <|-- UbMemEndpoint
@@ -271,11 +271,11 @@ sequenceDiagram
 
 ### Cleanup, concurrency, and heartbeat
 
-`Disconnect` / `Finalize` stay on the CS path: `ClientManager::DestroyClient` → handler `Finalize` → `HixlCSClient::Destroy`. Destroy runs `client_channel_->Destroy()` first (the device channel aborts in-flight handles and releases notify resources, and `UbMemChannel` closes `UbMemEngine`, before the transport is torn down), then `ClearRemoteMemInfo()`, and finally `Endpoint::Finalize`: `MemUnreg`, `EndpointDestroy`. `EndpointDestroy` drops local registrations, while an already imported remote mapping is released normally through `UnimportMem` (via `ClearRemoteMemInfo`); the unmap inside `UbMemMemory` on endpoint destroy is only a backstop. The pool frees each slot's `ubmem_stream` on abort and teardown.
+`Disconnect` / `Finalize` stay on the CS path: `ClientManager::DestroyClient` → transport `Finalize` → `HixlCSClient::Destroy`. Destroy runs `client_channel_->Destroy()` first (the device channel aborts in-flight handles and releases notify resources, and `UbMemChannel` closes `UbMemEngine`, before the transport is torn down), then `ClearRemoteMemInfo()`, and finally `Endpoint::Finalize`: `MemUnreg`, `EndpointDestroy`. `EndpointDestroy` drops local registrations, while an already imported remote mapping is released normally through `UnimportMem` (via `ClearRemoteMemInfo`); the unmap inside `UbMemMemory` on endpoint destroy is only a backstop. The pool frees each slot's `ubmem_stream` on abort and teardown.
 
 Peer liveness stays on CS. With `auto_connect`, `ClientManager` sends heartbeats and DestroyClient on failure. The server reclaims sessions with `EPOLLRDHUP` and TCP keepalive. `enable_fabric_mem` does not start its own heartbeat thread.
 
-Concurrency: `Finalize` is not considered concurrent with other public APIs. One CS client's Connect, transfer, and Destroy are serialized by `HixlCSClient::mutex_`; UB_MEM always uses one client per handler. `VirtualMemoryManager::global_virtual_memory_mutex_` guards the VMM pool, its initialization, and its configuration; the channel table moved down to each endpoint, so it needs no process-wide lock. Inside `UbMemMemory`, the registration mutex guards registration and overlap checks, and the mapping mutex guards imports. `TransferPool` owns the slot pool and the `ubmem_stream` lifetime. Disconnect aborts in-flight device work before unmap so a live stream cannot touch a torn-down mapping.
+Concurrency: `Finalize` is not considered concurrent with other public APIs. One CS client's Connect, transfer, and Destroy are serialized by `HixlCSClient::mutex_`; UB_MEM always uses one client per transport. `VirtualMemoryManager::global_virtual_memory_mutex_` guards the VMM pool, its initialization, and its configuration; the channel table moved down to each endpoint, so it needs no process-wide lock. Inside `UbMemMemory`, the registration mutex guards registration and overlap checks, and the mapping mutex guards imports. `TransferPool` owns the slot pool and the `ubmem_stream` lifetime. Disconnect aborts in-flight device work before unmap so a live stream cannot touch a torn-down mapping.
 
 ### Key pseudocode
 
@@ -335,7 +335,7 @@ Status TransferOneBatch(UbMemEngine &engine, bool is_get, const HixlOneSideOpDes
 - `tests/cpp/hixl/ubmem/ubmem_cs_client_ut.cc`
 - `tests/cpp/hixl/ubmem/ubmem_cs_server_ut.cc`
 - `tests/cpp/hixl/ubmem/ubmem_aicpu_param_ut.cc`
-- `tests/cpp/hixl/engine/client_handler_factory_ut.cc`
+- `tests/cpp/hixl/engine/client_transport_factory_ut.cc`
 - `tests/cpp/hixl/engine/endpoint_generator_ut.cc`
 - `tests/cpp/hixl/engine/hixl_options_unittest.cc`
 - `tests/cpp/hixl/engine/hixl_engine_unittest.cc`
@@ -352,7 +352,7 @@ Status TransferOneBatch(UbMemEngine &engine, bool is_get, const HixlOneSideOpDes
 | Process-wide VA pool lifetime | `VirtualMemoryManager` | endpoint teardown does not release the global VA pool; the singleton destructor releases it after process-wide users are gone; local registrations are per endpoint |
 | Switch equivalence | `HixlOptions::ApplyUbMemEquivalence` | `EnableUseFabricMem=1` injects `ubmem`; `task_stream_num` aligns with `num_workers`; AICPU with workers>1 returns `PARAM_INVALID` |
 | Endpoint generation | `AppendUbMemIfRequested` (V1) / `AppendRequestedUbMemEndpoint` (V2) | ubmem always emits device; A5 (V2) appends ubmem only when `protocol_desc` explicitly contains it; `enable_aicpu_unfold` changes submission mode only; can coexist with `roce:device`; `ubmem:host` is invalid |
-| Handler selection | `ClientHandlerFactory` | ubmem uses one `DirectClientHandler` in AICPU and memcpy modes; UBOE/UBG still use `DirectMultiChannelHandler` with multiple workers |
+| Transport selection | `ClientTransportFactory` | ubmem uses one `DirectClientTransport` in AICPU and memcpy modes; UBOE/UBG still use `DirectMultiChannelTransport` with multiple workers |
 | Register/export/import | `UbMemMemory` / `UbMemEndpoint` | local export plus peer import rewrites peer addresses in `TranslateRemoteDescs`; null address rejected; overlapping ranges reuse a handle |
 | Loopback ownership | `UbMemMemory::Import` | the endpoint's or this process's export record matches; flipped handle bytes or a changed va/len do not; the identity path imports nothing and maps nothing, and `Finalize` unmaps nothing; a desc with flipped handle bytes still takes the import path; an export ends with the registration that holds it |
 | Descriptor codec | `EncodeShareHandles` / `DecodeShareHandles` | round-trip keeps va/len/share_handle/mem_type; empty payload fails |

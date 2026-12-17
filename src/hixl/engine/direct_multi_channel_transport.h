@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_MULTI_CHANNEL_HANDLER_H_
-#define CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_MULTI_CHANNEL_HANDLER_H_
+#ifndef CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_MULTI_CHANNEL_TRANSPORT_H_
+#define CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_MULTI_CHANNEL_TRANSPORT_H_
 
 #include <cstdint>
 #include <map>
@@ -19,17 +19,17 @@
 #include <utility>
 #include <vector>
 #include "common/hixl_inner_types.h"
-#include "engine/client_handler.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport.h"
+#include "engine/client_transport_factory.h"
 #include "engine/multi_channel_dispatcher.h"
 
 namespace hixl {
 
-class DirectMultiChannelHandler final : public IClientHandler {
+class DirectMultiChannelTransport final : public IClientTransport {
  public:
-  static Status Create(const HandlerCreateArgs &args, const HandlerSpec &spec,
-                       std::unique_ptr<DirectMultiChannelHandler> &out);
-  ~DirectMultiChannelHandler() override = default;
+  static Status Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
+                       std::unique_ptr<DirectMultiChannelTransport> &out);
+  ~DirectMultiChannelTransport() override = default;
 
   Status Connect(uint32_t timeout_ms) override;
   bool IsConnected() const override;
@@ -53,8 +53,8 @@ class DirectMultiChannelHandler final : public IClientHandler {
   }
 
  public:
-  explicit DirectMultiChannelHandler(const std::string &local_engine = "", const std::string &remote_engine = "",
-                                     const EndpointPair &pair = EndpointPair{});
+  explicit DirectMultiChannelTransport(const std::string &local_engine = "", const std::string &remote_engine = "",
+                                       const EndpointPair &pair = EndpointPair{});
 
  private:
   // Disconnects the first count workers and reports the first error.
@@ -73,4 +73,4 @@ class DirectMultiChannelHandler final : public IClientHandler {
 
 }  // namespace hixl
 
-#endif  // CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_MULTI_CHANNEL_HANDLER_H_
+#endif  // CANN_HIXL_SRC_HIXL_ENGINE_DIRECT_MULTI_CHANNEL_TRANSPORT_H_

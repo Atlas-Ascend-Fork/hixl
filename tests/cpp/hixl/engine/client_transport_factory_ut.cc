@@ -27,12 +27,12 @@
 #include "common/scope_guard.h"
 #include "cs/ubmem/ubmem_virtual_memory_manager.h"
 #include "depends/sys_api/src/sys_api_wrap.h"
-#include "engine/client_handler.h"
-#include "engine/client_handler_factory.h"
-#include "engine/direct_client_handler.h"
-#include "engine/direct_multi_channel_handler.h"
-#include "engine/ub_client_handler.h"
-#include "engine/ub_multi_channel_handler.h"
+#include "engine/client_transport.h"
+#include "engine/client_transport_factory.h"
+#include "engine/direct_client_transport.h"
+#include "engine/direct_multi_channel_transport.h"
+#include "engine/ub_client_transport.h"
+#include "engine/ub_multi_channel_transport.h"
 #include "engine/endpoint_test_utils.h"
 #include "engine/test_mmpa_utils.h"
 #include "hixl/hixl_types.h"
@@ -51,17 +51,17 @@ EndpointConfig MakeUbMemEp() {
   return ep;
 }
 
-HandlerCreateArgs MakeDirectArgs(uint32_t workers) {
-  HandlerCreateArgs args{};
+TransportSessionArgs MakeDirectArgs(uint32_t workers) {
+  TransportSessionArgs args{};
   args.server_ip = "127.0.0.1";
   args.server_port = 26662U;
   args.global_config.comm_resource_config.multi_worker_num = workers;
   return args;
 }
 
-HandlerSpec MakeDirectSpec() {
-  HandlerSpec spec{};
-  spec.handler_type = HandlerType::DIRECT;
+TransportRouteSpec MakeDirectSpec() {
+  TransportRouteSpec spec{};
+  spec.transport_kind = TransportKind::DIRECT;
   EndpointPair pair{};
   pair.local = MakeUbMemEp();
   pair.remote = MakeUbMemEp();
@@ -71,7 +71,7 @@ HandlerSpec MakeDirectSpec() {
 }
 }  // namespace
 
-class ClientHandlerFactoryUbMemUt : public hixl::test::PlainTlsTest {
+class ClientTransportFactoryUbMemUt : public hixl::test::PlainTlsTest {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(hixl::test::PlainTlsTest::SetUp());
@@ -90,13 +90,13 @@ class ClientHandlerFactoryUbMemUt : public hixl::test::PlainTlsTest {
   std::shared_ptr<endpoint_test::MockAclRuntimeStub> acl_stub_;
 };
 
-TEST_F(ClientHandlerFactoryUbMemUt, DeviceKeepsSingleDirectHandlerWhenWorkersGreaterThanOne) {
-  std::unique_ptr<IClientHandler> handler;
-  ASSERT_EQ(ClientHandlerFactory::Create(MakeDirectArgs(2U), MakeDirectSpec(), handler), SUCCESS);
-  ASSERT_NE(handler, nullptr);
-  EXPECT_NE(dynamic_cast<DirectClientHandler *>(handler.get()), nullptr);
-  EXPECT_EQ(dynamic_cast<DirectMultiChannelHandler *>(handler.get()), nullptr);
-  EXPECT_EQ(handler->Finalize(), SUCCESS);
+TEST_F(ClientTransportFactoryUbMemUt, DeviceKeepsSingleDirectTransportWhenWorkersGreaterThanOne) {
+  std::unique_ptr<IClientTransport> transport;
+  ASSERT_EQ(ClientTransportFactory::Create(MakeDirectArgs(2U), MakeDirectSpec(), transport), SUCCESS);
+  ASSERT_NE(transport, nullptr);
+  EXPECT_NE(dynamic_cast<DirectClientTransport *>(transport.get()), nullptr);
+  EXPECT_EQ(dynamic_cast<DirectMultiChannelTransport *>(transport.get()), nullptr);
+  EXPECT_EQ(transport->Finalize(), SUCCESS);
 }
 
 namespace {
@@ -134,7 +134,7 @@ void ServeGetMemInfo(int32_t fd) {
 }
 }  // namespace
 
-class ClientHandlerFactoryUbUt : public hixl::test::PlainTlsTest {
+class ClientTransportFactoryUbUt : public hixl::test::PlainTlsTest {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(hixl::test::PlainTlsTest::SetUp());
@@ -148,8 +148,8 @@ class ClientHandlerFactoryUbUt : public hixl::test::PlainTlsTest {
     llm::AclRuntimeStub::Reset();
   }
 
-  HandlerCreateArgs MakeUbArgs(uint32_t workers) {
-    HandlerCreateArgs args{};
+  TransportSessionArgs MakeUbArgs(uint32_t workers) {
+    TransportSessionArgs args{};
     args.server_ip = "127.0.0.1";
     args.server_port = 26663U;
     args.global_config.comm_resource_config.multi_worker_num = workers;
@@ -157,9 +157,9 @@ class ClientHandlerFactoryUbUt : public hixl::test::PlainTlsTest {
     return args;
   }
 
-  HandlerSpec MakeUbSpec() {
-    HandlerSpec spec{};
-    spec.handler_type = HandlerType::UB;
+  TransportRouteSpec MakeUbSpec() {
+    TransportRouteSpec spec{};
+    spec.transport_kind = TransportKind::UB;
     EndpointPair pair{};
     pair.local = MakeUbCtpEp();
     pair.remote = MakeUbCtpEp();
@@ -171,7 +171,7 @@ class ClientHandlerFactoryUbUt : public hixl::test::PlainTlsTest {
   std::shared_ptr<endpoint_test::MockAclRuntimeStub> acl_stub_;
 };
 
-TEST_F(ClientHandlerFactoryUbUt, WorkersGreaterThanOneCreatesUbMultiChannelHandler) {
+TEST_F(ClientTransportFactoryUbUt, WorkersGreaterThanOneCreatesUbMultiChannelTransport) {
   int32_t fds[2] = {-1, -1};
   ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
   // 失败路径快速退出：recv 超时 + fd 统一回收，避免回归时挂起
@@ -186,19 +186,19 @@ TEST_F(ClientHandlerFactoryUbUt, WorkersGreaterThanOneCreatesUbMultiChannelHandl
 
   std::thread server([fd = fds[1]]() { ServeGetMemInfo(fd); });
 
-  std::unique_ptr<IClientHandler> handler;
+  std::unique_ptr<IClientTransport> transport;
   auto args = MakeUbArgs(2U);
   args.connection = test::Connection(fds[0]);
-  const Status create_ret = ClientHandlerFactory::Create(args, MakeUbSpec(), handler);
+  const Status create_ret = ClientTransportFactory::Create(args, MakeUbSpec(), transport);
   server.join();
   ASSERT_EQ(create_ret, SUCCESS);
-  ASSERT_NE(handler, nullptr);
-  EXPECT_NE(dynamic_cast<UbMultiChannelHandler *>(handler.get()), nullptr);
-  EXPECT_EQ(handler->Finalize(), SUCCESS);
+  ASSERT_NE(transport, nullptr);
+  EXPECT_NE(dynamic_cast<UbMultiChannelTransport *>(transport.get()), nullptr);
+  EXPECT_EQ(transport->Finalize(), SUCCESS);
   // fd_guard 在作用域退出时统一关闭 fds（成功/失败路径均覆盖）
 }
 
-TEST_F(ClientHandlerFactoryUbUt, SingleWorkerFallsBackToUbClientHandler) {
+TEST_F(ClientTransportFactoryUbUt, SingleWorkerFallsBackToUbClientTransport) {
   int32_t fds[2] = {-1, -1};
   ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
   // 失败路径快速退出：recv 超时 + fd 统一回收，避免回归时挂起
@@ -213,16 +213,16 @@ TEST_F(ClientHandlerFactoryUbUt, SingleWorkerFallsBackToUbClientHandler) {
 
   std::thread server([fd = fds[1]]() { ServeGetMemInfo(fd); });
 
-  std::unique_ptr<IClientHandler> handler;
+  std::unique_ptr<IClientTransport> transport;
   auto args = MakeUbArgs(1U);
   args.connection = test::Connection(fds[0]);
-  const Status create_ret = ClientHandlerFactory::Create(args, MakeUbSpec(), handler);
+  const Status create_ret = ClientTransportFactory::Create(args, MakeUbSpec(), transport);
   server.join();
   ASSERT_EQ(create_ret, SUCCESS);
-  ASSERT_NE(handler, nullptr);
-  EXPECT_EQ(dynamic_cast<UbMultiChannelHandler *>(handler.get()), nullptr);
-  EXPECT_NE(dynamic_cast<UbClientHandler *>(handler.get()), nullptr);
-  EXPECT_EQ(handler->Finalize(), SUCCESS);
+  ASSERT_NE(transport, nullptr);
+  EXPECT_EQ(dynamic_cast<UbMultiChannelTransport *>(transport.get()), nullptr);
+  EXPECT_NE(dynamic_cast<UbClientTransport *>(transport.get()), nullptr);
+  EXPECT_EQ(transport->Finalize(), SUCCESS);
   // fd_guard 在作用域退出时统一关闭 fds（成功/失败路径均覆盖）
 }
 }  // namespace hixl

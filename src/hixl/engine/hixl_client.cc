@@ -20,10 +20,10 @@
 #include "common/ctrl_msg.h"
 #include "common/ctrl_msg_plugin.h"
 #include "common/scope_guard.h"
-#include "engine/client_handler_factory.h"
+#include "engine/client_transport_factory.h"
 #include "engine/endpoint_generator/endpoint_generator.h"
 #include "engine/endpoint_matcher.h"
-#include "engine/routing_client_handler.h"
+#include "engine/routing_client_transport.h"
 #include "profiling/prof_reporter.h"
 #include "nlohmann/json.hpp"
 
@@ -79,11 +79,11 @@ Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_
       local_engine_.c_str(), remote_engine_.c_str(), local_endpoint_list.size(), remote_endpoint_list.size());
   link_pairs_ = plans[0].pairs;
   HIXL_EVENT(
-      "[HixlClient] link selected, local_engine:%s, remote_engine:%s, handler:%s, pair_count:%zu, route_count:%zu",
-      local_engine_.c_str(), remote_engine_.c_str(), EndpointMatcher::HandlerTypeToString(plans[0].executor_kind),
+      "[HixlClient] link selected, local_engine:%s, remote_engine:%s, transport:%s, pair_count:%zu, route_count:%zu",
+      local_engine_.c_str(), remote_engine_.c_str(), EndpointMatcher::TransportKindToString(plans[0].transport_kind),
       plans[0].pairs.size(), plans.size());
   LogLinkPairs("link");
-  HandlerCreateArgs args{};
+  TransportSessionArgs args{};
   args.server_ip = server_ip_;
   args.server_port = server_port_;
   args.rdma_tc = rdma_tc_;
@@ -94,10 +94,12 @@ Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_
   args.connection = connection_;
   args.local_engine = local_engine_;
   args.remote_engine = remote_engine_;
-  HIXL_CHK_STATUS_RET(RoutingClientHandler::Create(args, plans, client_handler_),
-                      "RoutingClientHandler create handler failed, local_engine:%s, remote_engine:%s, route_count:%zu",
-                      local_engine_.c_str(), remote_engine_.c_str(), plans.size());
-  HIXL_CHECK_NOTNULL(client_handler_, "RoutingClientHandler create handler failed, local_engine:%s, remote_engine:%s",
+  HIXL_CHK_STATUS_RET(
+      RoutingClientTransport::Create(args, plans, client_transport_),
+      "RoutingClientTransport create transport failed, local_engine:%s, remote_engine:%s, route_count:%zu",
+      local_engine_.c_str(), remote_engine_.c_str(), plans.size());
+  HIXL_CHECK_NOTNULL(client_transport_,
+                     "RoutingClientTransport create transport failed, local_engine:%s, remote_engine:%s",
                      local_engine_.c_str(), remote_engine_.c_str());
   HIXL_DISMISS_GUARD(close_ctrl_socket);
   return SUCCESS;
@@ -153,12 +155,12 @@ Status HixlClient::RecvEndpointInfoResp(const CtrlMsgPluginPtr &connection,
 
 Status HixlClient::RegisterMem(const std::vector<MemHandleInfo> &mem_info_list) {
   std::lock_guard<std::mutex> lock(mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(client_handler_ != nullptr, FAILED, "HixlClient is not initialized");
+  HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   for (const auto &mi : mem_info_list) {
-    HIXL_CHK_STATUS_RET(client_handler_->RegisterMem(mi));
+    HIXL_CHK_STATUS_RET(client_transport_->RegisterMem(mi));
   }
   if (is_connected_) {
-    // 活链路上新增的注册：handler 已收到，传输通道需重连后才会拉取。失败推送不置脏。
+    // 活链路上新增的注册：transport 已收到，传输通道需重连后才会拉取。失败推送不置脏。
     local_mem_changed_ = true;
   }
   return SUCCESS;
@@ -166,11 +168,11 @@ Status HixlClient::RegisterMem(const std::vector<MemHandleInfo> &mem_info_list) 
 
 Status HixlClient::DeregisterMem(MemHandle mem_handle) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (client_handler_ == nullptr) {
+  if (client_transport_ == nullptr) {
     return SUCCESS;
   }
-  HIXL_CHK_STATUS_RET(client_handler_->DeregisterMem(mem_handle), "HixlClient deregister memory failed, mem_handle:%p",
-                      mem_handle);
+  HIXL_CHK_STATUS_RET(client_transport_->DeregisterMem(mem_handle),
+                      "HixlClient deregister memory failed, mem_handle:%p", mem_handle);
   return SUCCESS;
 }
 
@@ -189,7 +191,7 @@ Status HixlClient::Disconnect() {
     return SUCCESS;
   }
   ClearTransferReqs();
-  Status ret = (client_handler_ != nullptr) ? client_handler_->Disconnect() : SUCCESS;
+  Status ret = (client_transport_ != nullptr) ? client_transport_->Disconnect() : SUCCESS;
   is_connected_ = false;
   return ret;
 }
@@ -246,15 +248,15 @@ Status HixlClient::ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const Engi
   // Take the use before reading the link state, so that idle eviction cannot destroy this client in between.
   AcquireUse();
   HIXL_DISMISSABLE_GUARD(use_guard, [this]() { ReleaseUse(); });
-  // mutex_ is held across the handler call, like Connect(): the handler is destroyed by a concurrent Finalize
+  // mutex_ is held across the transport call, like Connect(): the transport is destroyed by a concurrent Finalize
   // otherwise, and it exchanges control-plane messages that must not interleave with SendNotify.
   std::lock_guard<std::mutex> lock(mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(client_handler_ != nullptr, FAILED, "HixlClient is not initialized");
+  HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   // Recovery is the caller's decision: Disconnect then import again.
   HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED,
                            "[HixlClient] md import rejected, link is not connected, remote_engine:%s",
                            remote_engine_.c_str());
-  HIXL_CHK_STATUS_RET(client_handler_->ImportRemoteMem(md.mem, timeout_ms),
+  HIXL_CHK_STATUS_RET(client_transport_->ImportRemoteMem(md.mem, timeout_ms),
                       "Failed to import remote mem, remote_engine:%s", remote_engine_.c_str());
   HIXL_EVENT("[HixlClient] remote mem imported, mem_bytes:%zu, remote_engine:%s", md.mem.size(),
              remote_engine_.c_str());
@@ -263,12 +265,12 @@ Status HixlClient::ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const Engi
 
 Status HixlClient::Connect(uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(client_handler_ != nullptr, FAILED, "HixlClient is not initialized");
+  HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   HIXL_EVENT("[HixlClient] connect link start, local_engine:%s, remote_engine:%s, timeout_ms:%u", local_engine_.c_str(),
              remote_engine_.c_str(), timeout_ms);
   LogLinkPairs("connect link start");
-  HIXL_DISMISSABLE_GUARD(dump_guard, [this]() { client_handler_->Dump("connect failed", DumpLogLevel::ERROR); });
-  Status ret = client_handler_->Connect(timeout_ms);
+  HIXL_DISMISSABLE_GUARD(dump_guard, [this]() { client_transport_->Dump("connect failed", DumpLogLevel::ERROR); });
+  Status ret = client_transport_->Connect(timeout_ms);
   if (ret == ALREADY_CONNECTED) {
     HIXL_DISMISS_GUARD(dump_guard);
   } else if (ret != SUCCESS) {
@@ -287,11 +289,12 @@ Status HixlClient::TransferSync(const std::vector<TransferOpDesc> &op_descs, Tra
                                 uint32_t timeout_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "HixlClient TransferSync failed, op_descs is empty");
-  HIXL_CHK_BOOL_RET_STATUS(client_handler_ != nullptr, FAILED, "HixlClient is not initialized");
+  HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected");
   HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient TransferSync rejected, client is finalized");
-  HIXL_DISMISSABLE_GUARD(dump_guard, [this]() { client_handler_->Dump("transfer sync failed", DumpLogLevel::ERROR); });
-  Status ret = client_handler_->TransferSync(op_descs, operation, timeout_ms);
+  HIXL_DISMISSABLE_GUARD(dump_guard,
+                         [this]() { client_transport_->Dump("transfer sync failed", DumpLogLevel::ERROR); });
+  Status ret = client_transport_->TransferSync(op_descs, operation, timeout_ms);
   if ((ret == SUCCESS) || (ret == RESOURCE_EXHAUSTED)) {
     // A full pool is a result the caller handles by retrying; the link is fine and there is nothing to dump.
     HIXL_DISMISS_GUARD(dump_guard);
@@ -308,8 +311,9 @@ Status HixlClient::TransferAsync(const std::vector<TransferOpDesc> &op_descs, Tr
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "HixlClient TransferAsync failed, op_descs is empty");
   HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected");
-  HIXL_CHK_BOOL_RET_STATUS(client_handler_ != nullptr, FAILED, "HixlClient is not initialized");
-  HIXL_DISMISSABLE_GUARD(dump_guard, [this]() { client_handler_->Dump("transfer async failed", DumpLogLevel::ERROR); });
+  HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
+  HIXL_DISMISSABLE_GUARD(dump_guard,
+                         [this]() { client_transport_->Dump("transfer async failed", DumpLogLevel::ERROR); });
   HixlProfType prof_type = (operation == READ ? HixlProfType::HixlOpBatchRead : HixlProfType::HixlOpBatchWrite);
   const TransferRequest request{nullptr, {GetProfStart(prof_type), operation, AscendString()}};
   TransferReq id = nullptr;
@@ -318,7 +322,7 @@ Status HixlClient::TransferAsync(const std::vector<TransferOpDesc> &op_descs, Tr
                       remote_engine_.c_str());
   auto *record = request_manager_.Get(id);
   HIXL_CHECK_NOTNULL(record);
-  Status ret = client_handler_->TransferAsync(op_descs, operation, record->backend_req);
+  Status ret = client_transport_->TransferAsync(op_descs, operation, record->backend_req);
   if (ret != SUCCESS) {
     request_manager_.Remove(id);
     if (ret == RESOURCE_EXHAUSTED) {
@@ -341,7 +345,7 @@ Status HixlClient::GetTransferStatus(const TransferReq &req, TransferStatus &sta
     status = TransferStatus::WAITING;
     return SUCCESS;
   }
-  if (client_handler_ == nullptr) {
+  if (client_transport_ == nullptr) {
     HIXL_LOGE(FAILED, "HixlClient is not initialized");
     status = TransferStatus::FAILED;
     return FAILED;
@@ -356,8 +360,8 @@ Status HixlClient::GetTransferStatus(const TransferReq &req, TransferStatus &sta
   transfer_info = request->info;
 
   HIXL_DISMISSABLE_GUARD(dump_guard,
-                         [this]() { client_handler_->Dump("get transfer status failed", DumpLogLevel::ERROR); });
-  Status ret = client_handler_->GetTransferStatus(request->backend_req, status);
+                         [this]() { client_transport_->Dump("get transfer status failed", DumpLogLevel::ERROR); });
+  Status ret = client_transport_->GetTransferStatus(request->backend_req, status);
   if (ret != SUCCESS) {
     RemoveTransferReq(req);
     return ret;
@@ -428,12 +432,12 @@ Status HixlClient::Finalize() {
              remote_engine_.c_str());
   LogLinkPairs("disconnect link start");
   HIXL_DISMISSABLE_GUARD(dump_guard, [this]() {
-    if (client_handler_ != nullptr) {
-      client_handler_->Dump("disconnect failed", DumpLogLevel::ERROR);
+    if (client_transport_ != nullptr) {
+      client_transport_->Dump("disconnect failed", DumpLogLevel::ERROR);
     }
   });
   CloseCtrlSocket();
-  Status ret = (client_handler_ != nullptr) ? client_handler_->Finalize() : SUCCESS;
+  Status ret = (client_transport_ != nullptr) ? client_transport_->Finalize() : SUCCESS;
   if (ret == SUCCESS) {
     HIXL_DISMISS_GUARD(dump_guard);
     HIXL_EVENT("[HixlClient] disconnect link success, local_engine:%s, remote_engine:%s", local_engine_.c_str(),
@@ -506,12 +510,10 @@ Status HixlClient::Recover() {
   if (!lock.owns_lock()) {
     return SUCCESS;
   }
-  if (is_finalized_ || client_handler_ == nullptr) {
+  if (is_finalized_ || client_transport_ == nullptr) {
     return SUCCESS;
   }
-  // Only a handler that owns routes has anything to recover; a leaf handler answers no.
-  auto *recoverable = dynamic_cast<IRouteRecovery *>(client_handler_.get());
-  return recoverable == nullptr ? SUCCESS : recoverable->RecoverRoutes();
+  return client_transport_->RecoverRoutes();
 }
 
 bool HixlClient::IsCtrlSocketWritable() const {

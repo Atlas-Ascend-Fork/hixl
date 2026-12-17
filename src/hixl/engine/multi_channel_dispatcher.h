@@ -21,7 +21,7 @@
 #include "common/hixl_inner_types.h"
 #include "common/thread_pool.h"
 #include "cs/hixl_cs.h"
-#include "engine/client_handler.h"
+#include "engine/client_transport.h"
 #include "hixl/hixl_types.h"
 
 namespace hixl {
@@ -29,7 +29,7 @@ namespace hixl {
 // 单链路多 worker 并发传输执行器：handle 生命周期、buffer 拆分、
 // 线程池调度、完成状态收敛。
 // 并发契约：本类无内部锁，调用方须串行化 Submit/CheckStatus/Reset/DestroyHandles
-// （UB 路径由 complete/sync 锁保证，DIRECT 路径由 handler 的 mutex_ 保证）。
+// （UB 路径由 complete/sync 锁保证，DIRECT 路径由 transport 的 mutex_ 保证）。
 class MultiChannelDispatcher {
  public:
   MultiChannelDispatcher() = default;

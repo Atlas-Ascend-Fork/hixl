@@ -1581,8 +1581,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16SelectsBothMappedEnds) {
                                         MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
   const int calls_before = DcmiStubDeviceInfoCalls();
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), SUCCESS);
   EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
@@ -1610,15 +1610,15 @@ TEST_F(LocalCommResGenerateTest, MatchFm16LosesToConfiguredLink) {
   std::vector<EndpointConfig> local = {local_fm16, local_mesh, local_clos};
   std::vector<EndpointConfig> remote = {remote_fm16, remote_mesh, remote_clos};
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), SUCCESS);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "clos_local");
 
   GlobalResourceConfig peer_first;
   peer_first.comm_resource_config.link_priority = std::vector<LinkType>{LinkType::PEER2PEER};
   pairs.clear();
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler, peer_first), SUCCESS);
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport, peer_first), SUCCESS);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
 }
@@ -1631,8 +1631,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16IgnoresPlane) {
   std::vector<EndpointConfig> local = {local_ep};
   std::vector<EndpointConfig> remote = {remote_ep};
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), SUCCESS);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
   EXPECT_EQ(pairs[0].remote.comm_id, "eid_peer");
@@ -1642,8 +1642,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16ServerIndexOne) {
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:0", 7, 15)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:15", 0, 0)};
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), SUCCESS);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
   EXPECT_EQ(pairs[0].remote.comm_id, "eid_peer");
@@ -1678,8 +1678,8 @@ TEST_F(LocalCommResGenerateTest, MatchRejectsOutOfRangeFm16DstEid) {
   } restore_slog;
   llm::SlogStub::SetInstance(slog);
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), PARAM_INVALID);
   (void)restore_slog;
   EXPECT_TRUE(pairs.empty());
   EXPECT_TRUE(slog->IsPatternCaptured("dst_eid=npu:16"));
@@ -1700,8 +1700,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16MissingRemoteLocalId) {
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:1", 0, 0)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, -1)};
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), PARAM_INVALID);
   EXPECT_TRUE(pairs.empty());
 }
 
@@ -1711,8 +1711,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16UsesStampedLocalIdWhenServerIndexIsBad
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
   const int calls_before = DcmiStubDeviceInfoCalls();
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), SUCCESS);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), SUCCESS);
   EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before);
   ASSERT_EQ(pairs.size(), 1U);
   EXPECT_EQ(pairs[0].local.comm_id, "eid_self");
@@ -1723,8 +1723,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16MissingLocalLocalId) {
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:15", 0, -1)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:0", 7, 15)};
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), PARAM_INVALID);
   EXPECT_TRUE(pairs.empty());
 }
 
@@ -1732,8 +1732,8 @@ TEST_F(LocalCommResGenerateTest, MatchFm16DstMismatchLogsNoPeer) {
   std::vector<EndpointConfig> local = {MakeFm16Endpoint("eid_self", "npu:15", 0, 0)};
   std::vector<EndpointConfig> remote = {MakeFm16Endpoint("eid_peer", "npu:1", 7, 15)};
   std::vector<EndpointPair> pairs;
-  HandlerType handler = HandlerType::DIRECT;
-  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, handler), PARAM_INVALID);
+  TransportKind transport = TransportKind::DIRECT;
+  EXPECT_EQ(EndpointMatcher::MatchEndpoints(local, remote, pairs, transport), PARAM_INVALID);
   EXPECT_TRUE(pairs.empty());
 }
 
