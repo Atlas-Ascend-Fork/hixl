@@ -197,6 +197,19 @@ options = {
 - 默认值：不配置。
 - 作用：配置HIXL全局资源，包含通信资源与建链、数据传输批次、Fabric Mem、异步建链/断链连接池、链路池，以及本地通信资源文件（与 [LocalCommRes](#option_local_comm_res) 配套）等，全部字段见下表。
 
+以下 `jsonc` 代码块保留字段注释，仅用于配置说明；传入接口的值必须是去除注释后的合法 JSON 字符串。配置字符串的构造示例：
+
+```python
+import json
+import hixl
+
+resource_config = {
+    "connect_pool.thread_num": "2",
+    "connect_pool.task_queue_capacity": "256"
+}
+options = {hixl.OPTION_GLOBAL_RESOURCE_CONFIG: json.dumps(resource_config)}
+```
+
 **表 GlobalResourceConfig 字段清单**
 
 | 字段名 | 数据类型 | 必选/可选 | 简介 |
@@ -357,7 +370,7 @@ options = {
 
 使用示例：
 
-```text
+```jsonc
 {
     "comm_resource_config.protocol_desc": ["ub_ctp:device", "ub_ctp:host"], //可选，限定可用的通信协议与通信设备位置范围
     "comm_resource_config.listen_port": "26666", //可选，device侧网卡监听端口，取值范围[1, 65535]
@@ -438,7 +451,7 @@ options = {
 
 使用示例：
 
-```text
+```jsonc
 {
     "transfer_config.max_transfer_count_per_batch": 1022 //可选，单个内部传输批次最多包含的 buffer 数量，默认1920；Ascend 950PR&950DT系列产品 Host RoCE 默认值及产品支持的最大值为1022
 }
@@ -455,7 +468,7 @@ options = {
 
 使用示例：
 
-```text
+```jsonc
 {
     "fabric_memory.max_capacity": "128", //虚拟内存池的大小。取值范围：(0, 1024]之间的整数，默认值：32，单位TB，实际可用范围由底层决定
     "fabric_memory.start_address": "40", //虚拟内存池起始地址。取值范围：[0, 1024]之间的整数，默认值：40，单位TB
@@ -473,7 +486,7 @@ options = {
 
 使用示例：
 
-```text
+```jsonc
 {
     "connect_pool.thread_num": "2", //连接池线程数量。取值范围：[1, 64]之间的整数，默认值：2
     "connect_pool.task_queue_capacity": "256" //连接池任务队列容量。取值范围：[1, 65535]之间的整数，默认值：128
@@ -522,7 +535,7 @@ HIXL_CS模式下只需配置max_channel，高低水位配置不生效。此时�
 
 通信域模式使用示例：
 
-```text
+```jsonc
 {
     "channel_pool.max_channel": "10", //最大链路个数。取值范围：(0, 512]之间的整数，默认值：512
     "channel_pool.high_waterline": "0.3", //链路回收的高水位阈值，取值范围：(0, 1)之间的小数，需要和channel_pool.low_waterline同时配置
@@ -1030,7 +1043,14 @@ ret = engine.connect_async("127.0.0.1:16001", timeout_in_millis=5000)
 
 - 继承connect接口的所有约束。
 - 线程池线程数量和任务队列长度通过Hixl的initialize接口进行配置。
-<br>- "GlobalResourceConfig": "{"connect_pool.thread_num":"2","connect_pool.task_queue_capacity":"256"}"
+
+  ```python
+  options = {
+      hixl.OPTION_GLOBAL_RESOURCE_CONFIG:
+          '{"connect_pool.thread_num":"2","connect_pool.task_queue_capacity":"256"}'
+  }
+  ```
+
 - connect\_async/disconnect\_async接口不与connect/disconnect接口混用。
 - 对同一remote\_engine下发多个任务时，按下发顺序执行；不同remote\_engine的任务允许并发执行。获取的任务状态为最新下发任务的状态。
 
@@ -1070,7 +1090,14 @@ ret = engine.disconnect_async("127.0.0.1:16001", timeout_in_millis=5000)
 
 - 继承disconnect接口的所有约束。
 - 线程池线程数量和任务队列长度通过Hixl的initialize接口进行配置。
-<br>- "GlobalResourceConfig": "{"connect_pool.thread_num":"2","connect_pool.task_queue_capacity":"256"}"
+
+  ```python
+  options = {
+      hixl.OPTION_GLOBAL_RESOURCE_CONFIG:
+          '{"connect_pool.thread_num":"2","connect_pool.task_queue_capacity":"256"}'
+  }
+  ```
+
 - connect\_async/disconnect\_async接口不与connect/disconnect接口混用。
 - 对同一remote\_engine下发多个任务时，按下发顺序执行；不同remote\_engine的任务允许并发执行。获取的任务状态为最新下发任务的状态。
 
