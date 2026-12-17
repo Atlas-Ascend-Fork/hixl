@@ -409,6 +409,7 @@ class LlmDatadistV1ModeMockSt(unittest.TestCase):
 
     @patch("llm_datadist.v2.llm_datadist.EngineConfig")
     def test_init_v1_mode(self, mock_engine_config_cls):
+        mock_engine_config_cls.gen_cluster_info_if_not_exist.return_value = None
         mock_v1 = MagicMock()
         mock_v1.llm_wrapper.initialize.return_value = int(llm_datadist_wrapper.kSuccess)
         mock_kv_mgr_module = MagicMock()

@@ -10,6 +10,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------
 import copy
+import os
 from typing import Dict, List, Tuple, Optional, Union
 import atexit
 from llm_datadist import llm_datadist_wrapper
@@ -60,6 +61,7 @@ class LLMDataDist(object):
         self._llm_datadist = None
         self._engine_config = None
         self._is_initialized = False
+        self._generated_resource_config_path: Optional[str] = None
         self._engine_options: Dict[str, str] = {}
         self._enable_cache_mgr = False
         self._enable_local_comm_res = False
@@ -110,22 +112,60 @@ class LLMDataDist(object):
             )
             self._cache_manager = CacheManager(self._llm_datadist, self._engine_options)
         else:
-            from llm_datadist_v1 import llm_wrapper
-            from llm_datadist_v1.kv_cache_manager import KvCacheManager
+            self._init_legacy()
+        LLMDataDist.llm_engine_instance = self
+        self._is_initialized = True
 
-            self._llm_datadist = llm_wrapper
-            EngineConfig.gen_cluster_info_if_not_exist(
-                self._cluster_id, self._role, self._engine_options
+    def _init_legacy(self) -> None:
+        from llm_datadist_v1 import llm_wrapper
+        from llm_datadist_v1.kv_cache_manager import KvCacheManager
+
+        self._llm_datadist = llm_wrapper
+        original_options = self._engine_options.copy()
+        backend_initialized = False
+        try:
+            self._generated_resource_config_path = (
+                EngineConfig.gen_cluster_info_if_not_exist(
+                    self._cluster_id, self._role, self._engine_options
+                )
             )
             ret = self._llm_datadist.initialize(self._cluster_id, self._engine_options)
             handle_llm_status(
                 ret,
                 "[LLMDataDist.init]",
-                f"Failed to initialize llm datadist, options = {options}",
+                f"Failed to initialize llm datadist, options = {original_options}",
             )
+            backend_initialized = True
             self._kv_cache_manager = KvCacheManager(self._llm_datadist, self._role)
-        LLMDataDist.llm_engine_instance = self
-        self._is_initialized = True
+        except BaseException:
+            if backend_initialized:
+                try:
+                    self._llm_datadist.finalize()
+                except BaseException as exc:
+                    log.warn(
+                        "Failed to finalize legacy backend after initialization failure, error=%s",
+                        exc,
+                    )
+            self._cleanup_generated_resource_config()
+            self._engine_options = original_options
+            raise
+
+    def _cleanup_generated_resource_config(self) -> None:
+        path = self._generated_resource_config_path
+        if path is None:
+            return
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.warn(
+                "Failed to remove automatically generated resource configuration, path=%s, error=%s",
+                path,
+                exc,
+            )
+            return
+        self._generated_resource_config_path = None
 
     def _check_is_cache_mgr_mode(self, func_name):
         raise_if_false(
@@ -237,6 +277,7 @@ class LLMDataDist(object):
             self._kv_cache_manager._initialized = False
         if self._cache_manager is not None:
             self._cache_manager._initialized = False
+        self._cleanup_generated_resource_config()
         self._is_initialized = False
         LLMDataDist.llm_engine_instance = None
 

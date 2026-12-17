@@ -12,7 +12,8 @@
 
 import json
 import os
-from typing import Dict
+import tempfile
+from typing import Dict, Optional
 from llm_datadist.configs import LLMRole
 from llm_datadist.utils import log
 from llm_datadist.utils.utils import check_isinstance
@@ -169,9 +170,9 @@ class EngineConfig:
     @staticmethod
     def gen_cluster_info_if_not_exist(
         cluster_id: int, role: LLMRole, engine_options: Dict[str, str]
-    ) -> None:
+    ) -> Optional[str]:
         if "llm.ClusterInfo" in engine_options:
-            return
+            return None
         raise_if_false(
             "ge.exec.deviceId" in engine_options,
             "neither llm.ClusterInfo nor ge.exec.deviceId was specified",
@@ -218,18 +219,36 @@ class EngineConfig:
         llm_config = LlmConfig()
         llm_config.cluster_info = json.dumps(cluster_info)
         converted_options = llm_config.gen_options()
-        engine_options["llm.ClusterInfo"] = converted_options["llm.ClusterInfo"]
-        # create numa config if needed
+        generated_path = None
+        # Publish the options only after the complete configuration file is closed.
         if "RESOURCE_CONFIG_PATH" in os.environ:
             numa_config_path = os.getenv("RESOURCE_CONFIG_PATH", "")
         else:
             deploy_res_path = engine_options.get("llm.deployResPath", None)
             numa_config_str = EngineConfig.gen_numa_config(device_id, deploy_res_path)
-            numa_config_path = f"/tmp/stub_numa_config_{role.name.lower()}_{'_'.join(device_id.split(';'))}.json"
-            with open(numa_config_path, "w") as f:
-                f.write(numa_config_str)
+            generated_path = EngineConfig._write_numa_config(numa_config_str)
+            numa_config_path = generated_path
+        engine_options["llm.ClusterInfo"] = converted_options["llm.ClusterInfo"]
         engine_options["ge.resourceConfigPath"] = numa_config_path
         log.info("using numa config: %s", numa_config_path)
+        return generated_path
+
+    @staticmethod
+    def _write_numa_config(content: str) -> str:
+        config_file = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="hixl_numa_",
+            suffix=".json",
+            delete=False,
+        )
+        try:
+            with config_file:
+                config_file.write(content)
+        except BaseException:
+            os.unlink(config_file.name)
+            raise
+        return config_file.name
 
     @staticmethod
     def parse_listen_ip_info(listen_ip_info: str) -> tuple[int, int]:
