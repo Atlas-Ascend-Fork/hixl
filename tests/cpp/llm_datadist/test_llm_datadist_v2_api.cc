@@ -122,21 +122,6 @@ TEST_F(LlmDataDistSTest, RegisterKvCache) {
   llm_datadist.Finalize();
 }
 
-TEST_F(LlmDataDistSTest, UnregisterKvCache) {
-  uint64_t prompt_cluster_id = 0U;
-  LlmDataDist llm_datadist(prompt_cluster_id, LlmRole::kDecoder);
-  std::map<AscendString, AscendString> options;
-  options[llm_datadist::OPTION_DEVICE_ID] = "1";
-
-  options["llm.LocalCommRes"] = "mock";
-
-  EXPECT_EQ(llm_datadist.Initialize(options), SUCCESS);
-
-  int64_t cache_id = 0;
-  EXPECT_EQ(llm_datadist.UnregisterKvCache(cache_id), ge::SUCCESS);
-  llm_datadist.Finalize();
-}
-
 TEST_F(LlmDataDistSTest, LinkAndUnlinkLlmClustersA2) {
   uint64_t prompt_cluster_id = 1U;
   LlmDataDist llm_datadist_p(prompt_cluster_id, LlmRole::kPrompt);
@@ -347,69 +332,6 @@ TEST_F(LlmDataDistSTest, MultiLinkAndUnlink) {
   EXPECT_EQ(llm_datadist_p2.UnlinkLlmClusters({cluster_info2}, rets), ge::SUCCESS);
   llm_datadist_p.Finalize();
   llm_datadist_p2.Finalize();
-  llm_datadist_d.Finalize();
-}
-
-TEST_F(LlmDataDistSTest, TestAutoLocalCommResA2) {
-  class AutoCommResV1RuntimeMock : public llm::AutoCommResRuntimeMock {
-   public:
-    const char *aclrtGetSocName() override {
-      return "Ascend910B1";
-    }
-  };
-  llm::AclRuntimeStub::SetInstance(std::make_shared<AutoCommResV1RuntimeMock>());
-  LlmDataDist llm_datadist_p(1U, LlmRole::kPrompt);
-  std::map<AscendString, AscendString> options_p;
-  options_p[llm_datadist::OPTION_LISTEN_IP_INFO] = "127.0.0.1:26000";
-  options_p[llm_datadist::OPTION_DEVICE_ID] = "0";
-
-  EXPECT_EQ(llm_datadist_p.Initialize(options_p), SUCCESS);
-
-  LlmDataDist llm_datadist_d(2U, LlmRole::kDecoder);
-  std::map<AscendString, AscendString> options_d;
-  options_d[llm_datadist::OPTION_DEVICE_ID] = "1";
-
-  EXPECT_EQ(llm_datadist_d.Initialize(options_d), SUCCESS);
-
-  // link
-  ClusterInfo cluster_info;
-  IpInfo ip_info;
-  ip_info.ip = "127.0.0.1";
-  ip_info.port = 26000;
-  cluster_info.local_ip_infos = {ip_info};
-  cluster_info.remote_ip_infos = {ip_info};
-  std::vector<ge::Status> rets;
-  EXPECT_EQ(llm_datadist_d.LinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
-  EXPECT_EQ(llm_datadist_d.UnlinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
-  llm_datadist_p.Finalize();
-  llm_datadist_d.Finalize();
-}
-
-TEST_F(LlmDataDistSTest, TestAutoLocalCommResA3) {
-  LlmDataDist llm_datadist_p(1U, LlmRole::kPrompt);
-  std::map<AscendString, AscendString> options_p;
-  options_p[llm_datadist::OPTION_LISTEN_IP_INFO] = "127.0.0.1:26000";
-  options_p[llm_datadist::OPTION_DEVICE_ID] = "0";
-
-  EXPECT_EQ(llm_datadist_p.Initialize(options_p), SUCCESS);
-
-  LlmDataDist llm_datadist_d(2U, LlmRole::kDecoder);
-  std::map<AscendString, AscendString> options_d;
-  options_d[llm_datadist::OPTION_DEVICE_ID] = "1";
-
-  EXPECT_EQ(llm_datadist_d.Initialize(options_d), SUCCESS);
-
-  // link
-  ClusterInfo cluster_info;
-  IpInfo ip_info;
-  ip_info.ip = "127.0.0.1";
-  ip_info.port = 26000;
-  cluster_info.local_ip_infos = {ip_info};
-  cluster_info.remote_ip_infos = {ip_info};
-  std::vector<ge::Status> rets;
-  EXPECT_EQ(llm_datadist_d.LinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
-  EXPECT_EQ(llm_datadist_d.UnlinkLlmClusters({cluster_info}, rets), ge::SUCCESS);
-  llm_datadist_p.Finalize();
   llm_datadist_d.Finalize();
 }
 

@@ -66,12 +66,59 @@ TEST(LlmDatadistTimerUt, ConcurrentCreateTimerAssignsUniqueIds) {
   }
 }
 
+namespace {
+// Stops the process-wide timer thread and removes the timer on every exit path of a test that starts the thread,
+// so an early ASSERT return leaves neither the thread nor the timer behind for the tests that follow.
+class TimerThreadGuard {
+ public:
+  explicit TimerThreadGuard(llm::LlmDatadistTimer &timer) : timer_(timer) {}
+
+  ~TimerThreadGuard() {
+    timer_.Finalize();
+    if (handle_ != nullptr) {
+      (void)timer_.StopTimer(handle_);
+      (void)timer_.DeleteTimer(handle_);
+    }
+    timer_.WaitCallbacksDone();
+  }
+
+  void SetHandle(void *handle) {
+    handle_ = handle;
+  }
+
+ private:
+  llm::LlmDatadistTimer &timer_;
+  void *handle_{nullptr};
+};
+}  // namespace
+
 TEST(LlmDatadistTimerUt, InitFinalizeStopsTimerThread) {
   auto &timer = llm::LlmDatadistTimer::Instance();
   timer.Init();
-  std::this_thread::sleep_for(std::chrono::milliseconds(kTimerLoopWaitMs));
+  TimerThreadGuard guard(timer);
+  auto callback_times = std::make_shared<std::atomic<int32_t>>(0);
+  void *handle = timer.CreateTimer([callback_times]() { callback_times->fetch_add(1); });
+  ASSERT_NE(handle, nullptr);
+  guard.SetHandle(handle);
+  ASSERT_EQ(timer.StartTimer(handle, 1U, false), ge::SUCCESS);
+
+  // The timer fires while the timer thread runs.
+  const auto wait_for = [&callback_times](int32_t expected) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kCallbackWaitSec);
+    while (callback_times->load() < expected && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(kTimerLoopWaitMs));
+    }
+    return callback_times->load();
+  };
+  const int32_t fired = wait_for(1);
+  ASSERT_GE(fired, 1);
+
+  // A second Finalize on the stopped timer is harmless, and no callback runs afterwards.
   timer.Finalize();
   timer.Finalize();
+  const int32_t stopped_at = callback_times->load();
+  std::this_thread::sleep_for(std::chrono::milliseconds(kTimerLoopWaitMs) * 10);
+  EXPECT_EQ(callback_times->load(), stopped_at);
 }
 
 namespace {

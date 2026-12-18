@@ -600,13 +600,18 @@ TEST_F(HixlUTest, TestHixlMultiGetNotifies) {
     notify.notify_msg = AscendString(("message " + std::to_string(i)).c_str());
     EXPECT_EQ(engine1.SendNotify("127.0.0.1:26201", notify), SUCCESS);
   }
-  // sleep 100 ms then get notifies
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
+  // Poll until all five notifies have arrived: a fixed wait is too short on a loaded or ASAN build.
   std::vector<NotifyDesc> notifies;
-  EXPECT_EQ(engine2.GetNotifies(notifies), SUCCESS);
-  // should get 5 notifies
-  EXPECT_EQ(notifies.size(), 5);
+  constexpr int kMaxNotifyRetries = 50;
+  constexpr int kNotifyPollIntervalMs = 20;
+  for (int retry = 0; retry < kMaxNotifyRetries && notifies.size() < 5; ++retry) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(kNotifyPollIntervalMs));
+    std::vector<NotifyDesc> arrived;
+    EXPECT_EQ(engine2.GetNotifies(arrived), SUCCESS);
+    notifies.insert(notifies.end(), arrived.begin(), arrived.end());
+  }
+  // should get 5 notifies; stop here when fewer arrived, the loop below indexes them
+  ASSERT_EQ(notifies.size(), 5);
   // check 5 notifies
   for (int i = 0; i < 5; ++i) {
     EXPECT_EQ(std::string(notifies[i].name.GetString()), "test_notify" + std::to_string(i));

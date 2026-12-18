@@ -200,6 +200,8 @@ class MockMmpaLongTimeRegister : public MockMmpaBase {};
 constexpr uint32_t kTimerFireWaitMs = 2000U;
 // 统计线程已停止时，用固定窗口观察定时器未被触发。
 constexpr uint32_t kTimerStoppedObserveMs = 50U;
+constexpr uint32_t kRegisterStatusPollIntervalMs = 10U;
+constexpr uint32_t kRegisterStatusWaitSec = 5U;
 }  // namespace
 class LLMCommLinkManagerUTest : public ::testing::Test {
  protected:
@@ -252,6 +254,20 @@ class LLMCommLinkManagerUTest : public ::testing::Test {
     return comm_id;
   }
 
+  // Registration finishes on a worker thread, so poll until it leaves PREPARING instead of waiting a fixed time.
+  // The caller keeps the exact assertion on the final state.
+  static void WaitRegisterMemDone(LLMDataDistV2 &datadist, uint64_t comm_id) {
+    RegisterMemoryStatus status = RegisterMemoryStatus::PREPARING;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kRegisterStatusWaitSec);
+    while (status == RegisterMemoryStatus::PREPARING && std::chrono::steady_clock::now() < deadline) {
+      ASSERT_EQ(datadist.QueryRegisterMemStatus(comm_id, status), ge::SUCCESS);
+      if (status == RegisterMemoryStatus::PREPARING) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(kRegisterStatusPollIntervalMs));
+      }
+    }
+    ASSERT_NE(status, RegisterMemoryStatus::PREPARING) << "register memory did not finish in time";
+  }
+
   // 注册一个一次性定时器，在 wait_limit 内轮询等待它触发，用于判断统计线程是否仍在运行。
   // 线程仍在运行时会在上限内触发；线程已停止时等满上限后返回 false。
   static bool OneShotTimerFires(LlmDatadistTimer &timer, std::chrono::milliseconds wait_limit) {
@@ -276,7 +292,7 @@ TEST_F(LLMCommLinkManagerUTest, LINK_REGISTER_FAILED_AND_NOUNLINK) {
   RegisterTestCache(llm_datadist);
 
   uint64_t comm_id = DoLink(llm_datadist);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  WaitRegisterMemDone(llm_datadist, comm_id);
   RegisterMemoryStatus status;
   EXPECT_EQ(llm_datadist.QueryRegisterMemStatus(comm_id, status), ge::SUCCESS);
   EXPECT_EQ(status, RegisterMemoryStatus::FAILED);
@@ -290,7 +306,7 @@ TEST_F(LLMCommLinkManagerUTest, LinkCommPrepareFailed) {
   RegisterTestCache(llm_datadist);
 
   uint64_t comm_id = DoLink(llm_datadist);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  WaitRegisterMemDone(llm_datadist, comm_id);
   RegisterMemoryStatus status;
   EXPECT_EQ(llm_datadist.QueryRegisterMemStatus(comm_id, status), ge::SUCCESS);
   EXPECT_EQ(status, RegisterMemoryStatus::FAILED);
@@ -318,7 +334,7 @@ TEST_F(LLMCommLinkManagerUTest, LinkAndUnlinkSuc) {
   RegisterTestCache(llm_datadist);
 
   uint64_t comm_id = DoLink(llm_datadist);
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  WaitRegisterMemDone(llm_datadist, comm_id);
   RegisterMemoryStatus status;
   EXPECT_EQ(llm_datadist.QueryRegisterMemStatus(comm_id, status), ge::SUCCESS);
   EXPECT_EQ(status, RegisterMemoryStatus::OK);
@@ -441,7 +457,8 @@ TEST_F(LLMCommLinkManagerUTest, LinkMultipleComm) {
 
   uint64_t comm_id = DoLink(llm_datadist);
   uint64_t comm_id2 = DoLink(llm_datadist, "link2", {{1, 0}, {3, 1}});
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  WaitRegisterMemDone(llm_datadist, comm_id);
+  WaitRegisterMemDone(llm_datadist, comm_id2);
 
   RegisterMemoryStatus status;
   EXPECT_EQ(llm_datadist.QueryRegisterMemStatus(comm_id, status), ge::SUCCESS);
@@ -460,7 +477,7 @@ TEST_F(LLMCommLinkManagerUTest, RemapRegisteredMemorySuc) {
   InitDecoder(llm_datadist);
 
   uint64_t comm_id = DoLink(llm_datadist);
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  WaitRegisterMemDone(llm_datadist, comm_id);
   RegisterMemoryStatus status;
   EXPECT_EQ(llm_datadist.QueryRegisterMemStatus(comm_id, status), ge::SUCCESS);
   EXPECT_EQ(status, RegisterMemoryStatus::OK);
@@ -475,8 +492,8 @@ TEST_F(LLMCommLinkManagerUTest, RemapRegisteredMemoryRejectsEmptyInput) {
   LLMDataDistV2 llm_datadist(1U);
   InitDecoder(llm_datadist);
 
-  (void)DoLink(llm_datadist);
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  const uint64_t comm_id = DoLink(llm_datadist);
+  WaitRegisterMemDone(llm_datadist, comm_id);
 
   std::vector<LLMMemInfo> empty_mem_infos{};
   EXPECT_NE(llm_datadist.RemapRegisteredMemory(empty_mem_infos), ge::SUCCESS);

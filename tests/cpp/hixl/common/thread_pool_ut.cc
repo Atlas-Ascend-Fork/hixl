@@ -261,50 +261,30 @@ TEST_F(ThreadPoolTest, CommitReturnsInvalidFutureWhenStopped) {
   EXPECT_FALSE(future.valid());
 }
 
+// The only core thread is held by a blocking task, so the two tasks queued behind it can only start on threads the
+// pool adds for them.
 TEST_F(ThreadPoolTest, ScaleUpTriggeredByTaskQueue) {
   ThreadPool pool("test_queue", 1U, 3U);
   BlockingTaskContext ctx;
 
-  auto core_task = [&ctx]() {
-    ctx.concurrent_count.fetch_add(1);
-    ctx.cv.notify_one();
-    std::unique_lock<std::mutex> lock(ctx.mtx);
-    ctx.cv.wait(lock, [&ctx]() { return ctx.release_tasks.load(); });
-    ctx.concurrent_count.fetch_sub(1);
-    ctx.cv.notify_one();
-  };
+  const auto blocking_task = CreateBlockingTask(ctx);
+  auto first = pool.commit(blocking_task);
+  WaitForTasks(ctx.tasks_started, 1U);
 
-  pool.commit(core_task);
+  auto second = pool.commit(blocking_task);
+  auto third = pool.commit(blocking_task);
 
-  {
-    std::unique_lock<std::mutex> lock(ctx.mtx);
-    ctx.cv.wait_for(lock, std::chrono::milliseconds(100), [&ctx]() { return ctx.concurrent_count.load() >= 1U; });
-  }
-
-  pool.commit([&ctx]() {
-    ctx.concurrent_count.fetch_add(1);
-    ctx.cv.notify_one();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    ctx.concurrent_count.fetch_sub(1);
-    ctx.cv.notify_one();
-  });
-
-  pool.commit([&ctx]() {
-    ctx.concurrent_count.fetch_add(1);
-    ctx.cv.notify_one();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    ctx.concurrent_count.fetch_sub(1);
-    ctx.cv.notify_one();
-  });
-
-  {
-    std::unique_lock<std::mutex> lock(ctx.mtx);
-    ctx.cv.wait_for(lock, std::chrono::milliseconds(100), [&ctx]() { return ctx.concurrent_count.load() >= 2U; });
-  }
+  // All three tasks are blocked, so they are running at the same time only if the pool grew beyond its core thread.
+  WaitForTasks(ctx.tasks_started, 3U);
+  EXPECT_EQ(ctx.concurrent_count.load(), 3U);
+  EXPECT_EQ(ctx.max_concurrent.load(), 3U);
 
   ReleaseTasks(ctx);
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // A future is ready only once its task has returned, and by then the task no longer touches ctx.
+  first.get();
+  second.get();
+  third.get();
+  EXPECT_EQ(ctx.concurrent_count.load(), 0U);
 }
 
 TEST_F(ThreadPoolTest, ConcurrentExecutionWithScaling) {

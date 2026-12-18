@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <chrono>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 #include <gtest/gtest.h>
@@ -42,6 +44,8 @@ constexpr char kEngine1Id[] = "127.0.0.1";
 constexpr char kEngine1PortId[] = "127.0.0.1:28100";
 constexpr char kEngine2Id[] = "127.0.0.1:28101";
 constexpr char kEngine3Id[] = "127.0.0.1:28102";
+constexpr int kNotifyPollIntervalMs = 20;
+constexpr int kNotifyWaitSec = 5;
 
 std::map<AscendString, AscendString> BuildHixlCsOptions(const std::string &ip) {
   std::map<AscendString, AscendString> options;
@@ -207,6 +211,23 @@ class AdxlEngineUTest : public ::testing::Test {
     EXPECT_EQ(engine.GetNotifies(notifies), SUCCESS);
     EXPECT_EQ(notifies.size(), expected_count);
     ExpectTestNotifiesContent(notifies);
+    return notifies;
+  }
+
+  // Polls until expected_count notifies have arrived or the wait runs out, so a slow peer cannot make the test fail
+  // early. The caller asserts the count: a non-fatal check here would let it index notifies that never arrived.
+  // Two senders may deliver the same names, so the content is left to the caller as well.
+  std::vector<NotifyDesc> WaitForNotifies(AdxlEngine &engine, size_t expected_count) {
+    std::vector<NotifyDesc> notifies;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kNotifyWaitSec);
+    while (notifies.size() < expected_count && std::chrono::steady_clock::now() < deadline) {
+      std::vector<NotifyDesc> arrived;
+      EXPECT_EQ(engine.GetNotifies(arrived), SUCCESS);
+      notifies.insert(notifies.end(), arrived.begin(), arrived.end());
+      if (notifies.size() < expected_count) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(kNotifyPollIntervalMs));
+      }
+    }
     return notifies;
   }
   // 清理资源
@@ -724,10 +745,12 @@ TEST_F(AdxlEngineUTest, TestAdxlEngineMultiGetNotifies) {
   SetupEnginesOnPorts(engine1, engine2);
   EXPECT_EQ(engine1.Connect("127.0.0.1:28101"), SUCCESS);
   SendTestNotifies(engine1, "127.0.0.1:28101", 5);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  GetAndExpectNotifies(engine2, 5);
+  std::vector<NotifyDesc> notifies = WaitForNotifies(engine2, 5);
+  ASSERT_EQ(notifies.size(), 5U);
+  ExpectTestNotifiesContent(notifies);
 
-  std::vector<NotifyDesc> notifies;
+  // Every notify was taken by the polling, so a further call finds none.
+  notifies.clear();
   EXPECT_EQ(engine2.GetNotifies(notifies), SUCCESS);
   EXPECT_EQ(notifies.size(), 0U);
   EXPECT_EQ(engine1.Disconnect("127.0.0.1:28101"), SUCCESS);
@@ -761,13 +784,9 @@ TEST_F(AdxlEngineUTest, TestAdxlEngineMultiSendNotifies) {
     EXPECT_EQ(engine1.SendNotify("127.0.0.1:28101", notify), SUCCESS);
     EXPECT_EQ(engine3.SendNotify("127.0.0.1:28101", notify), SUCCESS);
   }
-  // sleep 100 ms then get notifies
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-  std::vector<NotifyDesc> notifies;
-  EXPECT_EQ(engine2.GetNotifies(notifies), SUCCESS);
+  std::vector<NotifyDesc> notifies = WaitForNotifies(engine2, 10);
   // should get 10 notifies
-  EXPECT_EQ(notifies.size(), 10);
+  ASSERT_EQ(notifies.size(), 10U);
 
   notifies.clear();
   EXPECT_EQ(engine1.Disconnect("127.0.0.1:28101"), SUCCESS);

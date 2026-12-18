@@ -32,6 +32,8 @@ constexpr char kLoopbackPrefix[] = "127.0.0.1:";
 constexpr char kChannelPoolListenInfo[] = "127.0.0.1:26170";
 constexpr uint32_t kClientChannelBasePort = 26180U;
 constexpr uint32_t kServerChannelBasePort = 26190U;
+constexpr int kEvictionPollIntervalMs = 20;
+constexpr int kEvictionWaitSec = 5;
 
 std::string BuildChannelId(uint32_t port) {
   return std::string(kLoopbackPrefix) + std::to_string(port);
@@ -149,6 +151,14 @@ class ChannelPoolUnitTest : public hixl::test::PlainTlsTest {
     return channel_manager_->GetAllClientChannel().size() + channel_manager_->GetAllServerChannel().size();
   }
 
+  // Eviction runs on a background thread, so poll for it instead of waiting a fixed time that may be too short.
+  void WaitForChannelCountAtMost(int expected) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kEvictionWaitSec);
+    while (GetCurrentChannelCount() > expected && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(kEvictionPollIntervalMs));
+    }
+  }
+
   std::unique_ptr<BufferTransferService> buffer_transfer_service_;
   std::unique_ptr<ChannelManager> channel_manager_;
   std::unique_ptr<MockChannelMsgHandler> channel_msg_handler_;
@@ -207,8 +217,7 @@ TEST_F(ChannelPoolUnitTest, TestChannelEvictionByCreateTime) {
     dynamic_cast<MockChannelMsgHandler *>(channel_msg_handler_.get())
         ->ProcessEvictionByChannelId(item.channel_type, item.channel_id);
   }
-  // sleep 500 ms for eviction task
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  WaitForChannelCountAtMost(5);
   // current channel count should be 5
   EXPECT_EQ(GetCurrentChannelCount(), 5);
   EXPECT_FALSE(ChannelExists(BuildChannelId(kClientChannelBasePort), ChannelType::kClient));
@@ -244,8 +253,7 @@ TEST_F(ChannelPoolUnitTest, TestClientEvictionByTransferFlag) {
     dynamic_cast<MockChannelMsgHandler *>(channel_msg_handler_.get())
         ->ProcessEvictionByChannelId(item.channel_type, item.channel_id);
   }
-  // sleep 500 ms for evcition
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  WaitForChannelCountAtMost(5);
   // current channel count should be 5
   EXPECT_EQ(GetCurrentChannelCount(), 5);
   EXPECT_TRUE(ChannelExists(BuildChannelId(kClientChannelBasePort), ChannelType::kClient));
@@ -407,8 +415,7 @@ TEST_F(ChannelPoolUnitTest, TestMultipleConcurrentEvictionRequests) {
       thread.join();
     }
   }
-  // sleep 500 ms wait for eviction
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  WaitForChannelCountAtMost(5);
   // after eviction should have no more than 5 channels
   EXPECT_LE(GetCurrentChannelCount(), 5);
 }
@@ -447,8 +454,7 @@ TEST_F(ChannelPoolUnitTest, TestTransferCompletionDuringEviction) {
   if (transfer_complete_thread.joinable()) {
     transfer_complete_thread.join();
   }
-  // sleep 500 ms for eviction
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  WaitForChannelCountAtMost(6);
   // Since the transfer completed during eviction, the channel still exist so result is 6
   EXPECT_EQ(GetCurrentChannelCount(), 6);
 }

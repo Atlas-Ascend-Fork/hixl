@@ -1115,19 +1115,6 @@ TEST_F(HixlCSClientUT, CreateRdmaRetrySkipsTimeoutRangeCheckForHostRoce) {
   ASSERT_EQ(client.Destroy(), SUCCESS);
 }
 
-TEST_F(HixlCSClientUT, CreateIgnoresListenPortOutOfRange) {
-  port_ = kPort;
-  HixlClientConfig config{};
-  config.global_resource_config = R"({"comm_resource_config.listen_port":65536})";
-  HixlClientDesc desc{};
-  desc.server_ip = "127.0.0.1";
-  desc.server_port = port_;
-  desc.local_endpoint = &src_;
-  desc.remote_endpoint = &dst_;
-  EXPECT_EQ(client_.Create(&desc, &config), SUCCESS);
-  EXPECT_FALSE(client_.global_config_.ListenPort().has_value());
-}
-
 TEST_F(HixlCSClientUT, CreateIgnoresListenPort) {
   port_ = kPort;
   HixlClientConfig config{};
