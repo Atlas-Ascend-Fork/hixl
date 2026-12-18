@@ -18,7 +18,7 @@
 #include "ascendcl_stub.h"
 #include "engine/endpoint_test_utils.h"
 #include "engine/hixl_engine.h"
-#include "engine/direct_multi_channel_transport.h"
+#include "engine/transport/direct_multi_channel_transport.h"
 #include "hixl/hixl_types.h"
 #include "hixl/hixl.h"
 #include "slog_stub.h"

@@ -25,12 +25,12 @@
 #include "depends/sys_api/src/sys_api_wrap.h"
 #include "depends/ascend_hal/src/ascend_hal_stub.h"
 #include "engine/test_mmpa_utils.h"
-#include "load_kernel.h"
+#include "cs/resource/load_kernel.h"
 #include "slog_stub.h"
 #define private public
 #define protected public
-#include "hixl_cs_client.h"
-#include "hcomm_device_channel.h"
+#include "cs/hixl_cs_client.h"
+#include "cs/channel/hcomm_device_channel.h"
 #undef protected
 #undef private
 

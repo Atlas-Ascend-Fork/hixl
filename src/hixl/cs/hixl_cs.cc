@@ -16,8 +16,8 @@
 #include "common/hixl_checker.h"
 #include "common/scope_guard.h"
 #include "common/tls/tls_manager.h"
-#include "hixl_cs_server.h"
-#include "hixl_cs_client.h"
+#include "cs/hixl_cs_server.h"
+#include "cs/hixl_cs_client.h"
 #include <mutex>
 #include <unordered_set>
 

@@ -15,7 +15,7 @@
 
 #include "cs/ubmem/ubmem_virtual_memory_manager.h"
 #include "cs/hixl_cs.h"
-#include "cs/transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 #include "depends/hccl/src/hccl_stub.h"
 #include "engine/endpoint_test_utils.h"
 #include "engine/test_mmpa_utils.h"

@@ -19,14 +19,14 @@
 
 #include "depends/ctrl_msg_test_helper.h"
 
-#include "cs/msg_handler.h"
-#include "cs/msg_receiver.h"
+#include "cs/message/msg_handler.h"
+#include "cs/message/msg_receiver.h"
 #include "common/scope_guard.h"
 #include "common/ctrl_msg_plugin.h"
 #include "common/tls/tls_test_helper.h"
 #include "cs/global_config.h"
 #define private public
-#include "engine/hixl_client.h"
+#include "engine/session/hixl_client.h"
 #include "cs/hixl_cs_server.h"
 #undef private
 

@@ -25,13 +25,13 @@
 #include "engine/test_mmpa_utils.h"
 #define private public
 #define protected public
-#include "cs/hcomm_endpoint.h"
-#include "cs/hcomm_host_channel.h"
+#include "cs/endpoint/hcomm_endpoint.h"
+#include "cs/channel/hcomm_host_channel.h"
 #include "cs/hixl_cs_server.h"
-#include "engine/client_manager.h"
+#include "engine/session/client_manager.h"
 #undef protected
 #undef private
-#include "cs/transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 
 namespace hixl {
 namespace {

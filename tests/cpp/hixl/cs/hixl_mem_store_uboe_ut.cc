@@ -9,7 +9,7 @@
  */
 
 #include "gtest/gtest.h"
-#include "hixl_mem_store.h"
+#include "cs/resource/hixl_mem_store.h"
 #include "hixl/hixl_types.h"
 #include "cs/hixl_cs.h"
 

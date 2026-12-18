@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "hixl_cs_server.h"
+#include "cs/hixl_cs_server.h"
 #include "common/tls/tls_manager.h"
 #include <algorithm>
 #include <atomic>
@@ -22,7 +22,7 @@
 #include "common/scope_guard.h"
 #include "common/ctrl_msg_plugin.h"
 #include "securec.h"
-#include "transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 #include "common/hixl_inner_types.h"
 
 static inline void to_json(nlohmann::json &j, const CommMem &m) {

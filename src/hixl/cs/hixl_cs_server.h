@@ -25,11 +25,11 @@
 #include <memory>
 #include "hixl/hixl_types.h"
 #include "common/hixl_utils.h"
-#include "endpoint_store.h"
-#include "global_config.h"
+#include "cs/endpoint/endpoint_store.h"
+#include "cs/global_config.h"
 #include "nlohmann/json.hpp"
-#include "msg_handler.h"
-#include "msg_receiver.h"
+#include "cs/message/msg_handler.h"
+#include "cs/message/msg_receiver.h"
 
 namespace hixl {
 struct EndpointMemInfo {

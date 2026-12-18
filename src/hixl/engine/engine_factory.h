@@ -14,8 +14,8 @@
 #include <map>
 #include <memory>
 #include <string>
-#include "engine.h"
-#include "hixl_options.h"
+#include "engine/engine.h"
+#include "engine/hixl_options.h"
 
 namespace hixl {
 class EngineFactory {

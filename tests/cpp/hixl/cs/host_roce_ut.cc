@@ -16,7 +16,7 @@
 #include <thread>
 #include "nlohmann/json.hpp"
 #include "ascendcl_stub.h"
-#include "cs/conn_msg_handler.h"
+#include "cs/message/conn_msg_handler.h"
 #include "cs/host_roce/host_roce_channel.h"
 #include "cs/host_roce/host_roce_handshake.h"
 #include "cs/host_roce/host_roce_qos.h"

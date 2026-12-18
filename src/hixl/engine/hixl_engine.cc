@@ -14,11 +14,11 @@
 #include <vector>
 
 #include "hixl_engine.h"
-#include "hixl_options.h"
+#include "engine/hixl_options.h"
 #include "common/hixl_utils.h"
 #include "engine/engine_md.h"
 #include "engine/endpoint_generator/endpoint_generator.h"
-#include "engine/route_types.h"
+#include "engine/routing/route_types.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/llm_utils.h"

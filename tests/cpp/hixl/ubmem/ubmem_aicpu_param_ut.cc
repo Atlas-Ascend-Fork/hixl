@@ -17,7 +17,7 @@
 #include "ascendcl_stub.h"
 #include "cs/ubmem/ubmem_aicpu_param.h"
 #include "cs/ubmem/ubmem_aicpu_types.h"
-#include "cs/transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 #include "depends/runtime/src/runtime_stub.h"
 #include "engine/endpoint_test_utils.h"
 #include "hixl/hixl_types.h"

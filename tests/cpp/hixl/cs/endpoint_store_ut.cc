@@ -14,8 +14,8 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
-#include "endpoint.h"
-#include "endpoint_store.h"
+#include "cs/endpoint/endpoint.h"
+#include "cs/endpoint/endpoint_store.h"
 #include "common/hixl_log.h"
 #include "depends/hccl/src/hccl_stub.h"
 #include "depends/slog/src/slog_stub.h"

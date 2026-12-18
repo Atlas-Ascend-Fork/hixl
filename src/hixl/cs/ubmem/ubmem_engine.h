@@ -18,9 +18,9 @@
 #include <vector>
 
 #include "acl/acl.h"
-#include "cs/endpoint.h"
+#include "cs/endpoint/endpoint.h"
 #include "cs/global_config.h"
-#include "cs/transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 #include "cs/ubmem/ubmem_aicpu_types.h"
 #include "hixl/hixl_types.h"
 

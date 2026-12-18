@@ -21,12 +21,19 @@ set(HIXL_INC_DIR
 
 file(GLOB HIXL_SRC_LIST
         "${CMAKE_CURRENT_LIST_DIR}/engine/*.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/engine/session/*.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/engine/transport/*.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/engine/routing/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/engine/endpoint_generator/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/common/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/common/tls/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/cs/ubmem/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/cs/host_roce/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/cs/*.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/cs/channel/*.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/cs/endpoint/*.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/cs/message/*.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/cs/resource/*.cc"
         "${CMAKE_CURRENT_LIST_DIR}/profiling/*.cc"
         )
 

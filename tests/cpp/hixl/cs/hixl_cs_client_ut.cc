@@ -40,8 +40,8 @@
 
 #define private public
 #define protected public
-#include "hixl_cs_client.h"
-#include "transfer_pool.h"
+#include "cs/hixl_cs_client.h"
+#include "cs/resource/transfer_pool.h"
 #undef protected
 #undef private
 

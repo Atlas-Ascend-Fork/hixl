@@ -21,7 +21,7 @@
 #include "common/hixl_checker.h"
 #include "common/scope_guard.h"
 #include "cs/global_config.h"
-#include "cs/hixl_mem_store.h"
+#include "cs/resource/hixl_mem_store.h"
 #include "cs/host_roce/host_roce_handshake.h"
 #include "cs/host_roce/host_roce_qos.h"
 

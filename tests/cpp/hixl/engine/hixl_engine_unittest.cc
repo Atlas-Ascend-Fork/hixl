@@ -38,12 +38,12 @@
 #include "engine/endpoint_test_utils.h"
 #define private public
 #include "engine/hixl_engine.h"
-#include "engine/direct_client_transport.h"
-#include "engine/ub_client_transport.h"
+#include "engine/transport/direct_client_transport.h"
+#include "engine/transport/ub_client_transport.h"
 #include "cs/hixl_cs_server.h"
-#include "engine/routing_client_transport.h"
+#include "engine/routing/routing_client_transport.h"
 #undef private
-#include "engine/client_transport.h"
+#include "engine/transport/client_transport.h"
 #include "hixl/hixl_types.h"
 #include "engine/engine_factory.h"
 #include "common/ctrl_msg_plugin.h"

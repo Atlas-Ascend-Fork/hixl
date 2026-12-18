@@ -14,7 +14,7 @@
 
 #include <gtest/gtest.h>
 
-#include "engine/health_monitor.h"
+#include "engine/routing/health_monitor.h"
 
 namespace hixl {
 namespace {

@@ -13,8 +13,8 @@
 
 #include <string>
 
-#include "engine.h"
-#include "hixl_options.h"
+#include "engine/engine.h"
+#include "engine/hixl_options.h"
 #include "adxl/adxl_types.h"
 #include "adxl/adxl_inner_engine.h"
 #include "hixl/hixl_types.h"

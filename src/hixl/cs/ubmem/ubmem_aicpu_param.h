@@ -16,7 +16,7 @@
 
 #include "cs/ubmem/ubmem_aicpu_types.h"
 #include "cs/hixl_cs.h"
-#include "cs/transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 
 namespace hixl {
 

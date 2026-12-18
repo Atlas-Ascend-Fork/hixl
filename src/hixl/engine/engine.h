@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 #include "hixl/hixl_types.h"
-#include "hixl_options.h"
+#include "engine/hixl_options.h"
 #include "common/ctrl_msg_plugin.h"
 #include "common/hixl_log.h"
 

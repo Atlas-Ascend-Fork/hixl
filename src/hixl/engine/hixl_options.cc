@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "hixl_options.h"
+#include "engine/hixl_options.h"
 
 #include <algorithm>
 #include <cerrno>

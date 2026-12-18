@@ -15,7 +15,7 @@
 #include <string>
 
 #include "nlohmann/json.hpp"
-#include "engine/client_transport_config_helper.h"
+#include "engine/transport/client_transport_config_helper.h"
 
 namespace hixl {
 namespace {

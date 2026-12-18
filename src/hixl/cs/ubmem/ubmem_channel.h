@@ -13,7 +13,7 @@
 
 #include <memory>
 
-#include "cs/channel.h"
+#include "cs/channel/channel.h"
 
 namespace hixl {
 

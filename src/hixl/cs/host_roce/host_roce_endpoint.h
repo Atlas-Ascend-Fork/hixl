@@ -17,7 +17,7 @@
 #include <mutex>
 #include <tuple>
 #include <vector>
-#include "cs/endpoint.h"
+#include "cs/endpoint/endpoint.h"
 #include "cs/host_roce/host_roce_verbs.h"
 namespace hixl {
 struct HostRoceMemDesc {

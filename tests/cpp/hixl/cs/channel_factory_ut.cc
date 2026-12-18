@@ -11,11 +11,11 @@
 #include <memory>
 
 #include "gtest/gtest.h"
-#include "cs/channel_factory.h"
+#include "cs/channel/channel_factory.h"
 #include "cs/global_config.h"
-#include "cs/endpoint.h"
-#include "cs/hcomm_device_channel.h"
-#include "cs/hcomm_host_channel.h"
+#include "cs/endpoint/endpoint.h"
+#include "cs/channel/hcomm_device_channel.h"
+#include "cs/channel/hcomm_host_channel.h"
 #include "cs/host_roce/host_roce_channel.h"
 #include "cs/ubmem/ubmem_channel.h"
 

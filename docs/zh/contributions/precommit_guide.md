@@ -77,7 +77,7 @@ pre-commit会对本次修改的C/C++文件执行日志规范检查，检查日�
 
 ```bash
 # 检查指定文件
-python3 scripts/check_log_spec.py src/hixl/cs/endpoint.cc
+python3 scripts/check_log_spec.py src/hixl/cs/endpoint/endpoint.cc
 
 # 扫描src和include目录
 python3 scripts/check_log_spec.py

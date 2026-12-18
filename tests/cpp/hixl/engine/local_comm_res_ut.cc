@@ -30,7 +30,7 @@
 #include <unistd.h>
 
 #include "local_comm_res_generator_v1.h"
-#include "engine/endpoint_matcher.h"
+#include "engine/routing/endpoint_matcher.h"
 #include "endpoint_generator/endpoint_generator.h"
 #include "endpoint_test_utils.h"
 #include "test_mmpa_utils.h"

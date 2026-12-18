@@ -15,7 +15,7 @@
 #include <map>
 #include <vector>
 
-#include "cs/endpoint.h"
+#include "cs/endpoint/endpoint.h"
 #include "cs/global_config.h"
 #include "cs/ubmem/ubmem_memory.h"
 #include "cs/ubmem/ubmem_types.h"

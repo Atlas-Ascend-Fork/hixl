@@ -42,9 +42,9 @@
 #include "engine/endpoint_generator/endpoint_generator_v1.h"
 #include "engine/endpoint_generator/endpoint_generator_v2.h"
 #undef private
-#include "engine/connect_pool_executor.h"
+#include "engine/session/connect_pool_executor.h"
 #include "engine/hixl_options.h"
-#include "engine/endpoint_matcher.h"
+#include "engine/routing/endpoint_matcher.h"
 #include "nlohmann/json.hpp"
 
 namespace hixl {

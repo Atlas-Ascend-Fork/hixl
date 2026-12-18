@@ -17,9 +17,9 @@
 #include <gtest/gtest.h>
 
 #include "common/hixl_inner_types.h"
-#include "engine/client_transport_factory.h"
-#include "engine/endpoint_matcher.h"
-#include "engine/route_types.h"
+#include "engine/transport/client_transport_factory.h"
+#include "engine/routing/endpoint_matcher.h"
+#include "engine/routing/route_types.h"
 
 namespace hixl {
 namespace {

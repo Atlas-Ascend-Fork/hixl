@@ -13,7 +13,7 @@
 #include <memory>
 #include <thread>
 #include <vector>
-#include "host_register_proxy.h"
+#include "cs/host_register_proxy.h"
 #include "hixl/hixl_types.h"
 
 namespace hixl {

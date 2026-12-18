@@ -18,7 +18,7 @@
 #include "nlohmann/json.hpp"
 
 #include "ascendcl_stub.h"
-#include "channel.h"
+#include "cs/channel/channel.h"
 // The export-descriptor codec and the remote-address rewrite are private members of UbMemEndpoint; the
 // tests below exercise them directly, so the header is included with the test-only visibility switch.
 #define private public
@@ -29,10 +29,10 @@
 #include "cs/ubmem/ubmem_channel.h"
 #include "cs/ubmem/ubmem_types.h"
 #include "cs/ubmem/ubmem_virtual_memory_manager.h"
-#include "cs/transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 #include "depends/hccl/src/hccl_stub.h"
-#include "endpoint.h"
-#include "endpoint_store.h"
+#include "cs/endpoint/endpoint.h"
+#include "cs/endpoint/endpoint_store.h"
 #include "engine/endpoint_test_utils.h"
 #include "engine/test_mmpa_utils.h"
 #include "cs/ubmem/ubmem_allocator.h"

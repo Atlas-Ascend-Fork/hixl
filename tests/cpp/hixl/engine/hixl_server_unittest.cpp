@@ -18,7 +18,7 @@
 #include "depends/ctrl_msg_test_helper.h"
 
 #define private public
-#include "engine/hixl_server.h"
+#include "engine/session/hixl_server.h"
 #undef private
 #include "hixl/hixl_types.h"
 #include "common/hixl_inner_types.h"

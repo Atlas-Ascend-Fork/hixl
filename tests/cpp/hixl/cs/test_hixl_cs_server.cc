@@ -39,7 +39,7 @@
 #include "slog_stub.h"
 #include "hccl_stub.h"
 #include "hccl/hccl_types.h"
-#include "transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 #include "nlohmann/json.hpp"
 #define private public
 #include "cs/hixl_cs_server.h"

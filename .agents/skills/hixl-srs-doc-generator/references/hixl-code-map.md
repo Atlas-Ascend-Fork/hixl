@@ -4,8 +4,8 @@
 
 ## 核心路径
 
-- `src/hixl/engine/`：HIXL Engine 对外引擎、client/server、notify client、factory、endpoint 生成。
-- `src/hixl/cs/`：控制面服务、endpoint、channel、连接/内存消息处理、transfer pool、完成通知抽象（`CompletionWait` / `NotifyWait` / `ValueWait`）。
+- `src/hixl/engine/`：HIXL Engine 顶层（engine/factory/hixl_options/comm_engine），下含 `session/`（client/server、连接池、传输请求管理）、`transport/`、`routing/`、`endpoint_generator/`。
+- `src/hixl/cs/`：控制面服务顶层（`hixl_cs_*`、`global_config`），下含 `channel/`、`endpoint/`、`message/`、`resource/`（transfer pool、内存存储、kernel 参数池等）、`host_roce/`、`ubmem/`；完成通知抽象为 `CompletionWait` / `NotifyWait` / `ValueWait`。
 - `src/hixl/common/`：日志、校验、segment、thread pool、ctrl msg 等通用能力。
 - `src/hixl/profiling/`：profiling 注册与上报。
 - `src/hixl/proxy/`：hcomm/hccp proxy 适配层。

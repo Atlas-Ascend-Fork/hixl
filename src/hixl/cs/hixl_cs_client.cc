@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "hixl_cs_client.h"
+#include "cs/hixl_cs_client.h"
 #include <set>
 #include <cerrno>
 #include <cstdint>
@@ -25,10 +25,10 @@
 #include "common/scope_guard.h"
 #include "common/tls/tls_manager.h"
 #include "common/ctrl_msg_plugin.h"
-#include "channel_factory.h"
-#include "conn_msg_handler.h"
-#include "mem_msg_handler.h"
-#include "transfer_pool.h"
+#include "cs/channel/channel_factory.h"
+#include "cs/message/conn_msg_handler.h"
+#include "cs/message/mem_msg_handler.h"
+#include "cs/resource/transfer_pool.h"
 
 namespace hixl {
 namespace {

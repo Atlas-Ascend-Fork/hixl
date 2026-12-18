@@ -77,8 +77,15 @@ file(GLOB HIXL_SRC_LIST
         "${HIXL_CODE_DIR}/src/hixl/cs/ubmem/*.cc"
         "${HIXL_CODE_DIR}/src/hixl/cs/host_roce/*.cc"
         "${HIXL_CODE_DIR}/src/hixl/engine/*.cc"
+        "${HIXL_CODE_DIR}/src/hixl/engine/session/*.cc"
+        "${HIXL_CODE_DIR}/src/hixl/engine/transport/*.cc"
+        "${HIXL_CODE_DIR}/src/hixl/engine/routing/*.cc"
         "${HIXL_CODE_DIR}/src/hixl/engine/endpoint_generator/*.cc"
         "${HIXL_CODE_DIR}/src/hixl/cs/*.cc"
+        "${HIXL_CODE_DIR}/src/hixl/cs/channel/*.cc"
+        "${HIXL_CODE_DIR}/src/hixl/cs/endpoint/*.cc"
+        "${HIXL_CODE_DIR}/src/hixl/cs/message/*.cc"
+        "${HIXL_CODE_DIR}/src/hixl/cs/resource/*.cc"
         "${HIXL_CODE_DIR}/src/hixl/profiling/*.cc"
         "${HIXL_CODE_DIR}/src/hixl/proxy/*.cc"
         "${HIXL_CODE_DIR}/src/ops/hixl_kernel/*.cc"
@@ -109,7 +116,7 @@ set(HIXL_STUB_SRC_FILES
 # transfer_pool_ut.cc includes the implementation to isolate its process-local callback state.
 # Keep HIXL_SRC_LIST intact for the UB_MEM suite, which compiles the production source normally.
 set(HIXL_SUITE_SRC_LIST ${HIXL_SRC_LIST})
-list(REMOVE_ITEM HIXL_SUITE_SRC_LIST "${HIXL_CODE_DIR}/src/hixl/cs/transfer_pool.cc")
+list(REMOVE_ITEM HIXL_SUITE_SRC_LIST "${HIXL_CODE_DIR}/src/hixl/cs/resource/transfer_pool.cc")
 
 add_executable(hixl_test
         ${HIXL_TEST_FILES}

@@ -31,9 +31,9 @@
 #include "depends/runtime/src/runtime_stub.h"
 #include "engine/test_mmpa_utils.h"
 #include "cs/global_config.h"
-#include "cs/hcomm_channel.h"
-#include "cs/transfer_kernel_args_pool.h"
-#include "cs/transfer_pool.cc"  // Keep access to process-local callback state inside the UT translation unit.
+#include "cs/channel/hcomm_channel.h"
+#include "cs/resource/transfer_kernel_args_pool.h"
+#include "cs/resource/transfer_pool.cc"
 #include "cs/ubmem/ubmem_channel.h"
 #include "gtest/gtest.h"
 #include "hixl/hixl_types.h"

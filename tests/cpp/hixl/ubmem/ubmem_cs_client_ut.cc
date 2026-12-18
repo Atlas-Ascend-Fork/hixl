@@ -21,7 +21,7 @@
 #include "securec.h"
 
 #include "ascendcl_stub.h"
-#include "channel.h"
+#include "cs/channel/channel.h"
 #include "common/hixl_inner_types.h"
 #include "cs/ubmem/ubmem_aicpu_types.h"
 
@@ -33,7 +33,7 @@
 #undef private
 
 #include "cs/ubmem/ubmem_virtual_memory_manager.h"
-#include "cs/transfer_pool.h"
+#include "cs/resource/transfer_pool.h"
 #include "depends/hccl/src/hccl_stub.h"
 #include "depends/runtime/src/runtime_stub.h"
 #include "engine/endpoint_test_utils.h"
@@ -43,7 +43,7 @@
 
 #define private public
 #define protected public
-#include "hixl_cs_client.h"
+#include "cs/hixl_cs_client.h"
 #undef protected
 #undef private
 

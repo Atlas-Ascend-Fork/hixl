@@ -22,10 +22,10 @@
 #include "common/ctrl_msg_plugin.h"
 #include "common/hixl_inner_types.h"
 #include "common/hixl_utils.h"
-#include "channel.h"
-#include "endpoint.h"
-#include "hixl_mem_store.h"
-#include "global_config.h"
+#include "cs/channel/channel.h"
+#include "cs/endpoint/endpoint.h"
+#include "cs/resource/hixl_mem_store.h"
+#include "cs/global_config.h"
 
 namespace hixl {
 

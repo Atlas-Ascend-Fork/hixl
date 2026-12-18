@@ -21,10 +21,10 @@
 #include <string>
 #include <vector>
 #include "acl/acl.h"
-#include "engine.h"
-#include "hixl_options.h"
-#include "client_manager.h"
-#include "hixl_server.h"
+#include "engine/engine.h"
+#include "engine/hixl_options.h"
+#include "engine/session/client_manager.h"
+#include "engine/session/hixl_server.h"
 #include "hixl/hixl_types.h"
 #include "engine/engine_md.h"
 #include "common/hixl_inner_types.h"

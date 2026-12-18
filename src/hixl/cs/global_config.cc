@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "global_config.h"
+#include "cs/global_config.h"
 
 #include "nlohmann/json.hpp"
 #include "common/hixl_checker.h"

@@ -21,7 +21,7 @@
 #include "depends/ctrl_msg_test_helper.h"
 
 #include "common/ctrl_msg.h"
-#include "cs/msg_receiver.h"
+#include "cs/message/msg_receiver.h"
 
 namespace hixl {
 namespace {

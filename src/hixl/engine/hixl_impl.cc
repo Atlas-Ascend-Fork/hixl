@@ -16,10 +16,10 @@
 #include "common/scope_guard.h"
 #include "comm_engine.h"
 #include "base/err_msg.h"
-#include "connect_pool_executor.h"
-#include "engine.h"
+#include "engine/session/connect_pool_executor.h"
+#include "engine/engine.h"
 #include "engine_factory.h"
-#include "hixl_options.h"
+#include "engine/hixl_options.h"
 
 namespace hixl {
 namespace {

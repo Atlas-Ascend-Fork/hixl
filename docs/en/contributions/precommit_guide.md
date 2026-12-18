@@ -77,7 +77,7 @@ macros. If the check fails, it reports the file name and line number. Fix the is
 
 ```bash
 # Check a specified file
-python3 scripts/check_log_spec.py src/hixl/cs/endpoint.cc
+python3 scripts/check_log_spec.py src/hixl/cs/endpoint/endpoint.cc
 
 # Scan the src and include directories
 python3 scripts/check_log_spec.py

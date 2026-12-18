@@ -22,8 +22,8 @@
 #include <gtest/gtest.h>
 
 #include "common/hixl_inner_types.h"
-#include "engine/routing_client_transport.h"
-#include "engine/endpoint_matcher.h"
+#include "engine/routing/routing_client_transport.h"
+#include "engine/routing/endpoint_matcher.h"
 
 namespace hixl {
 namespace {

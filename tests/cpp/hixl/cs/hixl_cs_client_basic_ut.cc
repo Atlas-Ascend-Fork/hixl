@@ -13,8 +13,8 @@
 #include <limits>
 #include <arpa/inet.h>
 #include "gtest/gtest.h"
-#include "hixl_cs_client.h"
-#include "hcomm_host_channel.h"
+#include "cs/hixl_cs_client.h"
+#include "cs/channel/hcomm_host_channel.h"
 #include "hccl/hccl_types.h"
 #include "depends/hccl/src/hccl_stub.h"
 #include "slog_stub.h"

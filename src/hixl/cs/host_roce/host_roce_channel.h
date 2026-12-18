@@ -21,7 +21,7 @@
 #include <mutex>
 #include <utility>
 #include <vector>
-#include "cs/channel.h"
+#include "cs/channel/channel.h"
 #include "cs/host_roce/host_roce_endpoint.h"
 
 namespace hixl {
