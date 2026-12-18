@@ -12,10 +12,12 @@
 """Merge HIXL-related plog events chronologically across one or more endpoints."""
 
 import argparse
+import gzip
 import logging
 import os
 import re
 import sys
+import zlib
 from collections import defaultdict, namedtuple
 from datetime import datetime
 from pathlib import Path
@@ -141,13 +143,19 @@ def iter_log_files(directory: Path) -> Iterable[Path]:
     return paths
 
 
+def open_log(path: Path):
+    if path.suffix.lower() == ".gz":
+        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
+    return path.open(encoding="utf-8", errors="replace")
+
+
 def scan_source(source: Source, stats: ScanStats) -> List[Event]:
     """Scan one endpoint and retain timestamped errors plus diagnostic INFO."""
     events = []
     for path in iter_log_files(source.directory):
         stats.files += 1
         try:
-            with path.open(encoding="utf-8", errors="replace") as log_file:
+            with open_log(path) as log_file:
                 for line_number, raw_line in enumerate(log_file, start=1):
                     line = raw_line.rstrip()
                     level = classify_level(line)
@@ -161,7 +169,7 @@ def scan_source(source: Source, stats: ScanStats) -> List[Event]:
                     stats.timestamped_events += 1
                     events.append(Event(
                         timestamp, source, path, line_number, level, classify_module(line), line))
-        except OSError:
+        except (OSError, EOFError, zlib.error):
             stats.unreadable_files += 1
     return events
 
@@ -246,7 +254,7 @@ def print_context(event: Event, lines: int) -> None:
     start = max(1, event.line_number - lines)
     end = event.line_number + lines
     try:
-        with event.path.open(encoding="utf-8", errors="replace") as log_file:
+        with open_log(event.path) as log_file:
             for line_number, line in enumerate(log_file, start=1):
                 if line_number < start:
                     continue
@@ -254,7 +262,7 @@ def print_context(event: Event, lines: int) -> None:
                     break
                 prefix = ">" if line_number == event.line_number else " "
                 logger.info("  %s%s: %s", prefix, line_number, truncate(line.rstrip()))
-    except OSError:
+    except (OSError, EOFError, zlib.error):
         logger.info("  (Unable to read local context.)")
 
 

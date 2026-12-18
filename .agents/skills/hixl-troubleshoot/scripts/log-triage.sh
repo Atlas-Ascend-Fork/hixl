@@ -18,7 +18,7 @@ usage() {
   cat <<EOF
 Usage: $0 [--source NAME=LOG_DIR]... [--top N] [--context N] [LOG_DIR...]
 
-Merge HIXL-related errors from one or more plog roots by log timestamp.
+Merge HIXL-related errors from plaintext and .gz plogs by log timestamp.
 
 Examples:
   $0 /root/ascend/log
@@ -69,7 +69,8 @@ if [ "${#source_dirs[@]}" -eq 0 ] && [ "${#plain_dirs[@]}" -eq 0 ]; then
   plain_dirs=("${HOME}/ascend/log")
 fi
 
-log_dirs=("${source_dirs[@]}" "${plain_dirs[@]}")
+# Bash 3.2 treats empty array expansions as unset under nounset.
+log_dirs=(${source_dirs[@]+"${source_dirs[@]}"} ${plain_dirs[@]+"${plain_dirs[@]}"})
 for log_dir in "${log_dirs[@]}"; do
   if [ ! -d "${log_dir}" ]; then
     echo "Log directory not found: ${log_dir}" >&2
@@ -79,13 +80,16 @@ done
 
 echo "=== HIXL log triage ==="
 echo
-python3 "${script_dir}/log_timeline.py" "${timeline_args[@]}" "${plain_dirs[@]}"
+python3 "${script_dir}/log_timeline.py" ${timeline_args[@]+"${timeline_args[@]}"} ${plain_dirs[@]+"${plain_dirs[@]}"}
 echo
 
 matches_file="$(mktemp)"
 trap 'rm -f "${matches_file}"' EXIT
-grep -rniE 'HCCL|HCCP|DRV|RUNTIME|ADXL|\[HIXL\]|HIXL CS|HixlClient|HixlServer|HixlCS|AscendDirect|HcclCommPrepare|LINK_ERROR_INFO|CheckMemCpyAttr|remoteBuffer|UbMem|\[UbMem[A-Za-z]+\]|ubmem|Connect statistic|Direct transfer statistic|local_comm_res|halMemImport|suspect remote|cpu stuck' \
-  "${log_dirs[@]}" 2>/dev/null > "${matches_file}" || true
+match_pattern='HCCL|HCCP|DRV|RUNTIME|ADXL|\[HIXL\]|HIXL CS|HixlClient|HixlServer|HixlCS|AscendDirect|HcclCommPrepare|LINK_ERROR_INFO|CheckMemCpyAttr|remoteBuffer|UbMem|\[UbMem[A-Za-z]+\]|ubmem|Connect statistic|Direct transfer statistic|local_comm_res|halMemImport|suspect remote|cpu stuck'
+grep -rihE --exclude='*.[gG][zZ]' "${match_pattern}" -- "${log_dirs[@]}" \
+  2>/dev/null > "${matches_file}" || true
+find -H "${log_dirs[@]}" -type f -iname '*.gz' -exec zgrep -aihE "${match_pattern}" {} + \
+  2>/dev/null >> "${matches_file}" || true
 
 present() { grep -qiE "$1" "${matches_file}" 2>/dev/null && printf '  %s\n' "$2" || true; }
 
