@@ -167,7 +167,7 @@ Status HixlServer::Initialize(const std::string &ip, int32_t port,
   return SUCCESS;
 }
 
-Status HixlServer::ExportRemoteMem(const std::vector<MemHandle> &handles, std::string &mem_json) {
+Status HixlServer::ExportRemoteMem(const std::vector<MemHandle> &handles, std::string &mem_json) const {
   HIXL_CHK_STATUS_RET(HixlCSServerExportMem(server_handle_, handles, mem_json),
                       "Failed to export remote mem, count:%zu", handles.size());
   return SUCCESS;

@@ -48,7 +48,7 @@ class HixlServer {
 
   // Exports the given memories, or every registered memory when handles is empty, as the JSON text of an md "mem"
   // array.
-  Status ExportRemoteMem(const std::vector<MemHandle> &handles, std::string &mem_json);
+  Status ExportRemoteMem(const std::vector<MemHandle> &handles, std::string &mem_json) const;
 
   /**
    * @brief 注册内存
