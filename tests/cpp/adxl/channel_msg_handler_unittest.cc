@@ -431,6 +431,37 @@ TEST_F(ChannelMsgHandlerUnitTest, ParseTcSlAcceptsValidBoundaryValues) {
   EXPECT_EQ(handler_->comm_config_.hcclRdmaServiceLevel, 7U);
 }
 
+TEST_F(ChannelMsgHandlerUnitTest, ProcessServerEviction_SendTimeoutUsesMicrosecondsBudget) {
+  ChannelInfo channel_info{};
+  channel_info.channel_type = ChannelType::kServer;
+  channel_info.channel_id = kRemoteEngine;
+  auto channel = std::make_shared<CommChannel>(channel_info);
+
+  int socket_pair[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, socket_pair), 0);
+  int fd = socket_pair[0];
+  int peer_fd = socket_pair[1];
+
+  const int buffer_size = 4096;
+  ASSERT_EQ(setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size)), 0);
+  const std::vector<char> filler(4096U, 'x');
+  while (send(fd, filler.data(), filler.size(), MSG_DONTWAIT) > 0) {
+  }
+
+  channel->connection_ = hixl::test::Connection(fd);
+  channel->SetDisconnecting(true);
+
+  const auto start = std::chrono::steady_clock::now();
+  Status result = handler_->ProcessServerEviction(kRemoteEngine, channel);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+
+  EXPECT_EQ(result, TIMEOUT);
+  EXPECT_GE(elapsed, std::chrono::milliseconds(500));
+
+  close(fd);
+  close(peer_fd);
+}
+
 // Test that ProcessServerEviction handles error response from client correctly
 // This covers the LLMLOGW line at channel_msg_handler.cc:941
 TEST_F(ChannelMsgHandlerUnitTest, ProcessServerEviction_WhenClientReturnsError_LogsWarning) {

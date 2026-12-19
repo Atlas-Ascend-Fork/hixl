@@ -35,6 +35,14 @@ constexpr int32_t kCheckDisconnetPeriod = 10;
 constexpr int32_t kMaxTrafficClassRange = 255;
 constexpr int32_t kTrafficClassStep = 4;
 constexpr int32_t kMaxServiceLevel = 7;
+constexpr uint64_t kMillisToMicros = 1000ULL;
+
+Status SendRequestDisconnectMsg(const ChannelPtr &channel, const RequestDisconnectMsg &req_msg) {
+  const uint64_t send_timeout_us = req_msg.timeout * kMillisToMicros;
+  return channel->SendControlMsg([&req_msg, send_timeout_us](const hixl::CtrlMsgPluginPtr &conn) {
+    return ControlMsgHandler::SendMsg(conn, ControlMsgType::kRequestDisconnect, req_msg, send_timeout_us);
+  });
+}
 
 }  // namespace
 
@@ -695,7 +703,6 @@ Status ChannelMsgHandler::WaitLongConnectionDisconnect(const ChannelPtr &channel
                    pending_channel_disconnects_.erase(req_id);
                  }));
   ChannelDisconnectMsg req_msg{listen_info_, req_id};
-  constexpr uint64_t kMillisToMicros = 1000ULL;
   const uint64_t send_timeout_us = static_cast<uint64_t>(std::max(timeout_in_millis, 1)) * kMillisToMicros;
   send_status = channel->SendControlMsg([&req_msg, send_timeout_us](const hixl::CtrlMsgPluginPtr &conn) {
     return ControlMsgHandler::SendMsg(conn, ControlMsgType::kDisconnect, req_msg, send_timeout_us);
@@ -975,9 +982,7 @@ Status ChannelMsgHandler::ProcessServerEviction(const std::string &channel_id, C
   RequestDisconnectMsg req_msg;
   req_msg.channel_id = listen_info_;
   req_msg.req_id = req_id;
-  Status ret = channel->SendControlMsg([&req_msg](const hixl::CtrlMsgPluginPtr &connection) {
-    return ControlMsgHandler::SendMsg(connection, ControlMsgType::kRequestDisconnect, req_msg, req_msg.timeout);
-  });
+  Status ret = SendRequestDisconnectMsg(channel, req_msg);
   if (ret != SUCCESS) {
     LLMLOGW("Failed to send request disconnect for channel: %s, ret=%d", channel_id.c_str(), ret);
     std::lock_guard<std::mutex> lock(pending_req_mutex_);
