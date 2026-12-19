@@ -287,10 +287,11 @@ Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::v
   HIXL_CHK_STATUS_RET(new_client->Connect(timeout_in_millis),
                       "Failed to connect client, remote_engine:%s, timeout:%d ms", config.remote_engine.c_str(),
                       timeout_in_millis);
-  HIXL_DISMISS_GUARD(fail_guard);
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    HIXL_CHK_BOOL_RET_STATUS(!finalized_, FAILED, "ClientManager has been finalized, remote_engine:%s",
+                             config.remote_engine.c_str());
     clients_.emplace(config.remote_engine, new_client);
     if (transfer_use != nullptr) {
       ClaimTransferUseLocked(new_client, *transfer_use);
@@ -304,6 +305,7 @@ Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::v
       slot_reserved = false;
     }
   }
+  HIXL_DISMISS_GUARD(fail_guard);
   client_ptr = new_client;
   HIXL_DISMISS_GUARD(slot_guard);
   return SUCCESS;
@@ -553,6 +555,7 @@ Status ClientManager::Finalize() {
     std::lock_guard<std::mutex> lock(mutex_);
     finalized_ = true;
     clients = std::move(clients_);
+    clients_.clear();
     last_access_seq_.clear();
   }
 
@@ -567,7 +570,6 @@ Status ClientManager::Finalize() {
       }
     }
   }
-  clients_.clear();
   {
     std::lock_guard<std::mutex> req_lock(req_index_mutex_);
     ordered_reqs_.clear();

@@ -39,7 +39,7 @@ struct TransferReqInfo {
 class ClientManager {
  public:
   ClientManager() = default;
-  ~ClientManager();
+  virtual ~ClientManager();
   /**
    * @brief 初始化client管理器
    * @param [in] auto_connect 是否使能自动建链，使能后启动心跳线程
@@ -87,7 +87,7 @@ class ClientManager {
   void SendHeartbeat();
   // One recovery round: every idle client reconnects the routes whose probe is due.
   void RecoverClients();
-  Status CreateClient(const ClientConfig &config, ClientPtr &client_ptr) const;
+  virtual Status CreateClient(const ClientConfig &config, ClientPtr &client_ptr) const;
   // 未配置 max_channel 时不占名额。占到名额时 reserved 为 true，并且持有该远端的
   // client_lock，调用方建链结束后释放名额；client_lock 同时持有 mutex 所有权。
   // transfer_use 非空时，把即将交给本次传输的链路占用加一。

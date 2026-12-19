@@ -1546,6 +1546,9 @@ class MockClientTransport : public IClientTransport {
  public:
   Status Connect(uint32_t) override {
     ++connect_calls;
+    if (connect_hook != nullptr) {
+      connect_hook();
+    }
     return connect_ret;
   }
   Status Disconnect() override {
@@ -1591,6 +1594,9 @@ class MockClientTransport : public IClientTransport {
   }
   Status Finalize() override {
     ++finalize_calls;
+    if (finalize_hook != nullptr) {
+      finalize_hook();
+    }
     return finalize_ret;
   }
   Status RecoverRoutes() override {
@@ -1607,6 +1613,8 @@ class MockClientTransport : public IClientTransport {
   uint32_t import_remote_mem_calls = 0U;
   std::string last_imported_mem_json;
   std::function<void()> import_remote_mem_hook;
+  std::function<void()> connect_hook;
+  std::function<void()> finalize_hook;
   Status finalize_ret = SUCCESS;
   Status recover_ret = SUCCESS;
   uint32_t finalize_calls = 0U;
@@ -1816,6 +1824,96 @@ TEST_F(ClientManagerTest, FinalizePropagatesFailureAfterFinalizingAllClients) {
   EXPECT_EQ(failed_transport_ptr->finalize_calls, 1U);
   EXPECT_EQ(successful_transport_ptr->finalize_calls, 1U);
   EXPECT_TRUE(manager.IsEmpty());
+}
+
+TEST_F(ClientManagerTest, FinalizeClearsClientsUnderLockBeforeClientFinalize) {
+  ClientManager manager;
+  ASSERT_EQ(manager.Initialize(false), SUCCESS);
+
+  std::promise<void> in_finalize;
+  std::promise<void> allow_return;
+  auto in_finalize_future = in_finalize.get_future();
+  auto allow_return_future = allow_return.get_future().share();
+
+  auto transport = std::make_unique<MockClientTransport>();
+  transport->finalize_hook = [&in_finalize, allow_return_future]() mutable {
+    in_finalize.set_value();
+    allow_return_future.wait();
+  };
+  manager.clients_["127.0.0.1:26300"] = CreateMockClient(std::move(transport));
+
+  auto finalize_future = std::async(std::launch::async, [&manager]() { return manager.Finalize(); });
+  in_finalize_future.wait();
+
+  EXPECT_EQ(manager.GetClient("127.0.0.1:26300"), nullptr);
+  EXPECT_TRUE(manager.IsEmpty());
+
+  {
+    std::lock_guard<std::mutex> lock(manager.mutex_);
+    manager.clients_["probe"] = CreateMockClient();
+  }
+  allow_return.set_value();
+  EXPECT_EQ(finalize_future.get(), SUCCESS);
+  EXPECT_EQ(manager.clients_.count("probe"), 1U);
+  manager.clients_.erase("probe");
+}
+
+class HookableClientManager : public ClientManager {
+ public:
+  std::function<Status(const ClientConfig &, ClientPtr &)> create_hook;
+
+ private:
+  Status CreateClient(const ClientConfig &config, ClientPtr &client_ptr) const override {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (finalized_) {
+        return FAILED;
+      }
+    }
+    return create_hook(config, client_ptr);
+  }
+};
+
+TEST_F(ClientManagerTest, GetOrCreateClientConcurrentWithFinalizeFailsAndCleansUp) {
+  HookableClientManager manager;
+  ASSERT_EQ(manager.Initialize(false, 2U), SUCCESS);
+
+  std::promise<void> in_connect;
+  std::promise<void> allow_connect;
+  auto in_connect_future = in_connect.get_future();
+  auto allow_connect_future = allow_connect.get_future().share();
+
+  auto transport = std::make_unique<MockClientTransport>();
+  auto *transport_ptr = transport.get();
+  transport->connect_hook = [&in_connect, allow_connect_future]() mutable {
+    in_connect.set_value();
+    allow_connect_future.wait();
+  };
+  auto mock_client = CreateMockClient(std::move(transport));
+  mock_client->is_connected_ = false;
+  manager.create_hook = [mock_client](const ClientConfig &, ClientPtr &client_ptr) {
+    client_ptr = mock_client;
+    return SUCCESS;
+  };
+
+  ClientConfig config{};
+  config.remote_engine = "127.0.0.1:26300";
+  config.server_addr = "127.0.0.1:26300";
+  ClientPtr client = nullptr;
+  auto get_future =
+      std::async(std::launch::async, [&]() { return manager.GetOrCreateClient(config, {}, kTimeOut, client); });
+
+  in_connect_future.wait();
+  EXPECT_EQ(manager.creating_count_, 1U);
+  ASSERT_EQ(manager.Finalize(), SUCCESS);
+  allow_connect.set_value();
+
+  EXPECT_EQ(get_future.get(), FAILED);
+  EXPECT_EQ(client, nullptr);
+  EXPECT_TRUE(manager.IsEmpty());
+  EXPECT_EQ(manager.creating_count_, 0U);
+  EXPECT_EQ(transport_ptr->connect_calls, 1U);
+  EXPECT_EQ(transport_ptr->finalize_calls, 1U);
 }
 
 TEST(HixlEngineLifecycleTest, CheckInitializedRejectsConnectAndRegisterMem) {
