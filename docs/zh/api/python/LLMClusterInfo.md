@@ -83,6 +83,14 @@ llm_cluster.remote_cluster_id = 1
 
 无
 
+## IP 信息列表属性
+
+`local_ip_info_list` 和 `remote_ip_info_list` 分别返回本地和远端 IP 信息列表的副本。修改返回的列表不会改变 `LLMClusterInfo` 实例中的地址。
+
+**兼容性说明**
+
+此前通过 `llm_cluster.local_ip_info_list.append(...)` 或 `llm_cluster.remote_ip_info_list.append(...)` 修改实例地址的用法不再生效。添加地址时，请分别调用 `append_local_ip_info()` 或 `append_remote_ip_info()`，以便执行参数校验。
+
 ## append\_local\_ip\_info
 
 **功能说明**

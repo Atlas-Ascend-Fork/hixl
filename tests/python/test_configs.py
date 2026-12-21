@@ -12,8 +12,31 @@
 
 import unittest
 
-from llm_datadist.configs import LlmConfig
+from llm_datadist.configs import LLMClusterInfo, LlmConfig
 from llm_datadist.status import LLMException
+
+
+class TestClusterInfoSnapshots(unittest.TestCase):
+    def test_address_lists_are_independent_snapshots(self):
+        cluster = LLMClusterInfo()
+        cluster.append_local_ip_info("127.0.0.1", 1234)
+        cluster.append_remote_ip_info("127.0.0.1", 4321)
+        local = cluster.local_ip_info_list
+        remote = cluster.remote_ip_info_list
+        expected_local = list(local)
+        expected_remote = list(remote)
+
+        local.clear()
+        remote.append((None, 99999))
+        self.assertEqual(cluster.local_ip_info_list, expected_local)
+        self.assertEqual(cluster.remote_ip_info_list, expected_remote)
+
+        cluster.append_local_ip_info("127.0.0.2", 1235)
+        cluster.append_remote_ip_info("127.0.0.2", 4322)
+        self.assertEqual(local, [])
+        self.assertEqual(remote, expected_remote + [(None, 99999)])
+        self.assertEqual(len(cluster.local_ip_info_list), 2)
+        self.assertEqual(len(cluster.remote_ip_info_list), 2)
 
 
 class TestLlmConfig(unittest.TestCase):

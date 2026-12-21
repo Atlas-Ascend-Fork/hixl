@@ -72,11 +72,21 @@ class LLMClusterInfo(object):
 
     @property
     def local_ip_info_list(self):
-        return self._local_ip_info_list
+        """Return a copy of the local IP information list.
+
+        Mutating the returned list does not update this object. Use
+        ``append_local_ip_info`` to add an entry.
+        """
+        return list(self._local_ip_info_list)
 
     @property
     def remote_ip_info_list(self):
-        return self._remote_ip_info_list
+        """Return a copy of the remote IP information list.
+
+        Mutating the returned list does not update this object. Use
+        ``append_remote_ip_info`` to add an entry.
+        """
+        return list(self._remote_ip_info_list)
 
     @remote_role_type.setter
     def remote_role_type(self, remote_role_type: Union[LLMRole, int]):
