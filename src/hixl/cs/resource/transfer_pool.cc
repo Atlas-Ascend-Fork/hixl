@@ -556,29 +556,33 @@ Status TransferPool::Acquire(SlotHandle *handle) {
     std::lock_guard<std::mutex> lock(mu_);
     EnsureThreadsRebuiltIfNeededLocked();
   }
-  const int32_t idx = ClaimSlot();
-  if (idx < 0) {
-    HIXL_EVENT("[TransferPool] Acquire failed: no free slots (device_id=%d, pool_size=%u)", device_id_, pool_size_);
-    return RESOURCE_EXHAUSTED;
-  }
-  // The claimed slot belongs to this caller alone, and a section that rewrites slots cannot be running.
-  Slot &slot = slots_[static_cast<uint32_t>(idx)];
-  // Clear the callback abort marker for the next use of this slot.
-  slot.cb_aborted = false;
-  FillHandleFromSlot(device_id_, static_cast<uint32_t>(idx), slot, handle);
-  handle->dev_const_one = dev_const_one_;
-  HIXL_LOGD("[TransferPool] Acquire slot success. device_id=%d index=%u", device_id_, idx);
-  return SUCCESS;
+  return AcquireSlot(handle);
 }
 
-int32_t TransferPool::ClaimSlot() {
+Status TransferPool::AcquireSlot(SlotHandle *handle) {
+  const auto claim_and_fill = [this, handle]() -> Status {
+    HIXL_CHK_BOOL_RET_STATUS(inited_.load(std::memory_order_acquire), FAILED,
+                             "[TransferPool] Acquire failed: not initialized, device_id:%d", device_id_);
+    const int32_t idx = slot_bits_.TryClaim();
+    if (idx < 0) {
+      HIXL_EVENT("[TransferPool] Acquire failed: no free slots (device_id=%d, pool_size=%u)", device_id_, pool_size_);
+      return RESOURCE_EXHAUSTED;
+    }
+    Slot &slot = slots_[static_cast<uint32_t>(idx)];
+    // Clear the callback abort marker for the next use of this slot.
+    slot.cb_aborted = false;
+    FillHandleFromSlot(device_id_, static_cast<uint32_t>(idx), slot, handle);
+    handle->dev_const_one = dev_const_one_;
+    HIXL_LOGD("[TransferPool] Acquire slot success. device_id=%d index=%u", device_id_, idx);
+    return SUCCESS;
+  };
   if (!TryEnterDataOp()) {
     // A section that rewrites slots is running; stay serialized with it through the pool lock.
     std::lock_guard<std::mutex> lock(mu_);
-    return slot_bits_.TryClaim();
+    return claim_and_fill();
   }
   HIXL_DISMISSABLE_GUARD(data_op_guard, ([this]() { LeaveDataOp(); }));
-  return slot_bits_.TryClaim();
+  return claim_and_fill();
 }
 
 void TransferPool::Release(const SlotHandle &handle) {

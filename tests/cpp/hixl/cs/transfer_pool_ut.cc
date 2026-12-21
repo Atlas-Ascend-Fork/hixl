@@ -1829,6 +1829,35 @@ TEST_F(TransferPoolTest, DataOperationsTakeThePoolLockWhileAnExclusiveSectionRun
   pool->Finalize();
 }
 
+TEST_F(TransferPoolTest, AcquireWaitsForExclusiveFinalizeAndReturnsFailed) {
+  auto *pool = TransferPool::GetInstance(kTransferPoolLockFreeDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(2U), SUCCESS);
+
+  std::unique_lock<std::mutex> lock(pool->mu_);
+  pool->EnterExclusiveLocked();
+
+  std::promise<void> worker_started;
+  auto worker_started_future = worker_started.get_future();
+  TransferPool::SlotHandle handle{};
+  auto acquire_future = std::async(std::launch::async, [pool, &handle, &worker_started]() {
+    worker_started.set_value();
+    return pool->Acquire(&handle);
+  });
+  worker_started_future.wait();
+  ASSERT_EQ(acquire_future.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+
+  pool->DeinitAllSlotsLocked();
+  pool->LeaveExclusive();
+  lock.unlock();
+
+  EXPECT_EQ(acquire_future.get(), FAILED);
+  EXPECT_FALSE(pool->slot_bits_.IsTaken(0U));
+  EXPECT_FALSE(pool->slot_bits_.IsTaken(1U));
+  EXPECT_EQ(handle.dev_const_one, nullptr);
+  pool->Finalize();
+}
+
 // After a device abort the first Acquire rebuilds the threads of the free slots and then hands a slot out
 // through the lock-free path.
 TEST_F(TransferPoolTest, AcquireAfterDeviceAbortRebuildsFreeSlotsAndStillHandsOutSlots) {

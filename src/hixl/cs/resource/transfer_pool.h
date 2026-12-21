@@ -104,8 +104,8 @@ class TransferPool {
   void LeaveDataOp();
   void EnterExclusiveLocked();
   void LeaveExclusive();
-  // Claims a slot inside a data operation, or under mu_ while an exclusive section is running.
-  int32_t ClaimSlot();
+  // Claims and populates a slot inside a data operation, or under mu_ while an exclusive section is running.
+  Status AcquireSlot(SlotHandle *handle);
   void ReleaseSlot(const SlotHandle &handle);
 
  public:
