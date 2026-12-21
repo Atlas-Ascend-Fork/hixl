@@ -211,13 +211,11 @@ Status UbClientTransport::ImportRemoteMem(const std::string &mem_json, uint32_t 
     return SUCCESS;
   }
   for (const auto &type : connected_types_) {
-    const auto it = handles_.find(type);
-    if (it == handles_.end()) {
-      continue;
-    }
-    const Status ret = static_cast<Status>(HixlCSClientImportRemoteMem(it->second, mem_json));
-    if (ret != SUCCESS && first_error == SUCCESS) {
-      first_error = ret;
+    for (HixlClientHandle handle : GetHandlesForType(type)) {
+      const Status ret = static_cast<Status>(HixlCSClientImportRemoteMem(handle, mem_json));
+      if (ret != SUCCESS && first_error == SUCCESS) {
+        first_error = ret;
+      }
     }
   }
   remote_mem_changed_ = true;

@@ -3423,4 +3423,19 @@ TEST_F(UbMultiChannelTransportUTest, FinalizeUnregistersMemBeforeDestroy) {
   EXPECT_EQ(transport2->RegisterMem(info), SUCCESS);
 }
 
+TEST_F(UbMultiChannelTransportUTest, ImportRemoteMemTargetsAllWorkerHandles) {
+  HixlCSClient c1;
+  HixlCSClient c2;
+  ASSERT_EQ(CreateStatusHostClient(c1), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(c2), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&c1, &c2}}});
+  transport->connected_types_.insert(CommType::COMM_TYPE_UB_H2H);
+  EXPECT_EQ(transport->ImportRemoteMem("not-json", 1000U), PARAM_INVALID);
+  EXPECT_TRUE(transport->remote_mem_changed_);
+
+  // Valid empty JSON succeeds on worker 0; null worker 1 verifies every worker handle is visited.
+  transport->dispatchers_[CommType::COMM_TYPE_UB_H2H].handles_[1] = nullptr;
+  EXPECT_EQ(transport->ImportRemoteMem("[]", 1000U), PARAM_INVALID);
+}
+
 }  // namespace hixl
