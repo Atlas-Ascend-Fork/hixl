@@ -1623,7 +1623,7 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 - `GlobalResourceConfig` 新增 `connect_config.listen_info` 配置（格式ip:port，端口必须为 [1,65535]，端口0返回参数错误），仅named engine生效；ip:port形式的引擎配置该字段返回PARAM_INVALID。
 - named engine仅hixl_cs引擎支持。
   <!-- npu="910b" id88 -->
-  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local_engine仍需为IP（此时请使用ip:port格式）。
+  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs。
   <!-- end id88 -->
 
 ## ImportRemoteMD
@@ -1676,6 +1676,6 @@ bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 - named engine名字规则：不含':'、'/'、空格、制表符及控制字符，长度1~255字节；含':'的非地址字符串会被拒绝（防止地址笔误静默变引擎名）。
 - named engine仅hixl_cs引擎支持。
   <!-- npu="910b" id87 -->
-  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local_engine仍需为IP（此时请使用ip:port格式）。
+  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs。
   <!-- end id87 -->
 - 后续传输使用本接口返回的remote_engine作为目标引擎标识。

@@ -11,6 +11,7 @@
 #ifndef CANN_HIXL_SRC_HIXL_ENGINE_ENDPOINT_GENERATOR_H_
 #define CANN_HIXL_SRC_HIXL_ENGINE_ENDPOINT_GENERATOR_H_
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,7 +57,11 @@ class EndpointGenerator {
   static Status BuildRoceEndpoint(int32_t phy_device_id, bool required, EndpointInfo &endpoint);
   static Status BuildHccsEndpoint(int32_t phy_device_id, EndpointInfo &endpoint);
   static Status GetDeviceIp(int32_t phy_device_id, std::string &device_ip);
-  static Status GetHostIpFromLocalEngine(const std::string &local_engine, std::string &host_ip);
+  // The IP of the host a local engine sits on. An ip:port engine gives the IP of its name; a named engine gives
+  // the IP of its listen address, which is connect_config.listen_info when configured and the local host IP
+  // otherwise.
+  static Status GetHostIpFromLocalEngine(const std::string &local_engine, const std::optional<std::string> &listen_info,
+                                         std::string &host_ip);
   static Status FilterEndpointListByProtocolDesc(const HixlOptions &options,
                                                  std::vector<EndpointConfig> &endpoint_list);
   static Status PopulateLocalDeviceInfo(std::vector<EndpointConfig> &endpoint_list);

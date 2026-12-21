@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -41,6 +42,7 @@
 #include "engine/endpoint_generator/endpoint_generator.h"
 #include "engine/endpoint_generator/endpoint_generator_v1.h"
 #include "engine/endpoint_generator/endpoint_generator_v2.h"
+#include "engine/engine_md.h"
 #undef private
 #include "engine/session/connect_pool_executor.h"
 #include "engine/hixl_options.h"
@@ -334,7 +336,7 @@ TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForGen2Success) {
   acl_stub_->super_pod_id_ = 12345;
 
   std::string net_instance_id;
-  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "127.0.0.1:26000", net_instance_id), SUCCESS);
+  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "127.0.0.1:26000", std::nullopt, net_instance_id), SUCCESS);
   EXPECT_EQ(net_instance_id, "12345");
 }
 
@@ -342,7 +344,7 @@ TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForGen1Success) {
   acl_stub_->soc_name_ = "Ascend910B1";
 
   std::string net_instance_id;
-  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "192.168.1.8:26000", net_instance_id), SUCCESS);
+  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "192.168.1.8:26000", std::nullopt, net_instance_id), SUCCESS);
   EXPECT_EQ(net_instance_id, "192.168.1.8");
 }
 
@@ -352,7 +354,7 @@ TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForAllGen1SocNamesSuccess) {
   for (const auto &soc_name : soc_names) {
     acl_stub_->soc_name_ = soc_name;
     std::string net_instance_id;
-    EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "0.0.0.0:26000", net_instance_id), SUCCESS);
+    EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "0.0.0.0:26000", std::nullopt, net_instance_id), SUCCESS);
     EXPECT_EQ(net_instance_id, "0.0.0.0");
   }
 }
@@ -361,7 +363,66 @@ TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForOtherSocFailed) {
   acl_stub_->soc_name_ = "OtherSoc";
 
   std::string net_instance_id;
-  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "127.0.0.1:26000", net_instance_id), PARAM_INVALID);
+  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "127.0.0.1:26000", std::nullopt, net_instance_id),
+            PARAM_INVALID);
+}
+
+// A named engine carries no address. On Gen1 its net instance id is the IP of its listen address, which is the
+// local host IP when connect_config.listen_info is not configured, so a name such as a uuid no longer blocks the
+// endpoint auto generation.
+TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForGen1NamedEngineUsesLocalHostIp) {
+  acl_stub_->soc_name_ = "Ascend910B1";
+  std::string local_ip;
+  ASSERT_EQ(EngineMd::GetLocalHostIp(local_ip), SUCCESS);
+
+  std::string net_instance_id;
+  EXPECT_EQ(
+      EndpointGeneratorV1::BuildNetInstanceId(0, "d3b07384-d9a0-4c2b-8b46-3a9f5c1e2b7a", std::nullopt, net_instance_id),
+      SUCCESS);
+  EXPECT_EQ(net_instance_id, local_ip);
+}
+
+// A named engine configured with connect_config.listen_info listens on that address, so its net instance id is the
+// IP of listen_info even when it differs from the local host IP; peers of the same instance stay same-instance.
+TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForGen1NamedEngineUsesListenInfoIp) {
+  acl_stub_->soc_name_ = "Ascend910B1";
+
+  std::string net_instance_id;
+  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "d3b07384-d9a0-4c2b-8b46-3a9f5c1e2b7a", "192.0.2.10:26000",
+                                                    net_instance_id),
+            SUCCESS);
+  EXPECT_EQ(net_instance_id, "192.0.2.10");
+}
+
+TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForGen1NamedEngineUsesListenInfoIpv6) {
+  acl_stub_->soc_name_ = "Ascend910B1";
+
+  std::string net_instance_id;
+  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "d3b07384-d9a0-4c2b-8b46-3a9f5c1e2b7a", "[2001:db8::1]:26000",
+                                                    net_instance_id),
+            SUCCESS);
+  EXPECT_EQ(net_instance_id, "2001:db8::1");
+}
+
+// connect_config.listen_info is only valid for a named engine: an ip:port engine keeps the IP of its name.
+TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForGen1AddressEngineIgnoresListenInfo) {
+  acl_stub_->soc_name_ = "Ascend910B1";
+
+  std::string net_instance_id;
+  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "192.168.1.8:26000", "192.0.2.10:26000", net_instance_id),
+            SUCCESS);
+  EXPECT_EQ(net_instance_id, "192.168.1.8");
+}
+
+// An unusable listen_info is reported instead of falling back to another IP: the instance id must be the IP
+// listened on.
+TEST_F(EndpointGeneratorUTest, BuildNetInstanceIdForGen1NamedEngineRejectsInvalidListenInfo) {
+  acl_stub_->soc_name_ = "Ascend910B1";
+
+  std::string net_instance_id;
+  EXPECT_EQ(EndpointGeneratorV1::BuildNetInstanceId(0, "d3b07384-d9a0-4c2b-8b46-3a9f5c1e2b7a", "not-an-ip:26000",
+                                                    net_instance_id),
+            PARAM_INVALID);
 }
 
 TEST_F(EndpointGeneratorUTest, GetDeviceIpFromHccnConfSuccess) {
@@ -682,7 +743,7 @@ TEST_F(EndpointGeneratorUTest, GenerateInfoSuccessForGen2) {
   mmpa_stub_->fake_real_path_ = file_path;
 
   EndpointGeneratorV1::LocCommResInfo info{};
-  EXPECT_EQ(EndpointGeneratorV1::GenerateInfo(0, "127.0.0.1:26000", {}, info), SUCCESS);
+  EXPECT_EQ(EndpointGeneratorV1::GenerateInfo(0, "127.0.0.1:26000", std::nullopt, {}, info), SUCCESS);
   EXPECT_EQ(info.version, "1.3");
   EXPECT_EQ(info.net_instance_id, "88");
   ASSERT_EQ(info.endpoint_list.size(), 2U);
@@ -703,7 +764,7 @@ TEST_F(EndpointGeneratorUTest, GenerateInfoForGen2HonoursProtocolDesc) {
 
   EndpointGeneratorV1::LocCommResInfo info{};
   const std::vector<std::string> protocol_desc = {"hccs:device"};
-  EXPECT_EQ(EndpointGeneratorV1::GenerateInfo(0, "127.0.0.1:26000", protocol_desc, info), SUCCESS);
+  EXPECT_EQ(EndpointGeneratorV1::GenerateInfo(0, "127.0.0.1:26000", std::nullopt, protocol_desc, info), SUCCESS);
   ASSERT_EQ(info.endpoint_list.size(), 1U);
   EXPECT_EQ(info.endpoint_list[0].protocol, "hccs");
 
@@ -717,7 +778,7 @@ TEST_F(EndpointGeneratorUTest, GenerateInfoForGen2BuildsUbmemEndpointWithDeviceI
 
   EndpointGeneratorV1::LocCommResInfo info{};
   const std::vector<std::string> protocol_desc = {kProtocolUbmem};
-  ASSERT_EQ(EndpointGeneratorV1::GenerateInfo(0, "127.0.0.1:26000", protocol_desc, info), SUCCESS);
+  ASSERT_EQ(EndpointGeneratorV1::GenerateInfo(0, "127.0.0.1:26000", std::nullopt, protocol_desc, info), SUCCESS);
   ASSERT_EQ(info.endpoint_list.size(), 1U);
   EXPECT_EQ(info.endpoint_list[0].protocol, kProtocolUbmem);
   EXPECT_EQ(info.endpoint_list[0].comm_id, "23");
@@ -947,6 +1008,22 @@ TEST_F(EndpointGeneratorUTest, BuildEndpointListFromOptionsAutoGeneratesForGen1)
   EXPECT_EQ(endpoint_list[0].device_info.super_pod_id, -1);
   EXPECT_EQ(endpoint_list[1].protocol, kProtocolHccs);
   EXPECT_EQ(endpoint_list[1].comm_id, "3");
+
+  (void)remove(file_path.c_str());
+}
+
+// connect_config.listen_info reaches the auto generation: a named engine configured with it is identified by the
+// IP of listen_info.
+TEST_F(EndpointGeneratorUTest, BuildEndpointListFromOptionsAutoGeneratesForGen1NamedEngineUsesListenInfoIp) {
+  const std::string file_path = SetGen1AutoGenEnv(acl_stub_, mmpa_stub_);
+  std::map<AscendString, AscendString> options;
+  options[hixl::OPTION_LOCAL_COMM_RES] = AscendString(R"({})");
+  options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = AscendString(R"({"connect_config.listen_info":"192.0.2.10:26000"})");
+  std::string local_comm_res;
+  std::vector<EndpointConfig> endpoint_list;
+  CallBuildEndpointList(options, "d3b07384-d9a0-4c2b-8b46-3a9f5c1e2b7a", local_comm_res, endpoint_list);
+  ASSERT_EQ(endpoint_list.size(), 2U);
+  EXPECT_EQ(endpoint_list[0].net_instance_id, "192.0.2.10");
 
   (void)remove(file_path.c_str());
 }

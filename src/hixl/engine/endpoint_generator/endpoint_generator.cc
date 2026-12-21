@@ -30,6 +30,7 @@
 #include "common/hixl_utils.h"
 #include "common/json_utils.h"
 #include "common/soc_type.h"
+#include "engine/engine_md.h"
 #include "endpoint_generator_base.h"
 #include "local_comm_res_generator_v1.h"
 
@@ -744,12 +745,26 @@ Status EndpointGenerator::BuildHccsEndpoint(int32_t phy_device_id, EndpointGener
   return SUCCESS;
 }
 
-Status EndpointGenerator::GetHostIpFromLocalEngine(const std::string &local_engine, std::string &host_ip) {
+Status EndpointGenerator::GetHostIpFromLocalEngine(const std::string &local_engine,
+                                                   const std::optional<std::string> &listen_info,
+                                                   std::string &host_ip) {
   int32_t host_port = 0;
-  HIXL_CHK_STATUS_RET(ParseListenInfo(local_engine, host_ip, host_port), "Failed to parse host ip from local_engine:%s",
+  if (ParseListenInfo(local_engine, host_ip, host_port) == SUCCESS) {
+    HIXL_CHK_BOOL_RET_STATUS(!host_ip.empty(), FAILED, "Failed to get host ip from local_engine:%s",
+                             local_engine.c_str());
+    return SUCCESS;
+  }
+  // A named engine carries no address: its host IP is the one of its listen address. A configured listen_info is
+  // never bypassed, since the engine listens on that address even when it differs from the local host IP.
+  if (listen_info.has_value()) {
+    HIXL_CHK_STATUS_RET(ParseListenInfo(listen_info.value(), host_ip, host_port),
+                        "Failed to get host ip from listen_info:%s", listen_info.value().c_str());
+    HIXL_CHK_BOOL_RET_STATUS(!host_ip.empty(), FAILED, "Failed to get host ip from listen_info:%s",
+                             listen_info.value().c_str());
+    return SUCCESS;
+  }
+  HIXL_CHK_STATUS_RET(EngineMd::GetLocalHostIp(host_ip), "Failed to get host ip for named engine:%s",
                       local_engine.c_str());
-  HIXL_CHK_BOOL_RET_STATUS(!host_ip.empty(), FAILED, "Failed to get host ip from local_engine:%s",
-                           local_engine.c_str());
   return SUCCESS;
 }
 

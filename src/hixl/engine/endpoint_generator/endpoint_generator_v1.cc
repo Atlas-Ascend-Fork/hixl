@@ -26,8 +26,12 @@ Status EndpointGeneratorV1::AutoGen(const HixlOptions &options, const std::strin
                                     std::vector<EndpointConfig> &endpoint_list) const {
   int32_t device_id = 0;
   HIXL_CHK_ACL_RET(aclrtGetDevice(&device_id));
+  std::optional<std::string> listen_info;
+  if (options.GlobalResourceCfgRef().has_value()) {
+    listen_info = options.GlobalResourceCfgRef()->listen_info;
+  }
   LocCommResInfo loc_comm_res_info{};
-  HIXL_CHK_STATUS_RET(GenerateInfo(device_id, local_engine, options.GetProtocolDesc(), loc_comm_res_info),
+  HIXL_CHK_STATUS_RET(GenerateInfo(device_id, local_engine, listen_info, options.GetProtocolDesc(), loc_comm_res_info),
                       "GenerateInfo failed");
   ConvertLocCommResInfoToEndpointList(loc_comm_res_info, endpoint_list);
   HIXL_CHK_STATUS_RET(EndpointGenerator::FilterEndpointListByProtocolDesc(options, endpoint_list),
@@ -36,6 +40,7 @@ Status EndpointGeneratorV1::AutoGen(const HixlOptions &options, const std::strin
 }
 
 Status EndpointGeneratorV1::GenerateInfo(int32_t device_id, const std::string &local_engine,
+                                         const std::optional<std::string> &listen_info,
                                          const std::vector<std::string> &protocol_desc,
                                          EndpointGeneratorV1::LocCommResInfo &loc_comm_res_info) {
   int32_t phy_device_id = 0;
@@ -45,7 +50,7 @@ Status EndpointGeneratorV1::GenerateInfo(int32_t device_id, const std::string &l
   loc_comm_res_info = {};
   loc_comm_res_info.version = kConfigVersion;
 
-  HIXL_CHK_STATUS_RET(BuildNetInstanceId(device_id, local_engine, loc_comm_res_info.net_instance_id),
+  HIXL_CHK_STATUS_RET(BuildNetInstanceId(device_id, local_engine, listen_info, loc_comm_res_info.net_instance_id),
                       "BuildNetInstanceId failed, device_id:%d, local_engine:%s", device_id, local_engine.c_str());
   HIXL_CHK_STATUS_RET(EndpointGenerator::BuildDefaultDeviceEndpointInfoList(phy_device_id, protocol_desc,
                                                                             loc_comm_res_info.endpoint_list),
@@ -68,6 +73,7 @@ void EndpointGeneratorV1::ConvertLocCommResInfoToEndpointList(
 }
 
 Status EndpointGeneratorV1::BuildNetInstanceId(int32_t device_id, const std::string &local_engine,
+                                               const std::optional<std::string> &listen_info,
                                                std::string &net_instance_id) {
   SocType soc_type = SocType::kDefault;
   HIXL_CHK_STATUS_RET(SocTypeUtil::GetSocType(soc_type), "BuildNetInstanceId GetSocType failed");
@@ -84,7 +90,7 @@ Status EndpointGeneratorV1::BuildNetInstanceId(int32_t device_id, const std::str
                            "Unsupported soc_type:%d for auto-generated net_instance_id",
                            static_cast<int32_t>(soc_type));
 
-  return EndpointGenerator::GetHostIpFromLocalEngine(local_engine, net_instance_id);
+  return EndpointGenerator::GetHostIpFromLocalEngine(local_engine, listen_info, net_instance_id);
 }
 
 }  // namespace hixl

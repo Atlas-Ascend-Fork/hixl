@@ -146,7 +146,7 @@ client.ImportRemoteMD(md, remote_engine);  // remote_engine == "node-A"，之后
 
 - named engine仅HixlEngine（hixl_cs）支持；`connect_config.listen_info`（端口 [1,65535]）仅named engine生效，ip:port引擎配置该字段返回参数错误。
   <!-- npu="910b" id4 -->
-  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local_engine仍需为IP（此时请使用ip:port格式）。
+  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs。
   <!-- end id4 -->
 - 重复导入相同的元数据，且建链后本端未注册新内存时直接返回，链路与尚未完成的传输不受影响（本接口不检测链路是否存活）。对端注册或注销内存后，重新导出并导入即可同步；同步时若链路上仍有尚未完成的异步传输，返回 `FAILED`、不中断这些传输，待其完成后重新调用。
 - 只需让对端感知新增内存时，可调用 `ExportLocalMD(md, handles)` 只导出这些内存，对端 ImportRemoteMD 导入。

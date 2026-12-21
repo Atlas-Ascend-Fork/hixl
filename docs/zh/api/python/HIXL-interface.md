@@ -1534,7 +1534,7 @@ supports_auto_connect = (value == hixl.FEATURE_SUPPORTED)
 - md可经应用控制面传递给对端。
 - named engine仅hixl\_cs引擎支持。
   <!-- npu="910b" id88 -->
-  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local_engine仍需为IP（此时请使用ip:port格式）。
+  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs。
   <!-- end id88 -->
 
 ## import\_remote\_md
@@ -1578,5 +1578,5 @@ supports_auto_connect = (value == hixl.FEATURE_SUPPORTED)
 - 对端注册或注销内存后，需由对端重新调用export\_local\_md并重新分发md；否则本端无法感知变化，对其新内存的传输在提交时返回PARAM\_INVALID。
 - named engine仅hixl\_cs引擎支持。
   <!-- npu="910b" id87 -->
-  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs；若依赖自动生成endpoint，local\_engine仍需为IP（此时请使用ip:port格式）。
+  - Atlas A2系列产品：需通过EnableUbMem/LocalCommRes(1.3)/protocol_desc/BufferPool=0:0选中hixl_cs。
   <!-- end id87 -->

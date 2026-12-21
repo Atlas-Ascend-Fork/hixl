@@ -11,6 +11,7 @@
 #ifndef CANN_HIXL_SRC_HIXL_ENGINE_ENDPOINT_GENERATOR_ENDPOINT_GENERATOR_V1_H_
 #define CANN_HIXL_SRC_HIXL_ENGINE_ENDPOINT_GENERATOR_ENDPOINT_GENERATOR_V1_H_
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,10 +37,12 @@ class EndpointGeneratorV1 : public EndpointGeneratorBase {
   };
 
   static Status GenerateInfo(int32_t device_id, const std::string &local_engine,
+                             const std::optional<std::string> &listen_info,
                              const std::vector<std::string> &protocol_desc, LocCommResInfo &loc_comm_res_info);
   static void ConvertLocCommResInfoToEndpointList(const LocCommResInfo &loc_comm_res_info,
                                                   std::vector<EndpointConfig> &endpoint_list);
-  static Status BuildNetInstanceId(int32_t device_id, const std::string &local_engine, std::string &net_instance_id);
+  static Status BuildNetInstanceId(int32_t device_id, const std::string &local_engine,
+                                   const std::optional<std::string> &listen_info, std::string &net_instance_id);
 };
 
 }  // namespace hixl
