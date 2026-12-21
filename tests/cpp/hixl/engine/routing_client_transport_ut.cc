@@ -900,4 +900,24 @@ TEST_F(RoutingClientTransportUt, MarkDownSkipsAStandbyWhoseLeafReportsTheLinkDow
   ASSERT_EQ(transport_->Finalize(), SUCCESS);
 }
 
+TEST_F(RoutingClientTransportUt, TransferAsyncSubmitFailoverReturnsTrackableRequest) {
+  Build(true);
+  ASSERT_EQ(transport_->Connect(kTimeoutMs), SUCCESS);
+  table_[kProtocolHccs]->async_result = FAILED;
+  const auto descs = MakeDescs(2U);
+  TransferReq req = nullptr;
+  ASSERT_EQ(transport_->TransferAsync(descs, WRITE, req), SUCCESS);
+  ASSERT_NE(req, nullptr);
+  EXPECT_EQ(Hccs().state, RouteState::DOWN);
+  EXPECT_EQ(Roce().state, RouteState::ACTIVE);
+  ASSERT_EQ(table_[kProtocolRoce]->async_descs.size(), 1U);
+  EXPECT_TRUE(SameDescs(table_[kProtocolRoce]->async_descs[0], descs));
+
+  TransferStatus status = TransferStatus::WAITING;
+  ASSERT_EQ(transport_->GetTransferStatus(req, status), SUCCESS);
+  EXPECT_EQ(status, TransferStatus::COMPLETED);
+  EXPECT_EQ(table_[kProtocolRoce]->poll_calls, 1U);
+  ASSERT_EQ(transport_->Finalize(), SUCCESS);
+}
+
 }  // namespace hixl

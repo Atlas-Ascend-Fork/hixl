@@ -96,13 +96,15 @@ Status TransferRouter::TransferAsync(const std::vector<TransferOpDesc> &descs, T
   if (ret != SUCCESS) {
     const bool link_error = !IsCallerError(ret);
     const Status failover = FailoverFromError(sub, operation, 0U, true, ret);
-    if (link_error && failover != SUCCESS) {
-      HIXL_LOGE(failover,
-                "[TransferRouter] async sub-batch failed on every route, desc_count:%zu, local_engine:%s, "
-                "remote_engine:%s",
-                descs.size(), local_engine_.c_str(), remote_engine_.c_str());
+    if (failover != SUCCESS) {
+      if (link_error) {
+        HIXL_LOGE(failover,
+                  "[TransferRouter] async sub-batch failed on every route, desc_count:%zu, local_engine:%s, "
+                  "remote_engine:%s",
+                  descs.size(), local_engine_.c_str(), remote_engine_.c_str());
+      }
+      return failover;
     }
-    return failover;
   }
   req = transfer.get();
   reqs_.push_back(std::move(transfer));
