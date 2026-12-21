@@ -17,7 +17,9 @@ import argparse
 import csv
 import logging
 import os
+import re
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
@@ -39,6 +41,10 @@ from kv_defaults import (  # noqa: E402
 configure_logging()
 log = logging.getLogger(__name__)
 MAX_TCP_PORT = 65535
+MAX_UINT32 = (1 << 32) - 1
+MAX_UINT64 = (1 << 64) - 1
+BYTE_SIZE_PATTERN = re.compile(r"([0-9]+)([KMG](?:I?B)?)?", re.ASCII | re.IGNORECASE)
+BYTE_SIZE_FACTORS = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
 
 
 @dataclass
@@ -95,6 +101,32 @@ def validate_base_port(base_port: int, process_count: int) -> None:
         )
 
 
+def is_positive_u64_size(value: str) -> bool:
+    # Match the native ParseByteSizeText spelling and uint64 limit.
+    normalized = value.translate(str.maketrans("", "", string.whitespace))
+    match = BYTE_SIZE_PATTERN.fullmatch(normalized)
+    if not match:
+        return False
+    digits, suffix = match.groups()
+    digits = digits.lstrip("0")
+    factor = BYTE_SIZE_FACTORS[suffix[0].upper() if suffix else ""]
+    return bool(digits) and len(digits) <= len(str(MAX_UINT64)) and int(digits) <= MAX_UINT64 // factor
+
+
+def parse_local_buffer_min(value: str) -> str:
+    if not is_positive_u64_size(value):
+        raise argparse.ArgumentTypeError("expected a positive byte size fitting uint64, e.g. 1G")
+    return value
+
+
+def parse_key_counts(value: str) -> str:
+    # SplitComma skips fields containing only ASCII spaces.
+    counts = [count for count in value.split(",") if count.strip(" ")]
+    if value and (not counts or any(not is_positive_u64_size(count) for count in counts)):
+        raise argparse.ArgumentTypeError("expected comma-separated positive key counts fitting uint64")
+    return value
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Run HIXL KV benchmark")
     parser.add_argument(
@@ -116,6 +148,7 @@ def parse_args():
     parser.add_argument("--output_dir", default="kv_benchmark/output")
     parser.add_argument(
         "--local_buffer_min",
+        type=parse_local_buffer_min,
         default="1G",
         help="Minimum device local buffer size (e.g. 1G); allocation is max(this, workload key span)",
     )
@@ -126,6 +159,7 @@ def parse_args():
     )
     parser.add_argument(
         "--key_counts",
+        type=parse_key_counts,
         default=None,
         help="KV block/key counts, comma-separated (default: 16,32,48,64)",
     )
@@ -150,7 +184,20 @@ def parse_args():
     parser.add_argument(
         "--skip_plot", action="store_true", help="Skip automatic plot generation"
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not 1 <= args.repeat <= MAX_UINT32:
+        parser.error(f"--repeat must be in 1..{MAX_UINT32}, got {args.repeat}")
+    if not 0 <= args.warmup <= MAX_UINT32:
+        parser.error(f"--warmup must be in 0..{MAX_UINT32}, got {args.warmup}")
+    if args.warmup + args.repeat > MAX_UINT32:
+        parser.error(
+            f"--warmup + --repeat must be at most {MAX_UINT32}, got {args.warmup + args.repeat}"
+        )
+    if not 1 <= args.transfer_threads <= MAX_UINT32:
+        parser.error(f"--transfer_threads must be in 1..{MAX_UINT32}, got {args.transfer_threads}")
+    if not 0 <= args.sync_timeout_sec <= MAX_UINT32:
+        parser.error(f"--sync_timeout_sec must be in 0..{MAX_UINT32}, got {args.sync_timeout_sec}")
+    return args
 
 
 def parse_device_ids(value: str) -> list[int]:
