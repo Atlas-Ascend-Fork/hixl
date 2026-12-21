@@ -68,7 +68,7 @@ license: CANN Open Software License Agreement Version 2.0
 |------|---------|---------|
 | 步骤 2（获取变更） | GitCode API（`/files` + `/files.json`） | 直读文件 / git status --porcelain / git diff-tree（工作区或指定 commit） |
 | 步骤 2.5（既有意见去重） | ✅ 执行（读取关联 issue + `pulls/{id}/comments`，用于去重与排除） | ❌ 跳过 |
-| 步骤 3.0（PR 元信息检查） | ✅ 执行（标题+描述） | ❌ 跳过 |
+| 步骤 3.0（PR 元信息检查） | ✅ 执行（标题+描述+关联 Issue） | ❌ 跳过 |
 | 步骤 3.5（findings 提取与定位） | ✅ 执行 | ❌ 跳过 |
 | 步骤 4（报告头部） | `PR: #<num> - <title>` | `检视范围: <path/commit/desc>` |
 | 步骤 4（报告文件名） | `#666_2026-08-21.md` | `local_<desc>_2026-08-21.md` |
@@ -103,7 +103,7 @@ curl -H "Authorization: Bearer $GITCODE_API_TOKEN" \
   "https://api.gitcode.com/api/v5/repos/cann/hixl/pulls/666/files.json"
 ```
 
-> PR 信息响应中的 `title` 字段用于步骤 3.0 的标题规范检查，`body` 字段用于步骤 3.0 的描述规范检查。
+> PR 信息响应中的 `title` 字段用于步骤 3.0 的标题规范检查，`body` 字段用于步骤 3.0 的描述规范检查，步骤 2.5 返回的关联 issue 列表用于步骤 3.0 的关联 Issue 检查。
 > `files.json` 响应提供行内评论定位数据：`diffs[].statistic.new_path` 提供文件路径；`diffs[].content.text[]` 为结构化 diff 行数组，每条含 `type`（`match`/`old`/`new`/省略=上下文）、`new_line.line_num`（**新增侧文件绝对行号**）与 `line_content`，供步骤 5 行内评论的 `path` 与 `position` 定位使用，无需解析 raw unified diff。
 
 #### 步骤 2B: 本地模式 — 直读文件 / git diff / commit
@@ -166,7 +166,7 @@ git status --porcelain
 **仅 PR 模式执行此步骤；本地模式跳过。** 目的是获取设计意图、避免重复报出已被提出或已被作者说明的意见。
 
 ```bash
-# 关联 issue（PR 基本信息的 issue_url 字段或 body 中的 issue 链接）
+# 关联 issue（返回该 PR 实际关联的 Issue 列表，步骤 3.0 判定以此为准）
 curl -H "Authorization: Bearer $GITCODE_API_TOKEN" \
   "https://api.gitcode.com/api/v5/repos/cann/hixl/pulls/666/issues"
 
@@ -180,6 +180,7 @@ curl -H "Authorization: Bearer $GITCODE_API_TOKEN" \
 - **提取设计意图**：关联 issue / PR 描述中已声明的设计决策（如"新增的是某个配置块而非单个字段"）作为判断基准，优先于对 diff 的直觉推断；
 - **去重**：既有评论（行内/普通）已提出的问题不再重复发布；若本轮有新证据或更精确的定位，可在同一问题上补充，但不得原样重复；
 - **排除已被否定的意见**：作者/检视者对某问题的回复若已明确该处**不应**按常规检视结论处理（如某目录不纳入某检查范围），本轮不得再报。
+- **复用关联 Issue 结果**：本步骤读取到的关联 issue 列表同时作为步骤 3.0 关联 Issue 检查的判定依据，无需重复请求。
 
 > 步骤 3 检视、步骤 3.5 findings 提取、步骤 5.1 待发布清单均须以本步骤结果为去重基准。
 
@@ -193,7 +194,7 @@ curl -H "Authorization: Bearer $GITCODE_API_TOKEN" \
 
 **仅 PR 模式执行此检查；本地模式跳过，报告中标记“修改不涉及”。**
 
-包含两部分：PR 标题规范检查 和 PR 描述规范检查。
+包含三部分：PR 标题规范检查、PR 描述规范检查 和 关联 Issue 检查。
 
 ---
 
@@ -255,6 +256,32 @@ curl -H "Authorization: Bearer $GITCODE_API_TOKEN" \
 | Checklist 完整勾选 | Checklist 4 项全部 `[x]` 勾选（代码风格一致/充分验证/文档更新/标题类型标签） | ⚠️ SUSPICIOUS：有未勾选项 |
 
 > “其它（可选）”章节可留空，不检查。
+
+---
+
+##### (3) 关联 Issue 检查
+
+检查 bugfix 类 PR 是否关联了 Issue。
+
+**bugfix 类 PR 判定**（满足任一条件即视为 bugfix 类 PR）：
+
+- PR 标题类型标签为 `bugfix`（按 (1) 的解析规则，不区分大小写）
+- PR 描述“类型标签”章节勾选了“Bug修复”
+
+**检查规则**：
+
+- **非 bugfix 类 PR 跳过本检查**：报告标记“修改不涉及”，不得因此报出问题。
+- **无法判定 PR 类型时（标题无合法类型标签且描述未勾选任何类型）**：按非 bugfix 类 PR 跳过本检查，由标题规范检查和描述规范检查分别给出对应 FAIL。
+- **bugfix 类 PR 必须关联 Issue**，满足以下任一条件即判定为已关联：
+  1. 步骤 2.5 调用 `GET /repos/cann/hixl/pulls/{number}/issues` 返回的关联 Issue 列表非空（权威判定依据）；
+  2. PR 标题/描述中包含明确的 Issue 链接（`/issues/<id>`）或关闭关键词（`Closes/Fixes/Resolves #<id>`）。
+- **禁止的误判依据**：PR 基本信息中的 `issue_url` 是固定的关联 Issue 查询接口地址（如 `https://api.gitcode.com/api/v5/repos/cann/hixl/pulls/{number}/issues`），恒为非空，与是否实际关联 Issue 无关，不得用于判定；标题/描述中的裸 `#N` 引用也不得作为判定依据（可能指向其他 PR 编号）。
+
+**判定标准**：
+
+- ❌ FAIL：bugfix 类 PR 未关联任何 Issue
+- ✅ PASS：bugfix 类 PR 已关联 Issue（说明中给出关联 Issue 编号或链接）
+- 修改不涉及：非 bugfix 类 PR（说明中注明 PR 类型）
 
 ---
 
@@ -435,6 +462,12 @@ C++ ABI 兼容性编码规范检查（参考文件 [cpp-abi.md](../../../docs/zh
 | 测试项非空 | <✅/⚠️/❌/修改不涉及> | <"测试项"章节是否有实质内容> |
 | 测试结果非空 | <✅/⚠️/❌/修改不涉及> | <"测试结果"章节是否有实质内容> |
 | Checklist 完整勾选 | <✅/⚠️/❌/修改不涉及> | <Checklist 4 项是否全部 [x] 勾选> |
+
+**关联 Issue 检查**：
+
+| 检查项 | 结果 | 说明 |
+|--------|------|------|
+| bugfix 类 PR 关联 Issue | <✅/❌/修改不涉及> | <bugfix 类判定依据（标题类型标签/描述勾选）+ 关联 Issue 编号或链接；未关联时说明缺失 Issue；非 bugfix 类 PR 填“修改不涉及（非 bugfix 类 PR）”> |
 
 #### 1. 🎯 HIXL 重点检查项 <✅/⚠️/❌>
 
