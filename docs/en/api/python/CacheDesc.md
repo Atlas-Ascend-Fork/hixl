@@ -1,6 +1,6 @@
 # CacheDesc
 
-<!-- md-trans-meta sourceCommit=ca35a3bdda9a521367e72746d8ce9798c6c20ad2 translatedAt=2026-11-19T01:01:42.806Z pushedAt=2026-11-19T01:04:51.566Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:24:50.960Z pushedAt=2026-12-18T03:40:57.981Z nl=2 -->
 
 ## Applicable Products
 
@@ -18,7 +18,7 @@
 Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
 <!-- end id4 -->
 
-## Description
+## Function Description
 
 Constructs **CacheDesc**, typically used as a parameter type in **CacheManager.allocate\_cache**.
 
@@ -37,7 +37,7 @@ __init__(self,
 
 ## Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | num_tensors | int | Number of tensors in the cache. Cache operations apply the same operation to every tensor. |
 | shape | Union[Tuple[int], List[int]] | Tensor shape. |

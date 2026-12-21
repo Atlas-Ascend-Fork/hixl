@@ -1,6 +1,6 @@
 # LLMException
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.598Z pushedAt=2026-10-27T02:46:32.367Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:32:27.458Z pushedAt=2026-12-18T03:40:57.989Z nl=2 -->
 
 LLMDataDist APIs may raise **LLMException** on error. This class currently contains only **status\_code**.
 
@@ -20,7 +20,7 @@ LLMDataDist APIs may raise **LLMException** on error. This class currently conta
 Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
 <!-- end id4 -->
 
-## Description
+## Function Description
 
 Obtains the exception error code. For codes, see **LLMStatusCode**.
 

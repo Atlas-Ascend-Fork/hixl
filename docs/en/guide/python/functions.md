@@ -1,12 +1,12 @@
 # Features
 
-<!-- md-trans-meta sourceCommit=dcf0027ffb4408446bb3ae5b810e44f20f19cc3c translatedAt=2026-11-19T01:01:42.859Z pushedAt=2026-11-19T01:04:51.859Z nl=2 -->
+<!-- md-trans-meta sourceCommit=fe688dc56fd3d46b45da4bf0e479857ea60cbc75 translatedAt=2026-12-07T10:19:38.871Z pushedAt=2026-12-17T02:06:41.174Z nl=2 -->
 
 ## Connection Management
 
 **Feature Overview**
 
-HCCL collective communication during NN model execution is two-sided: both ends initiate connections simultaneously. PD disaggregation simplifies this to Client-only initiation. Either P or D can act as Client or Server; users can adjust these roles as needed. This example uses D as Client, initiating connections to P.
+The HCCL collective communication APIs called during NN model execution are bilateral, which means that both sides need to initiate link establishment simultaneously. In the PD separation solution, the link establishment operation is simplified, and the link is established by the client on one side only. Either the P or the D side can serve as the client or the server without restriction, and the user can make the adjustment on their own based on requirements. In the example, D is defined as the client, and the link establishment is initiated by D toward P.
 
 The main APIs are `link_clusters` and `unlink_clusters`, both called on the Client for point-to-point connections.
 
@@ -17,7 +17,7 @@ The main APIs are `link_clusters` and `unlink_clusters`, both called on the Clie
 
 - PD connections are required before KV Cache transfers can be enabled.
 - For cluster reliability, disconnect faulty P or D nodes to take them offline while retaining overall cluster availability.
-- Use connection establishment and disconnection to adjust the PD cluster ratio dynamically. Dynamically add or remove the corresponding machine nodes based on workload. Adding nodes requires connection establishment, while removing nodes requires disconnection.
+- Dynamically adjust the PD cluster ratio through link establishment and link disconnection. Based on whether nodes are idle or busy, dynamically add or remove the corresponding machine nodes. Adding a node requires link establishment, and removing a node requires link disconnection.
 
 **Example**
 

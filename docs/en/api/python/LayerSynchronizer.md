@@ -1,6 +1,6 @@
 # LayerSynchronizer
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.594Z pushedAt=2026-10-27T02:46:32.401Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:29:51.006Z pushedAt=2026-12-18T03:40:57.987Z nl=2 -->
 
 Abstract class that users must subclass to implement the relevant APIs. Currently contains only **synchronize\_layer**.
 
@@ -20,7 +20,7 @@ Abstract class that users must subclass to implement the relevant APIs. Currentl
 Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
 <!-- end id4 -->
 
-## Description
+## Function Description
 
 Waits for the specified model layer to finish execution. Subclass **LayerSynchronizer** and implement this API.
 
@@ -34,7 +34,7 @@ synchronize_layer(layer_index: int, timeout_in_millis: Optional[int]) -> bool
 
 ## Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | layer_index | int | Layer index. |
 | timeout_in_millis | Optional[int] | Timeout. Currently unsupported. |

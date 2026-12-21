@@ -1,6 +1,6 @@
 # LLMClusterInfo
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.595Z pushedAt=2026-10-27T02:46:32.331Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:31:24.376Z pushedAt=2026-12-18T03:40:57.989Z nl=2 -->
 
 ## Applicable Products
 
@@ -19,7 +19,7 @@ Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 B
 
 ## LLMClusterInfo Constructor
 
-**Description**
+**Function description**
 
 Constructs **LLMClusterInfo**, a parameter type for **link\_clusters** and **unlink\_clusters**.
 
@@ -40,7 +40,7 @@ from llm_datadist import LLMClusterInfo
 llm_cluster = LLMClusterInfo()
 ```
 
-**Return Value**
+**Return value**
 
 Returns an **LLMClusterInfo** instance.
 
@@ -50,7 +50,7 @@ None
 
 ## remote\_cluster\_id
 
-**Description**
+**Function description**
 
 Sets the peer cluster ID.
 
@@ -62,7 +62,7 @@ remote_cluster_id(remote_cluster_id)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | remote_cluster_id | int | Peer cluster ID. |
 
@@ -75,7 +75,7 @@ llm_cluster = LLMClusterInfo()
 llm_cluster.remote_cluster_id = 1
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -87,7 +87,7 @@ None
 
 ## append\_local\_ip\_info
 
-**Description**
+**Function description**
 
 Adds local cluster IP information.
 
@@ -99,7 +99,7 @@ append_local_ip_info(self, ip: Union[str, int], port: int)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | ip | Union[str, int] | Local cluster Host NIC IP address. |
 | port | int | Local cluster Host NIC port. |
@@ -113,7 +113,7 @@ llm_cluster = LLMClusterInfo()
 llm_cluster.append_local_ip_info("1.1.1.1", 10000)
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -125,7 +125,7 @@ None
 
 ## append\_remote\_ip\_info
 
-**Description**
+**Function description**
 
 Adds remote cluster IP information.
 
@@ -137,7 +137,7 @@ append_remote_ip_info(self, ip: Union[str, int], port: int)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | ip | Union[str, int] | Host IP address. |
 | port | int | Host port. |
@@ -151,7 +151,7 @@ llm_cluster = LLMClusterInfo()
 llm_cluster.append_remote_ip_info("1.1.1.1", 10000)
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 

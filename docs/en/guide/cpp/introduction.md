@@ -1,6 +1,6 @@
 # Overview
 
-<!-- md-trans-meta sourceCommit=03e9ed73888114c36d552c09b173ef2aade11561 translatedAt=2026-10-27T01:31:10.178Z pushedAt=2026-10-27T02:46:32.590Z nl=2 -->
+<!-- md-trans-meta sourceCommit=fe688dc56fd3d46b45da4bf0e479857ea60cbc75 translatedAt=2026-12-07T10:17:57.147Z pushedAt=2026-12-17T02:06:41.170Z nl=2 -->
 
 ## One-Sided Communication Library Overview
 
@@ -28,7 +28,7 @@ Figure 1 shows the one-sided communication library.
 
 Build a PD-disaggregated large-model inference framework using the one-sided communication library.
 
-In large-model inference, Prefill feeds the user's Prompt into the model for computation, stores intermediate results in KV Cache, and generates the 1st token. During Decode, the previous token is fed into the model, and the previously generated KV Cache is read from device memory for further computation. For the large-model inference process based on KV Cache, see [Overview of Large-Model Inference](appendices.md#overview-of-large-model-inference).
+In large model inference, the Prefill stage passes the user request prompt to the large model for computing, writes the intermediate results to the KV Cache, and outputs the first token. In the Decode stage, the first token of the request is passed to the large model, and the previously generated KV Cache is read from the device memory for further computing. For the large model inference process based on the KV Cache, see [Introduction to the Large Model Inference Process](appendices.md#overview-of-large-model-inference).
 
 PD-disaggregated inference deploys Prefill and Decode on clusters with different specifications and architectures to improve performance and resource utilization. This increases throughput; see [Why Use PD Disaggregation?](appendices.md#why-use-pd-disaggregation).
 

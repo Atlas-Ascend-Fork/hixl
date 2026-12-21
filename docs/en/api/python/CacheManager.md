@@ -1,6 +1,6 @@
 # CacheManager
 
-<!-- md-trans-meta sourceCommit=d9da44d0ffc32a2e0ed6900cc2f98cb9432bb453 translatedAt=2026-10-21T07:15:41.588Z pushedAt=2026-10-27T02:46:32.224Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:27:19.756Z pushedAt=2026-12-18T03:40:57.985Z nl=2 -->
 
 ## Applicable Products
 
@@ -24,7 +24,7 @@ Ascend 950PR&950DT products do not support **remap_registered_memory**.
 
 ## CacheManager Constructor
 
-**Description**
+**Function description**
 
 Obtain a **CacheManager** instance through **cache\_manager**.
 
@@ -34,7 +34,7 @@ After calling **LLMDataDist.init()** again, obtain a new **CacheManager** throug
 
 ## pull\_cache
 
-**Description**
+**Function description**
 
 Pulls data from the corresponding peer node into a local **Cache** based on **CacheKey**.
 
@@ -49,27 +49,27 @@ pull_cache(cache_key: Union[CacheKey, CacheKeyByIdAndIndex],
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_key | Union[CacheKey,CacheKeyByIdAndIndex] | Key identifying the Cache to pull.<br>Use **CacheKey** for **req_id**, **prefix_id**, and **model_id** lookup.<br>Use **CacheKeyByIdAndIndex** for **cache_id** and **batch_index** lookup. |
-| cache | Cache | Destination Cache. |
+| cache | Cache | Destination cache. |
 | batch_index | int | Batch index. Default: 0. |
 | size | int | An integer greater than 0 specifies the tensor size to pull.<br>**-1** copies the full size of one local KV.<br>Default: **-1**. |
 | \*\*kwargs | NA | Standard Python extensible arguments, usually passed as **key=value**.<br>For optional parameters, see Table 1. |
 
 **Table 1** Optional \*\*kwargs Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | src_layer_range | Optional[range] | Optional source layer range for layer-by-layer KV pulls. Only **step=1** is supported; omitting it transfers all layers.<br>These are layer indices, not tensor indices. Each layer corresponds to N consecutive tensors (K/V), requiring a KV,...,KV memory layout. Other layouts are unsupported. N is **tensor_num_per_layer**, default 2. |
 | dst_layer_range | Optional[range] | Optional destination layer range for layer-by-layer KV pulls. Only **step=1** is supported; omitting it transfers all layers.<br>These are layer indices, not tensor indices. Each layer corresponds to N consecutive tensors (K/V), requiring a KV,...,KV memory layout. Other layouts are unsupported. N is **tensor_num_per_layer**, default 2. |
-| tensor_num_per_layer | Optional[int] | Optional tensor count per layer, default 2, ranging from 1 to the cache's total tensor count.<br>If **src_layer_range** or **dst_layer_range** is nondefault, **tensor_num_per_layer** may retain its default or use another value. A nondefault value must divide the cache's total tensor count evenly. |
+| tensor_num_per_layer | Optional[int] | Optional parameter, indicating the number of tensors per layer. The default value is **2**, and the value range is [1, the total number of tensors in the cache].<br>When the value of **src_layer_range** or **dst_layer_range** is not the default, **tensor_num_per_layer** can keep the default value, or other values can be entered. When other values are entered, the value of **tensor_num_per_layer** also needs to be divisible by the total number of tensors in the current cache. |
 
 **Example**
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -86,7 +86,7 @@ Raises **LLMException** for an invalid **layer\_range**.
 
 ## pull\_blocks
 
-**Description**
+**Function description**
 
 In PagedAttention scenarios, pulls a Cache from a peer node into a local Cache using **BlocksCacheKey** and block lists.
 
@@ -101,27 +101,27 @@ pull_blocks(src_cache_key: Union[CacheKey, CacheKeyByIdAndIndex, BlocksCacheKey]
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | src_cache_key | Union[CacheKey,CacheKeyByIdAndIndex, BlocksCacheKey] | Remote Cache index. |
 | dst_cache | Cache | Destination Cache. |
 | src_blocks | Optional[Union[Tuple[int], List[int]]] | Remote block index list. Omit if **src_cache_key** is not **BlocksCacheKey**. |
 | dst_blocks | Union[Tuple[int], List[int]] | Local block index list. |
-| \*\*kwargs | NA | Standard Python extensible arguments, usually passed as **key=value**.<br>For optional parameters, see Table 1. |
+| **kwargs | NA | Standard Python extensible arguments, usually passed as **key=value**.<br>For optional parameters, see Table 1. |
 
 **Table 1** Optional \*\*kwargs Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | src_layer_range | Optional[range] | Optional source layer range for layer-by-layer KV pulls. Only **step=1** is supported; omitting it transfers all layers.<br>These are layer indices, not tensor indices. Each layer corresponds to N consecutive tensors (K/V), requiring a KV,...,KV memory layout. Other layouts are unsupported. N is **tensor_num_per_layer**, default 2. |
 | dst_layer_range | Optional[range] | Optional destination layer range for layer-by-layer KV pulls. Only **step=1** is supported; omitting it transfers all layers.<br>These are layer indices, not tensor indices. Each layer corresponds to N consecutive tensors (K/V), requiring a KV,...,KV memory layout. Other layouts are unsupported. N is **tensor_num_per_layer**, default 2. |
-| tensor_num_per_layer | Optional[int] | Optional tensor count per layer, default 2, ranging from 1 to the cache's total tensor count.<br>If **src_layer_range** or **dst_layer_range** is nondefault, **tensor_num_per_layer** may retain its default or use another value. A nondefault value must divide the cache's total tensor count evenly. |
+| tensor_num_per_layer | Optional[int] | Optional parameter, indicating each layer's number of tensors. The default value is **2**, and the value range is [1, total number of tensors in the cache].<br>When the value of **src_layer_range** or **dst_layer_range** is not the default, **tensor_num_per_layer** can keep the default value or can also enter other values. When other values are entered, the value of **tensor_num_per_layer** also needs to be divisible by the total number of tensors in the current cache. |
 
 **Example**
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 - Returns nothing on success.
 - Raises **TypeError** or **ValueError** for an incorrect input data type.
@@ -136,7 +136,7 @@ See [Running the Examples](../../../../examples/python/README.md).
 
 ## register\_cache
 
-**Description**
+**Function description**
 
 Registers user-allocated memory in non-PagedAttention scenarios.
 
@@ -148,7 +148,7 @@ register_cache(cache_desc: CacheDesc, addrs: List[int], cache_keys: Union[Tuple[
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_desc | CacheDesc | Cache description. |
 | addrs | List[int] | Cache addresses.<br>The total address count across **register_cache** and **register_blocks_cache** cannot exceed 240. |
@@ -159,7 +159,7 @@ register_cache(cache_desc: CacheDesc, addrs: List[int], cache_keys: Union[Tuple[
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns the registered cache on success.
 
@@ -202,7 +202,7 @@ Raises **AttributeError** if the input parameter is **None**.
 
 ## register\_blocks\_cache
 
-**Description**
+**Function description**
 
 Registers user-allocated memory in PagedAttention scenarios.
 
@@ -214,7 +214,7 @@ register_blocks_cache(cache_desc: CacheDesc, addrs: List[int], blocks_cache_key:
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_desc | CacheDesc | Cache description. |
 | addrs | List[int] | Cache addresses.<br>The total address count across **register_cache** and **register_blocks_cache** cannot exceed 240. |
@@ -225,7 +225,7 @@ register_blocks_cache(cache_desc: CacheDesc, addrs: List[int], blocks_cache_key:
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns the registered cache on success.
 
@@ -252,7 +252,7 @@ No constraints apply to Ascend 950PR&950DT products.
 
 ## transfer\_cache\_async
 
-**Description**
+**Function description**
 
 Transfers Cache layers asynchronously.
 
@@ -270,7 +270,7 @@ transfer_cache_async(self,
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | src_cache | Cache | Source Cache. |
 | layer_synchronizer | LayerSynchronizer | Object implementing **LayerSynchronizer**. |
@@ -285,7 +285,7 @@ transfer_cache_async(self,
 cache_task = cache_manager.transfer_cache_async(cache, LayerSynchronizerImpl(), transfer_configs)
 ```
 
-**Return Value**
+**Return value**
 
 Returns a **CacheTask** on success.
 
@@ -305,7 +305,7 @@ Raises **LLMException** for invalid input data.
 
 ## push\_blocks
 
-**Description**
+**Function description**
 
 In PagedAttention scenarios, pushes a local Cache to a remote Cache using **BlocksCacheKey** and block lists.
 
@@ -324,7 +324,7 @@ push_blocks(self,
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | dst_cache_key | BlocksCacheKey | Remote Cache index. |
 | src_cache | Cache | Local Cache. |
@@ -332,13 +332,13 @@ push_blocks(self,
 | dst_blocks | Union[Tuple[int], List[int]] | Remote block index list. |
 | src_layer_range | Optional[range] | Optional source layer range for layer-by-layer KV pulls. Default: **None**.<br>Only **step=1** is supported; omitting it transfers all layers.<br>These are layer indices, not tensor indices. Each layer corresponds to N consecutive tensors (K/V), requiring a KV,...,KV memory layout. Other layouts are unsupported. N is **tensor_num_per_layer**, default 2. |
 | dst_layer_range | Optional[range] | Optional destination layer range for layer-by-layer KV pulls. Default: **None**.<br>Only **step=1** is supported; omitting it transfers all layers.<br>These are layer indices, not tensor indices. Each layer corresponds to N consecutive tensors (K/V), requiring a KV,...,KV memory layout. Other layouts are unsupported. N is **tensor_num_per_layer**, default 2. |
-| tensor_num_per_layer | Optional[int] | Optional tensor count per layer, default 2, ranging from 1 to the cache's total tensor count.<br>If **src_layer_range** or **dst_layer_range** is nondefault, **tensor_num_per_layer** may retain its default or use another value. A nondefault value must divide the cache's total tensor count evenly. |
+| tensor_num_per_layer | Optional[int] | Optional parameter, indicating each layer's number of tensors. The default value is **2**, and the value range is [1, total number of tensors in the cache].<br>When the value of **src_layer_range** or **dst_layer_range** is not the default, **tensor_num_per_layer** can keep the default value or other values can be entered. When other values are entered, the value of **tensor_num_per_layer** also needs to be divisible by the total number of tensors in the current cache. |
 
 **Example**
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 - Returns nothing on success.
 - Raises **TypeError** or **ValueError** for an incorrect input data type.
@@ -354,7 +354,7 @@ See [Running the Examples](../../../../examples/python/README.md).
 
 ## push\_cache
 
-**Description**
+**Function description**
 
 Pushes a local Cache to a remote Cache based on **CacheKey**.
 
@@ -373,21 +373,21 @@ push_cache(self,
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | dst_cache_key | CacheKeyByIdAndIndex | Remote Cache index. |
 | src_cache | Cache | Local cache. |
 | src_batch_index | int | Local batch index. Default: 0. |
 | src_layer_range | Optional[range] | Optional source layer range for layer-by-layer KV pulls. Default: **None**.<br>Only **step=1** is supported; omitting it transfers all layers.<br>These are layer indices, not tensor indices. Each layer corresponds to N consecutive tensors (K/V), requiring a KV,...,KV memory layout. Other layouts are unsupported. N is **tensor_num_per_layer**, default 2. |
 | dst_layer_range | Optional[range] | Optional destination layer range for layer-by-layer KV pulls. Default: **None**.<br>Only **step=1** is supported; omitting it transfers all layers.<br>These are layer indices, not tensor indices. Each layer corresponds to N consecutive tensors (K/V), requiring a KV,...,KV memory layout. Other layouts are unsupported. N is **tensor_num_per_layer**, default 2. |
-| tensor_num_per_layer | Optional[int] | Optional tensor count per layer, default 2, ranging from 1 to the cache's total tensor count.<br>If **src_layer_range** or **dst_layer_range** is nondefault, **tensor_num_per_layer** may retain its default or use another value. A nondefault value must divide the cache's total tensor count evenly. |
+| tensor_num_per_layer | Optional[int] | Optional parameter, indicating each layer's number of tensors. The default value is **2**, and the value range is [1, total number of tensors in the cache].<br>When the value of **src_layer_range** or **dst_layer_range** is not the default, **tensor_num_per_layer** can keep the default value or enter other values. When other values are entered, the value of **tensor_num_per_layer** also needs to be divisible by the total number of tensors in the current cache. |
 | size | int | Transfer size per tensor. Only the default **-1**, the local single-KV size, is currently supported. |
 
 **Example**
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -406,7 +406,7 @@ Raises **LLMException** for an invalid **layer\_range**.
 
 ## remap\_registered\_memory
 
-**Description**
+**Function description**
 
 If a memory UCE occurs during large-model inference, returning **ACL\_ERROR\_RT\_DEVICE\_MEM\_ERROR**, the upper-layer framework must first determine whether the affected memory is KV Cache memory. If not, refer to the documentation for **torch\_npu.npu.restart\_device** in [PyTorch](https://www.hiascend.com/developer/software/ai-frameworks/pytorch) to obtain and repair the faulty virtual addresses. For KV Cache memory, also call this API to repair KV Cache memory registered with the NIC.
 
@@ -421,7 +421,7 @@ remap_registered_memory(mem_infos: Union[MemInfo, list[MemInfo]]) -> None
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | mem_infos | Union[MemInfo, list[MemInfo]] | Memory information or a list of memory information entries. |
 
@@ -439,7 +439,7 @@ mem_info = MemInfo(Memtype.MEM_TYPE_DEVICE, addr, size)
 cache_manager.remap_registered_memory(mem_info)
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -454,7 +454,7 @@ Currently, only Device memory repair is supported.
 
 ## unregister\_cache
 
-**Description**
+**Function description**
 
 Unregisters user-allocated memory.
 
@@ -466,7 +466,7 @@ unregister_cache(cache_id: int) -> None
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_id | int | Cache ID returned by **register_cache** or **register_blocks_cache**. |
 
@@ -474,7 +474,7 @@ unregister_cache(cache_id: int) -> None
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 

@@ -1,6 +1,6 @@
 # BlocksCacheKey
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.583Z pushedAt=2026-10-27T02:46:32.166Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:23:33.166Z pushedAt=2026-12-18T03:40:57.979Z nl=2 -->
 
 ## Applicable Products
 
@@ -18,7 +18,7 @@
 Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
 <!-- end id4 -->
 
-## Description
+## Function Description
 
 Constructs **BlocksCacheKey**, typically used as a parameter type in **CacheManager.allocate\_blocks\_cache**, **pull\_blocks**, and **push\_blocks**.
 
@@ -30,7 +30,7 @@ __init__(*args, **kwargs)
 
 ## Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cluster_id | int | Remote cluster ID containing the cache. Required. |
 | model_id | int | **model_id** associated with the cache. Default: 0. |

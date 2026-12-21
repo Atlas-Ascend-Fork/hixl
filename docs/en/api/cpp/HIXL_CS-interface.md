@@ -1,9 +1,8 @@
+# HIXL CS API Reference
 
-# HIXL_CS APIs<a id="hixl-cs-apis"></a>
+<!-- md-trans-meta sourceCommit=658a3130a9854ad089a8f5397541c9650c31ba88 translatedAt=2026-12-18T03:43:15.905Z pushedAt=2026-12-18T08:43:28.402Z nl=2 -->
 
-<!-- md-trans-meta sourceCommit=53e9e702fa1264d5a079c2b9f93d0655b9d4c290 translatedAt=2026-11-19T01:01:42.795Z pushedAt=2026-11-19T01:04:51.451Z nl=2 -->
-
-## Applicable Products
+## Supported Products
 
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT products: Supported
@@ -17,7 +16,7 @@
 
 ## HixlStatus and Return Codes
 
-API return code type and constants.
+Return code types and constants of the API.
 
 ```cpp
 typedef uint32_t HixlStatus;
@@ -28,15 +27,15 @@ static const uint32_t HIXL_FAILED = 503900U;
 static const uint32_t HIXL_RESOURCE_EXHAUSTED = 203900U;
 ```
 
-The error codes are described below.
+The specific error codes are described as follows.
 
 | Enum Value | Meaning | Recoverable | Solution |
 | --- | --- | --- | --- |
 | HIXL_SUCCESS | Success | None | Not applicable. |
-| HIXL_PARAM_INVALID | Invalid parameter | Yes | Troubleshoot the cause using the logs. |
-| HIXL_TIMEOUT | Processing timed out | No | Preserve the environment, obtain the Host/Device logs, and back them up. |
-| HIXL_FAILED | General failure | No | Preserve the environment, obtain the Host/Device logs, and back them up. |
-| HIXL_RESOURCE_EXHAUSTED | Resources exhausted (for example, the limit on transfer task slots or concurrent TLS handshakes has been reached) | Yes | Use HixlCSClientQueryCompleteStatus to check in-flight transfer task status and release slots before retrying. If TLS handshakes are limited, reduce connection establishment concurrency. |
+| HIXL_PARAM_INVALID | Invalid parameter | Yes | Troubleshoot the cause based on logs. |
+| HIXL_TIMEOUT | Processing timeout | No | Preserve the site, obtain Host/Device logs, and back them up. |
+| HIXL_FAILED | General failure | No | Preserve the site, obtain Host/Device logs, and back them up. |
+| HIXL_RESOURCE_EXHAUSTED | Resource exhaustion (for example, the number of transfer task slots or concurrent TLS handshakes reaches the upper limit) | Yes | First call HixlCSClientQueryCompleteStatus to confirm the status of in-flight transfer tasks and release slots, then retry. When TLS handshakes are restricted, reduce the concurrency of link establishment. |
 
 ## Handle Types
 
@@ -49,9 +48,9 @@ typedef void *CompleteHandle;
 typedef void *MemHandle;
 ```
 
-## Structures
+## Structure Description
 
-The following structures are used in the CS APIs.
+The following are the structure definitions used in the CS API.
 
 ### HixlServerConfig
 
@@ -64,12 +63,12 @@ struct HixlServerConfig {
 };
 ```
 
-Fields:
+Field description:
 
 | Field | Type | Description |
 |---|---|---|
-| global_resource_config | const char* | Global resource configuration as a JSON string. Currently configures Server communication resource parameters. **NULL** or an empty string means not configured. |
-| reserved | uint8_t[120] | Reserved **HixlServerConfig** field for future extension, keeping the structure size at 128 bytes. |
+| global_resource_config | const char* | Global resource configuration, a JSON string, currently used to configure the Server-side communication resource parameters. NULL or an empty string can be passed in to indicate no configuration. |
+| reserved | uint8_t[120] | HixlServerConfig configuration reserved field, for future use. The total size of the structure remains 128 bytes. |
 
 ### HixlClientConfig
 
@@ -82,57 +81,69 @@ struct HixlClientConfig {
 };
 ```
 
-Fields:
+Field description:
 
 | Field | Type | Description |
 |---|---|---|
-| global_resource_config | const char* | Global resource configuration as a JSON string. Currently configures Client communication resource parameters. **NULL** or an empty string means not configured. |
-| reserved | uint8_t[120] | Reserved **HixlClientConfig** field for future extension, keeping the structure size at 128 bytes. |
+| global_resource_config | const char* | Global resource configuration, a JSON string, currently used to configure the Client-side communication resource parameters. NULL or an empty string can be passed in to indicate no configuration. |
+| reserved | uint8_t[120] | HixlClientConfig configuration reserved field, for future use. The total size of the structure remains 128 bytes. |
 
-### global_resource_config Configuration
+### global_resource_config Configuration Description
 
-All HIXL CS objects in the same process must use the same control plane TLS configuration, including whether TLS is enabled. Otherwise, object creation returns a parameter error. To change the configuration, first destroy all related objects in the process, and then recreate them. These requirements also apply when HIXL CS is used together with HIXL, ADXL, or LLM-DataDist. TLS is disabled if no `tls_config.*` fields are configured.
+Multiple HIXL CS objects in the same process must use consistent control-plane TLS configuration (including the TLS switch); otherwise, creation returns a parameter error. To change the configuration, destroy all related objects in the process first, and then recreate them. When used together with HIXL, ADXL, or LLM-DataDist, the preceding requirement also applies. When no `tls_config.*` field is configured, TLS is disabled.
 
-Server `global_resource_config` currently supports the following settings.
+The configuration items currently supported by the Server-side `global_resource_config` are as follows.
 
-| Setting | Type | Required | Description |
+| Configuration Item | Type | Required | Description |
 |---|---|---|---|
-| comm_resource_config.listen_port | Integer | Optional | Server communication resource listening port for CS connection establishment, in [1, 65535]. When configured, the Server returns this port in its response during Client Endpoint matching. Otherwise, the Server retains automatic listening port discovery. An out-of-range value causes Server creation to fail with an invalid parameter error. |
-| comm_resource_config.max_active_channels | Integer | Optional | Concurrently active Server device transfer channels, in [1, 8192], default 128. Each active channel consumes 2 Stream resources. Leave headroom based on the card's Stream limit and Streams already created by your application. For card-specific limits, see CANN Runtime API [aclrtCreateStream](https://www.hiascend.com/document/detail/en/canncommercial/latest/API/runtimeapi/aclcppdevg_03_0066.html). Values below 1, above 8192, or nonnumeric values cause Server creation to fail with an invalid parameter error. |
-| roce_config.hixl_backend | Boolean | Optional | Controls whether `roce:host` uses the HIXL native RDMA verbs implementation. Default: false (uses HCOMM). A non-Boolean value causes initialization to return a parameter error. Both peers must use the same setting and both endpoints must be `roce:host`; otherwise, connection establishment fails. |
-| fabric_memory.max_capacity | Integer | Optional | UB_MEM virtual memory pool size, in TB, range (0, 1024], default 32. Applies only when the created endpoint uses UB_MEM. Configure before the process creates its first UB_MEM Server or Client. An out-of-range value causes creation to fail with an invalid parameter error. |
-| fabric_memory.start_address | Integer | Optional | UB_MEM virtual memory pool starting address, in TB, range [0, 1024], default 40. Applies only when the created endpoint uses UB_MEM. Configure before the process creates its first UB_MEM Server or Client. An out-of-range value causes creation to fail with an invalid parameter error. |
-| fabric_memory.task_stream_num | Integer | Optional | Streams per task, in [1, 8]. CS parses and saves this field. An out-of-range value causes creation to fail with an invalid parameter error. When supplied through HIXL Engine with `fabric_memory.enable_aicpu_unfold` set to **true**, only 1 is supported. |
-| fabric_memory.enable_aicpu_unfold | Boolean | Optional | Whether AI CPU unfolds UB_MEM. Default: **true**. **true** uses Device AI CPU to unfold SDMA; **false** submits `aclrtMemcpyAsync` calls individually from the Host onto the Device stream. A non-Boolean value causes creation to fail with an invalid parameter error. |
-| tls_config.cert_file | String | Required when TLS is enabled | Path to the control plane TCP TLS certificate file. It must be configured together with `tls_config.key_file`. Otherwise, creation fails with a parameter error without falling back to plaintext. |
-| tls_config.key_file | String | Required when TLS is enabled | Path to the control plane TCP TLS private key file. It must be configured together with `tls_config.cert_file`. Otherwise, creation fails with a parameter error without falling back to plaintext. |
-| tls_config.ca_file | String | Optional | Path to the CA file used to verify the peer certificate. Required when verify_peer is true. |
-| tls_config.verify_peer | Boolean | Optional | Whether to require and verify a peer certificate. Defaults to false. The control plane establishes connections by IP address and does not perform hostname/SNI verification. |
-| tls_config.ciphers | String | Optional | OpenSSL cipher suites; applies only to TLS 1.2. For example, `ECDHE-RSA-AES256-GCM-SHA384`. An invalid value causes creation to return a parameter error. |
-| tls_config.enable_cert_refresh | Boolean | Optional | Whether to automatically load changed certificate files. Defaults to false. When enabled, a successfully loaded new certificate applies only to connections established afterward; existing connections are unaffected. If loading fails, the original certificate remains in use. When disabled, changes to certificate files do not take effect automatically. |
+| comm_resource_config.listen_port | Integer | Optional | Configures the server-side communication resource listening port during CS link establishment. The value range is [1, 65535]. After the server configures this field, it returns this port in the response during the client link establishment endpoint matching phase. When not configured, the server keeps the original automatic query listening port logic. If the value is out of range, server creation fails and a parameter error is returned. |
+| comm_resource_config.max_active_channels | Integer | Optional | Configures the number of simultaneously active transfer channels on the device side of the server. The value range is [1, 8192]. When not configured, the default value is **128**. Each active channel consumes 2 stream resources. The configured value must reserve margin based on the stream resource upper limit of the current card form and the number of streams already created in the service. For the stream resource upper limit of different card forms, see the CANN Runtime API [aclrtCreateStream](https://www.hiascend.com/document/detail/en/canncommercial/latest/API/runtimeapi/aclcppdevg_03_0066.html) documentation. If the value is less than 1, greater than 8192, or not a number, server creation fails and a parameter error is returned. |
+| transfer_config.max_inflight_desc | Number or decimal numeric string | Optional | When the server is created, the kernel parameter shared cache pool is registered in advance based on this value. The value must be an integer multiple of 128 within [128, 42000000]. If it is not an integer multiple, Server creation fails and returns a parameter error. `-1` indicates disabled, and it is disabled by default. For the same device, the first effective configuration prevails. If a subsequent configuration is inconsistent with the effective value, the effective value is retained. |
+| roce_config.hixl_backend | Boolean | Optional | Controls whether `roce:host` uses the HIXL native RDMA verbs implementation. The default value is **false** (HCOMM is used). If the value is not a boolean, a parameter error is returned during initialization. Both communication ends must be consistent and both be `roce:host`; otherwise, link establishment fails. |
+| fabric_memory.max_capacity | Integer | Optional | UB_MEM virtual memory pool size, in TB. The value range is (0, 1024], and the default value is **32**. It takes effect only when the endpoint protocol created this time is UB_MEM. It must be configured before the first UB_MEM server or client is created in this process. If the value is out of range, creation fails and a parameter error is returned. On the A3 platform, when `fabric_memory.start_address` is not explicitly configured, the default is restricted to the safe window of [40 TB, 80 TB). If the capacity exceeds 40 TB, a parameter error is returned during initialization (when it is confirmed that the driver supports VA >= 80 TB, `fabric_memory.start_address` can be explicitly configured). If the default whole-block reservation fails and degrades to 2 TB segmented reservation, the upper limit of memory that can be continuously registered/applied for in a single block is 2 TB. |
+| fabric_memory.start_address | Integer | Optional | UB_MEM virtual memory pool start address, in TB. The value range is [0, 1024], and the default value is **40**. It takes effect only when the endpoint protocol created this time is UB_MEM. It must be configured before the first UB_MEM server or client is created in this process. If the value is out of range, creation fails and a parameter error is returned. |
+| fabric_memory.task_stream_num | Integer | Optional | Number of streams used by a single task. The value range is [1, 8]. CS parses and saves this field. If the value is out of range, creation fails and a parameter error is returned. When submitted through HIXL Engine, only 1 is supported when `fabric_memory.enable_aicpu_unfold` is **true**. |
+| fabric_memory.enable_aicpu_unfold | Boolean | Optional | Whether the AI CPU unfolds UB_MEM. The default value is **true**. **true** indicates that the device-side AI CPU unfolds SDMA. **false** indicates that the host submits `aclrtMemcpyAsync` one by one on the device stream. If the value is not a boolean, creation fails and a parameter error is returned. |
+| tls_config.cert_file | String | Required when TLS is enabled | Control-plane TCP TLS certificate file path. It must be configured in pairs with `tls_config.key_pem`. If not paired, creation fails and a parameter error is returned, and it will not degrade to plaintext. |
+| tls_config.key_pem | String | Required when TLS is enabled | Control-plane TCP TLS private key PEM content. The maximum size of a single entry is 64 KB. It must be configured in pairs with `tls_config.cert_file`. If not paired or exceeding 64 KB, creation fails and a parameter error is returned, and it will not degrade to plaintext. |
+| tls_config.ca_file | String | Required when TLS is enabled | CA file path used to verify the peer certificate. Required when TLS is enabled. |
+| tls_config.ciphers | String | Optional | OpenSSL cipher suite, effective only for TLS 1.2. For example, `ECDHE-RSA-AES256-GCM-SHA384`. When the value is invalid, a parameter error is returned during creation. |
 
-Client `global_resource_config` currently supports the following settings.
+The configuration items currently supported by the Client-side `global_resource_config` are as follows.
 
-| Setting | Type | Required | Description |
+| Configuration Item | Type | Required | Description |
 |---|---|---|---|
-| comm_resource_config.qos | Number | Optional | Communication protocol QoS. Currently supports only [0-7]. |
-| comm_resource_config.max_active_channels | Integer | Optional | Concurrently active Client device transfer channels, in [1, 8192], default 128. Each active channel consumes 2 Stream resources. Leave headroom based on the card's Stream limit and Streams already created by your application. For card-specific limits, see CANN Runtime API [aclrtCreateStream](https://www.hiascend.com/document/detail/en/canncommercial/latest/API/runtimeapi/aclcppdevg_03_0066.html). Values below 1, above 8192, or nonnumeric values cause Client creation to fail with an invalid parameter error. |
-| roce_config.hixl_backend | Boolean | Optional | Controls whether `roce:host` uses the HIXL native RDMA verbs implementation. Default: false (uses HCOMM). A non-Boolean value causes initialization to return a parameter error. Both peers must use the same setting and both endpoints must be `roce:host`; otherwise, connection establishment fails. |
-| roce_config.retry_cnt | Number or decimal digit string | Optional | RDMA retransmission count limit, in [1, 7], default 7. Takes precedence over the `HCCL_RDMA_RETRY_CNT` environment variable. An out-of-range or non-integer value causes creation to return a parameter error. |
-| roce_config.timeout | Number or decimal digit string | Optional | RDMA retransmission timeout exponent, in [5, 20], default 20. Takes precedence over the `HCCL_RDMA_TIMEOUT` environment variable. An out-of-range or non-integer value causes creation to return a parameter error. |
-| transfer_config.max_transfer_count_per_batch | Number or decimal digit string | Optional | Maximum number of buffers per internal transfer batch. If this limit is exceeded, buffers are automatically split into batches in their original order. Default: 1920 (Host RoCE default: 1022, corresponding to a default Client SQ/SCQ depth of 1024). Global range: [1, 32766]; HCCS and UB_MEM range: [1, 1920]. Supported in CANN 9.2.0 and later. |
-| fabric_memory.max_capacity | Integer | Optional | UB_MEM virtual memory pool size, in TB, range (0, 1024], default 32. Applies only when the created endpoint uses UB_MEM. Configure before the process creates its first UB_MEM Server or Client. An out-of-range value causes creation to fail with an invalid parameter error. |
-| fabric_memory.start_address | Integer | Optional | UB_MEM virtual memory pool starting address, in TB, range [0, 1024], default 40. Applies only when the created endpoint uses UB_MEM. Configure before the process creates its first UB_MEM Server or Client. An out-of-range value causes creation to fail with an invalid parameter error. |
-| fabric_memory.task_stream_num | Integer | Optional | Streams per task, in [1, 8]. CS parses and saves this field. An out-of-range value causes creation to fail with an invalid parameter error. When supplied through HIXL Engine with `fabric_memory.enable_aicpu_unfold` set to **true**, only 1 is supported. |
-| fabric_memory.enable_aicpu_unfold | Boolean | Optional | Whether AI CPU unfolds UB_MEM. Default: **true**. **true** uses Device AI CPU to unfold SDMA; **false** submits `aclrtMemcpyAsync` calls individually from the Host onto the Device stream. A non-Boolean value causes creation to fail with an invalid parameter error. |
-| tls_config.cert_file | String | Required when TLS is enabled | Path to the control plane TCP TLS certificate file. It must be configured together with `tls_config.key_file`. Otherwise, creation fails with a parameter error without falling back to plaintext. |
-| tls_config.key_file | String | Required when TLS is enabled | Path to the control plane TCP TLS private key file. It must be configured together with `tls_config.cert_file`. Otherwise, creation fails with a parameter error without falling back to plaintext. |
-| tls_config.ca_file | String | Optional | Path to the CA file used to verify the peer certificate. Required when verify_peer is true. |
-| tls_config.verify_peer | Boolean | Optional | Whether to require and verify a peer certificate. Defaults to false. The control plane establishes connections by IP address and does not perform hostname/SNI verification. |
-| tls_config.ciphers | String | Optional | OpenSSL cipher suites; applies only to TLS 1.2. For example, `ECDHE-RSA-AES256-GCM-SHA384`. An invalid value causes creation to return a parameter error. |
-| tls_config.enable_cert_refresh | Boolean | Optional | Whether to automatically load changed certificate files. Defaults to false. When enabled, a successfully loaded new certificate applies only to connections established afterward; existing connections are unaffected. If loading fails, the original certificate remains in use. When disabled, changes to certificate files do not take effect automatically. |
+| comm_resource_config.qos | Number | Optional | Configures the communication protocol qos. Currently only [0-7] is supported. |
+| comm_resource_config.max_active_channels | Integer | Optional | Configures the number of simultaneously active transfer channels on the device side of the client. The value range is [1, 8192]. When not configured, the default value is **128**. Each active channel consumes 2 stream resources. The configured value must reserve margin based on the stream resource upper limit of the current card form and the number of streams already created in the business. For the stream resource upper limit of different card forms, see the CANN Runtime API [aclrtCreateStream](https://www.hiascend.com/document/detail/en/canncommercial/latest/API/runtimeapi/aclcppdevg_03_0066.html) documentation. If the value is less than 1, greater than 8192, or not a number, client creation fails and a parameter error is returned. |
+| roce_config.hixl_backend | Boolean | Optional | Controls whether `roce:host` uses the HIXL native RDMA verbs implementation. The default value is **false** (HCOMM is used). If the value is not a boolean, a parameter error is returned during initialization. Both communication ends must be consistent and both be `roce:host`; otherwise, link establishment fails. |
+| roce_config.retry_cnt | Number or decimal number string | Optional | RDMA retransmission count upper limit. The value range is [1, 7], and the default value is **7**. It has a higher priority than the environment variable `HCCL_RDMA_RETRY_CNT`. If the value is out of range or not an integer, a parameter error is returned during creation. |
+| roce_config.timeout | Number or decimal number string | Optional | RDMA retransmission timeout exponent. The value range is [5, 20], and the default value is **20**. It has a higher priority than the environment variable `HCCL_RDMA_TIMEOUT`. If the value is out of range or not an integer, a parameter error is returned during creation. |
+| transfer_config.max_transfer_count_per_batch | Number or decimal number string | Optional | Maximum number of buffers contained in a single internal transfer batch. When exceeded, automatic batching is performed in the original order. The default value is **1920**, and the default value for Host RoCE is **1022**, corresponding to the client SQ/SCQ default depth of 1024. The global value range is [1, 32766], and the range for HCCS and UB_MEM links is [1, 1920]. CANN 9.2.0 and later versions support this configuration. |
+| transfer_config.max_inflight_desc | Number or decimal numeric string | Optional | Upper limit of the total number of descriptors allowed to be in flight simultaneously when transfer tasks are delivered. For the same device, the first effective configuration prevails. Disabled by default and enabled after configuration. The value must be an integer multiple of 128 within [128, 42000000]. If it is not an integer multiple, it is not rounded up and is processed as a parameter error. `-1` indicates disabled. Each 128 descriptors occupy one slot (about 3.2 KB), and each in-flight transfer occupies at least one slot, which is returned after the transfer is complete. For example, a value of 819200 (about 20 MB) supports about 6400 single-batch in-flight transfers. After it is enabled, `HIXL_RESOURCE_EXHAUSTED` is returned when the number of in-flight descriptors reaches the upper limit. The link remains connected, and retry can be performed after the in-flight transfers are complete. After it is enabled, the memory source occupied by the cache pool varies by product, as described below. |
+| fabric_memory.max_capacity | Integer | Optional | UB_MEM virtual memory pool size, in TB. The value range is (0, 1024], and the default value is 32. It takes effect only when the endpoint protocol created this time is UB_MEM. It must be configured before the first UB_MEM server or client is created in this process. If the value is out of range, creation fails and a parameter error is returned. On the A3 platform, when `fabric_memory.start_address` is not explicitly configured, the default is restricted to the safe window of [40 TB, 80 TB). If the capacity exceeds 40 TB, initialization a parameter error is returned (when it is confirmed that the driver supports VA >= 80 TB, `fabric_memory.start_address` can be explicitly configured). If the default whole-block reservation fails and degrades to 2 TB segmented reservation, the upper limit of memory that can be continuously registered/allocated in a single block is 2 TB. |
+| fabric_memory.start_address | Integer | Optional | UB_MEM virtual memory pool start address, in TB. The value range is [0, 1024], and the default value is **40**. It takes effect only when the endpoint protocol created this time is UB_MEM. It must be configured before the first UB_MEM server or client is created in this process. If the value is out of range, creation fails and a parameter error is returned. |
+| fabric_memory.task_stream_num | Integer | Optional | Number of streams used by a single task. The value range is [1, 8]. CS parses and saves this field. If the value is out of range, creation fails and a parameter error is returned. When submitted through HIXL Engine, only 1 is supported when `fabric_memory.enable_aicpu_unfold` is **true**. |
+| fabric_memory.enable_aicpu_unfold | Boolean | Optional | Whether the AI CPU unfolds UB_MEM. The default value is **true**. **true** indicates that the device-side AI CPU unfolds SDMA. **false** indicates that the host submits `aclrtMemcpyAsync` one by one on the device stream. If the value is not a boolean, creation fails and a parameter error is returned. |
+| tls_config.cert_file | String | Required when TLS is enabled | Control-plane TCP TLS certificate file path. It must be configured in pairs with `tls_config.key_pem`. If not paired, creation fails and a parameter error is returned, and it will not degrade to plaintext. |
+| tls_config.key_pem | String | Required when TLS is enabled | Control-plane TCP TLS private key PEM content. The maximum size of a single entry is 64 KB. It must be configured in pairs with `tls_config.cert_file`. If not paired or exceeding 64 KB, creation fails and a parameter error is returned, and it will not degrade to plaintext. |
+| tls_config.ca_file | String | Required when TLS is enabled | CA file path used to verify the peer certificate. Required when TLS is enabled. |
+| tls_config.ciphers | String | Optional | OpenSSL cipher suite, effective only for TLS 1.2. For example, `ECDHE-RSA-AES256-GCM-SHA384`. When the value is invalid, a parameter error is returned during creation. |
 
-For native Host RoCE, asynchronous submission posts all data WRs for the transfer before returning. While waiting for send queue space, the submitting thread reclaims CQEs (bounded at 20 minutes per asynchronous submission, matching the HCOMM Host path, and returning TIMEOUT if exceeded). When completion status is queried, the querying thread continues driving the CQ, the default local HBM loopback flush for Device GET destinations (one shared loopback QP pair per NIC and target device, adding one local 8-byte flush op per target device before the completion flag read), and the trailing completion flag. Synchronous submission is driven by the calling thread until completion or timeout.
+After `transfer_config.max_inflight_desc` is enabled, the source of the memory occupied by the cache pool varies by product:
+
+<!-- npu="910b" id4 -->
+- Atlas A2 products: occupy device memory
+<!-- end id4 -->
+<!-- npu="A3" id5 -->
+- Atlas A3 products: occupy device memory
+<!-- end id5 -->
+<!-- npu="950" id6 -->
+- Ascend 950PR & 950DT products: occupy device memory over a PCIe connection, and host memory in other cases
+<!-- end id6 -->
+
+Other models occupy host memory.
+
+The asynchronous submission of native host RoCE submits all data WRs of this transfer before returning. When waiting for send queue space, the submitting thread is responsible for reclaiming CQEs (the upper limit of waiting for send queue space in a single asynchronous submission is consistent with the HCOMM host path, which is 20 minutes, and TIMEOUT is returned on timeout). When the completion status query is called, the query thread continues to advance the CQ, the default loopback flush for the local HBM target (each NIC and the target device share a pair of loopback QPs, and an 8-byte local flush is appended per target device before reading the completion flag), and the completion flag. Synchronous submission is advanced by the calling thread to completion or timeout.
 
 Server configuration example:
 
@@ -151,7 +162,7 @@ Client configuration example:
 }
 ```
 
-UB_MEM configuration example (usable by both Server and Client; supported only on Atlas A3 and Ascend 950PR&950DT products):
+UB_MEM configuration example (available for both Server and Client, only supports Atlas A3 products and Ascend 950PR&950DT products):
 
 ```json
 {
@@ -164,7 +175,7 @@ UB_MEM configuration example (usable by both Server and Client; supported only o
 
 ### HixlClientDesc
 
-Client description.
+Client description information.
 
 ```cpp
 struct HixlClientDesc {
@@ -178,21 +189,21 @@ struct HixlClientDesc {
 };
 ```
 
-Fields:
+Field description:
 
 | Field | Type | Description |
 |---|---|---|
-| local_endpoint | const EndpointDesc* | Local Endpoint description (defined in <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>).|
-| remote_endpoint | const EndpointDesc* | Remote Endpoint description (defined in <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>).|
-| server_ip | const char* | Target server Host IP address.|
-| server_port | uint32_t | Target server Host port, in [1, 65535].|
-| tc | uint8_t | RDMA NIC traffic class.|
-| sl | uint8_t | RDMA NIC service level.|
-| reserved | uint8_t[98] | Reserved **HixlClientDesc** field for future extension, keeping the structure size at 128 bytes.|
+| local_endpoint | const EndpointDesc* | Local endpoint description (for the definition, see <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>). |
+| remote_endpoint | const EndpointDesc* | Remote endpoint description (for the definition, see <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>). |
+| server_ip | const char* | Target server host IP. |
+| server_port | uint32_t | Target server host port. The value range is [1, 65535]. |
+| tc | uint8_t | Traffic class of the RDMA NIC. |
+| sl | uint8_t | Service level of the RDMA NIC. |
+| reserved | uint8_t[98] | HixlClientDesc configuration reserved field, for future use. The total size of the structure remains 128 bytes. |
 
 ### HixlServerDesc
 
-Server description.
+Server description information.
 
 ```cpp
 struct HixlServerDesc {
@@ -204,19 +215,19 @@ struct HixlServerDesc {
 };
 ```
 
-Fields:
+Field description:
 
 | Field | Type | Description |
 |---|---|---|
-| server_ip | const char* | Listening IP address.|
-| server_port | uint32_t | Listening port, in [0, 65535]. **0** disables listening.|
-| endpoint_list | const EndpointDesc* | Pointer to an Endpoint description array. For the definition, see <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>.|
-| endpoint_list_num | uint32_t | Number of Endpoints.|
-| reserved | uint8_t[104] | Reserved **HixlServerDesc** field for future extension, keeping the structure size at 128 bytes.|
+| server_ip | const char* | Listening IP. |
+| server_port | uint32_t | Listening port. The value range is [0, 65535], where **0** indicates that listening is not started. |
+| endpoint_list | const EndpointDesc* | Endpoint description array pointer. For the endpoint description definition, see <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h> |
+| endpoint_list_num | uint32_t | Number of endpoints. |
+| reserved | uint8_t[104] | HixlServerDesc configuration reserved field, for future use. The total size of the structure remains 128 bytes. |
 
 ### HixlOneSideOpDesc
 
-One-sided operation description for batch put/get.
+One-sided operation description (used for batch put/get).
 
 ```cpp
 struct HixlOneSideOpDesc {
@@ -226,22 +237,22 @@ struct HixlOneSideOpDesc {
 };
 ```
 
-Fields:
+Field description:
 
 | Field | Type | Description |
 |---|---|---|
-| remote_buf | void* | Remote (server) data address.|
-| local_buf | void* | Local (client) data address.|
-| len | uint64_t | Transfer length in bytes.|
+| remote_buf | void* | Remote (server) data address. |
+| local_buf | void* | Local (client) data address. |
+| len | uint64_t | Transfer length (in bytes). |
 
-Put and Get semantics for `HixlOneSideOpDesc`:
+Semantics of Put and Get for `HixlOneSideOpDesc`:
 
-- **BatchPut (Synchronous/Asynchronous)**: Copies `len` bytes from `local_buf` to `remote_buf`.
-- **BatchGet (Synchronous/Asynchronous)**: Copies `len` bytes from `remote_buf` to `local_buf`.
+- **BatchPut (synchronous/asynchronous)**: Data is copied from `local_buf` to `remote_buf`, with a length of `len`.
+- **BatchGet (synchronous/asynchronous)**: Data is copied from `remote_buf` to `local_buf`, with a length of `len`.
 
-## Enums
+## Enum
 
-Asynchronous task completion status:
+Asynchronous task completion status definition:
 
 ```cpp
 enum HixlCompleteStatus {
@@ -253,16 +264,16 @@ enum HixlCompleteStatus {
 
 ```
 
-Note:
-**HIXL_COMPLETE_STATUS_TIMEOUT** is currently reserved. **HIXL_COMPLETE_STATUS_FAILED** is returned when a transfer task fails. Querying this status automatically releases related resources; querying again with the same **complete_handle** is unsupported.
+Description:
+HIXL_COMPLETE_STATUS_TIMEOUT is currently a reserved field. HIXL_COMPLETE_STATUS_FAILED is returned when the transfer task fails. When this status is queried, the related resources will be automatically released, and querying again with the same complete_handle is not supported.
 
-## APIs
+## API Description
 
-Each API includes a description, prototype, parameters, return value, example, and constraints.
+Each API contains: function description, function prototype, parameter description, return value description, call example, and constraint description.
 
 ### HixlCSServerCreate
 
-**Description**
+**Function description**
 
 Creates and initializes a Server instance.
 
@@ -274,30 +285,30 @@ HixlStatus HixlCSServerCreate(const HixlServerDesc *server_desc,
                               HixlServerHandle *server_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
-| server_desc | Input | Server description containing the listening IP/port and endpoint list. |
-| config | Input | Server configuration; **NULL** is unsupported. To configure the communication resource listening port, set `HixlServerConfig.global_resource_config`. |
-| server_handle | Output | Created **HixlServerHandle**. |
+| server_desc | Input | Server description information, including the listening IP/port and the endpoint list. |
+| config | Input | Server configuration. Passing in NULL is not supported. If you need to configure the communication resource listening port, fill in `HixlServerConfig.global_resource_config`. |
+| server_handle | Output | Returns the created HixlServerHandle. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure or error code (see constants).
+- **HIXL_SUCCESS**: Success
+- **HIXL_PARAM_INVALID**: Invalid parameter
+- Other: Failure or error code (see constants).
 
 **Constraints**
 
-- If using a local Device Endpoint, call **aclrtSetDevice** before this API.
-- **server_handle** is not guaranteed to be valid if the call fails.
+- If the endpoint of the local device is used, call "aclrtSetDevice" before calling this API.
+- When the call fails, **server_handle** is not guaranteed to be valid.
 
 ### HixlCSServerRegMem
 
-**Description**
+**Function description**
 
-The Server registers shared memory for Client access.
+Registers shared memory on the server for access by the client.
 
 **Prototype**
 
@@ -308,32 +319,32 @@ HixlStatus HixlCSServerRegMem(HixlServerHandle server_handle,
                               MemHandle *mem_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | server_handle | Input | Server instance handle. |
-| mem_tag | Input | Optional memory tag string identifying this memory. Can be **NULL**. |
-| mem | Input | Pointer to **CommMem**, describing memory location and size (defined in <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>). |
-| mem_handle | Output | Returned memory handle for subsequent unregistration. |
+| mem_tag | Input | Memory tag string used to identify this memory. Optional. Can be passed in as NULL. |
+| mem | Input | Points to CommMem, which describes the memory location and size (for the definition, see <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>). |
+| mem_handle | Output | Returned memory handle, used for subsequent unregistration. |
 
-**Return Value**
+**Return value**
 
 - **HIXL_SUCCESS**: Registration succeeded.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_PARAM_INVALID**: Parameter error.
+- Other: Failure.
 
 **Constraints**
 
-- Register all local memory before the client calls **HixlCSClientConnect** to connect to this Server.
-- Host RoCE NICs currently do not support registering memory allocated by **aclrtMallocHost**. Use **malloc** or another method.
-- Device memory to be registered must be allocated using **aclrtMalloc**.
+- Before the client calls **HixlCSClientConnect** to establish a link with the local end, registration of all local memory must be completed.
+- When using a host RoCE NIC, registering memory allocated by "aclrtMallocHost" is currently not supported. Use **malloc** or other methods instead.
+- Use "aclrtMalloc" to allocate device memory to be registered.
 
 ### HixlCSServerListen
 
-**Description**
+**Function description**
 
-Starts Server listening to accept Client connections.
+Starts Server listening to accept connections from the Client.
 
 **Prototype**
 
@@ -341,27 +352,27 @@ Starts Server listening to accept Client connections.
 HixlStatus HixlCSServerListen(HixlServerHandle server_handle, uint32_t backlog);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | server_handle | Input | Server instance handle. |
-| backlog | Input | Maximum connection queue length. |
+| backlog | Input | Maximum length of the connection queue. |
 
-**Return Value**
+**Return value**
 
 - **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_PARAM_INVALID**: Parameter error.
+- Other: Failure.
 
 **Constraints**
 
-Start listening before the client calls **HixlCSClientConnect** to connect to this Server.
-If the same Server is already listening, calling this API again fails; the existing listener remains available.
+Listening must be completed before the client calls **HixlCSClientConnect** to establish a link with the local end.
+Calling this API again while the same server is already listening returns a failure, and the existing listening remains available.
 
 ### HixlCSServerUnregMem
 
-**Description**
+**Function description**
 
 Unregisters previously registered memory.
 
@@ -371,28 +382,28 @@ Unregisters previously registered memory.
 HixlStatus HixlCSServerUnregMem(HixlServerHandle server_handle, MemHandle mem_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | server_handle | Input | Server instance handle. |
-| mem_handle | Input | Memory handle to unregister, returned by **HixlCSServerRegMem**. |
+| mem_handle | Input | Memory handle to unregister (returned by **HixlCSServerRegMem**). |
 
-**Return Value**
+**Return value**
 
 - **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_PARAM_INVALID**: Parameter error.
+- Other: Failure.
 
 **Constraints**
 
-Unregister only after remote access has stopped and all clients connected to the current server have disconnected.
+Unregister only after ensuring that the remote end no longer accesses this memory and that all clients linked with the current server have disconnected.
 
 ### HixlCSServerDestroy
 
-**Description**
+**Function description**
 
-Destroys a Server instance and releases related resources.
+Destroys the Server instance and releases related resources.
 
 **Prototype**
 
@@ -400,31 +411,31 @@ Destroys a Server instance and releases related resources.
 HixlStatus HixlCSServerDestroy(HixlServerHandle server_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | server_handle | Input | Server instance handle. |
 
-**Return Value**
+**Return value**
 
 - **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_PARAM_INVALID**: Parameter error.
+- Other: Failure.
 
 **Constraints**
 
-- Use this API together with **HixlCSServerCreate**.
-- It is recommended that you disconnect connections and unregister memory before calling **HixlCSServerDestroy**.
-- The Server must call this API after all Clients disconnect. If the Server exits earlier, errors occur during Client disconnection and data transfer.
-- If a Client reads or writes remote Server addresses, the Server must wait until the Client finishes these operations before calling this API. Otherwise, the operations fail.
+- It must be used in pair with **HixlCSServerCreate**.
+- It is recommended to disconnect the link and unregister the registered memory before calling **HixlCSServerDestroy**.
+- The Server must wait until all clients complete disconnection before calling this API. If the Server exits early, errors occur during Client disconnection and data transfer.
+- When a client needs to operate on Server-side addresses for remote read/write, the Server must wait until the Client completes the remote read/write before calling this API; otherwise, a failure occurs.
 - This API cannot be called concurrently with other APIs.
 
 ### HixlCSClientCreate
 
-**Description**
+**Function description**
 
-Creates a Client instance and initializes local resources.
+Creates a client instance and initializes local resources.
 
 **Prototype**
 
@@ -434,30 +445,30 @@ HixlStatus HixlCSClientCreate(const HixlClientDesc *client_desc,
                               HixlClientHandle *client_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
-| client_desc | Input | Client description containing the server IP/port and endpoints. |
-| config | Input | Client configuration; **NULL** is unsupported. To configure communication resource parameters, set `HixlClientConfig.global_resource_config`. |
-| client_handle | Output | Created client handle. |
+| client_desc | Input | Client description, containing the server IP/port and endpoint. |
+| config | Input | Client configuration. Passing in NULL is not supported. To configure communication resource parameters, fill in `HixlClientConfig.global_resource_config`. |
+| client_handle | Output | Returns the created client handle. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_SUCCESS**: success
+- **HIXL_PARAM_INVALID**: parameter error
+- Other: failure
 
 **Constraints**
 
-- If using a local Device Endpoint, call **aclrtSetDevice** before this API.
-- `client_handle` is not guaranteed to be valid if the call fails.
+- If the endpoint of a local device is used, call "aclrtSetDevice" before calling this API.
+- When the call fails, `client_handle` is not guaranteed to be valid.
 
 ### HixlCSClientConnect
 
-**Description**
+**Function description**
 
-Synchronously connects to a Server, blocking until success or timeout.
+Initiates synchronous link establishment with the Server (blocking until success or timeout).
 
 **Prototype**
 
@@ -465,31 +476,31 @@ Synchronously connects to a Server, blocking until success or timeout.
 HixlStatus HixlCSClientConnect(HixlClientHandle client_handle, uint32_t timeout_ms);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | client_handle | Input | Client handle. |
-| timeout_ms | Input | Connection timeout in milliseconds. |
+| timeout_ms | Input | Connection timeout duration (milliseconds). |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Connection established.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- **HIXL_TIMEOUT**: Connection timed out.
-- Other values: Failure.
+- **HIXL_SUCCESS**: connection success
+- **HIXL_PARAM_INVALID**: parameter error
+- **HIXL_TIMEOUT**: connection timeout
+- Other: failure
 
 **Constraints**
 
-- Register all local memory before calling this API to connect to the server.
-- Ensure that the server is listening before calling this API to connect.
-- This API automatically prefetches remote memory descriptors during connection establishment. Call **HixlCSClientGetRemoteMem** to retrieve or refresh them later.
+- Before calling this API to establish a link with the server, complete registration of all local memory.
+- Before calling this API to establish a link with the server, ensure that the server is in listening state.
+- When calling this API to establish a link, remote memory description information is automatically prefetched internally. If you need to re-obtain or refresh remote memory information, call the **HixlCSClientGetRemoteMem** API.
 
 ### HixlCSClientGetRemoteMem
 
-**Description**
+**Function description**
 
-Obtains memory information registered on the Server.
+Obtains the memory information registered by the server.
 
 **Prototype**
 
@@ -501,32 +512,32 @@ HixlStatus HixlCSClientGetRemoteMem(HixlClientHandle client_handle,
                                     uint32_t timeout_ms);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | client_handle | Input | Client handle. |
-| remote_mem_list | Output | Returned `CommMem` array pointer. Its lifetime is managed internally. Repeated calls release the previous allocation; copy it to local memory if needed (defined in <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>). |
-| mem_tag_list | Output | String array of tags for each `CommMem`. Its lifetime is managed internally. Repeated calls release the previous allocation; copy it to local memory if needed. |
-| list_num | Output | Returned list length. Its lifetime is managed internally. Repeated calls release the previous allocation; copy it to local memory if needed. |
-| timeout_ms | Input | Request timeout in milliseconds. |
+| remote_mem_list | Output | Pointer to the returned `CommMem` array. The memory lifecycle is managed internally by the API. Calling the API repeatedly will release the memory allocated last time. Copy to local memory as needed (for the definition, see <https://gitcode.com/cann/hcomm/blob/9.3.0/include/hcomm_res_defs.h>). |
+| mem_tag_list | Output | String array, corresponding to the tag of each `CommMem`. The memory lifecycle is managed internally by the API. Calling the API repeatedly will release the memory allocated last time. Copy to local memory as needed. |
+| list_num | Output | Length of the returned list. The memory lifecycle is managed internally by the API. Calling the API repeatedly will release the memory allocated last time. Copy to local memory as needed. |
+| timeout_ms | Input | Request timeout duration (milliseconds). |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure or timeout.
+- **HIXL_SUCCESS**: success
+- **HIXL_PARAM_INVALID**: parameter error
+- Other: failure or timeout
 
 **Constraints**
 
-- Output parameter memory lifetime is managed internally. Repeated calls release the previous allocation; copy it to local memory if needed.
-- **HixlCSClientConnect** automatically prefetches remote memory descriptors. Call this API to retrieve or refresh them later.
+- The memory lifecycle of output parameters is managed internally by the API. Calling the API repeatedly will release the memory allocated last time. Copy to local memory as needed.
+- When calling the **HixlCSClientConnect** API, remote memory description information is automatically prefetched. If you need to re-obtain or refresh remote memory information, call this API.
 
 ### HixlCSClientRegMem
 
-**Description**
+**Function description**
 
-The Client registers local memory.
+Registers local memory on the client.
 
 **Prototype**
 
@@ -537,7 +548,7 @@ HixlStatus HixlCSClientRegMem(HixlClientHandle client_handle,
                               MemHandle *mem_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
@@ -546,23 +557,23 @@ HixlStatus HixlCSClientRegMem(HixlClientHandle client_handle,
 | mem | Input | `CommMem` description. |
 | mem_handle | Output | Returned memory handle. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_SUCCESS**: success
+- **HIXL_PARAM_INVALID**: parameter error
+- Other: failure
 
 **Constraints**
 
-- Register all local memory before calling **HixlCSClientConnect** to connect to the server.
-- Host RoCE NICs currently do not support registering memory allocated by **aclrtMallocHost**. Use **malloc** or another method.
-- Device memory to be registered must be allocated using **aclrtMalloc**.
+- Before calling **HixlCSClientConnect** to establish a link with the server, complete registration of all local memory.
+- When using a host RoCE NIC, registering memory allocated by "aclrtMallocHost" is currently not supported. Use **malloc** or other methods instead.
+- Use "aclrtMalloc" to allocate device memory for registration.
 
 ### HixlCSClientUnregMem
 
-**Description**
+**Function description**
 
-Unregisters memory registered by the Client.
+Unregisters the memory registered by the client.
 
 **Prototype**
 
@@ -570,28 +581,28 @@ Unregisters memory registered by the Client.
 HixlStatus HixlCSClientUnregMem(HixlClientHandle client_handle, MemHandle mem_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | client_handle | Input | Client handle. |
 | mem_handle | Input | Memory handle to unregister. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_SUCCESS**: Success
+- **HIXL_PARAM_INVALID**: Parameter error
+- Other: Failure
 
 **Constraints**
 
-Unregister only after local access has stopped and connections to the server have been disconnected.
+Ensure that the local side no longer accesses the memory and that all links with the server are disconnected before unregistering.
 
 ### HixlCSClientBatchPutAsync
 
-**Description**
+**Function description**
 
-Asynchronously writes multiple data groups to the Server in a batch.
+Asynchronously writes multiple groups of data to the server in a batch.
 
 **Prototype**
 
@@ -602,32 +613,32 @@ HixlStatus HixlCSClientBatchPutAsync(HixlClientHandle client_handle,
                                      CompleteHandle *complete_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | client_handle | Input | Client handle. |
-| list_num | Input | Subtask count, greater than 0. **0** returns `HIXL_PARAM_INVALID`. |
-| desc_list | Input | Pointer to a `HixlOneSideOpDesc` array of length `list_num`. Cannot be **NULL** when `list_num > 0`. Each entry transfers **local_buf → remote_buf**, with `len` in bytes. |
-| complete_handle | Output | Returned completion handle for asynchronous task status queries. Related resources are released after a successful query. Cannot be **NULL**. |
+| list_num | Input | Number of subtasks, which must be greater than 0. If it is 0, `HIXL_PARAM_INVALID` is returned. |
+| desc_list | Input | Pointer to a `HixlOneSideOpDesc` array with a length of `list_num`. It must not be NULL when `list_num > 0`. Each entry is **local_buf → remote_buf**, and `len` is the number of bytes. |
+| complete_handle | Output | Returned completion handle, used for asynchronous task status query. After a successful query, related resources will be automatically released. It must not be NULL. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Task submitted (not necessarily completed).
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- **HIXL_RESOURCE_EXHAUSTED**: Concurrent task resources exhausted. Call **HixlCSClientQueryCompleteStatus** to release completed tasks, then retry.
-- Other values: Submission failed.
+- **HIXL_SUCCESS**: Task submitted successfully (does not mean completion)
+- **HIXL_PARAM_INVALID**: Parameter error
+- **HIXL_RESOURCE_EXHAUSTED**: Concurrent task resource exhaustion. Call **HixlCSClientQueryCompleteStatus** to release completed tasks and retry.
+- Other: Submission failed
 
 **Constraints**
 
-- Up to 4K concurrent transfer tasks may await completion queries (this is not the per-submission **list_num** limit). Query task statuses promptly through **HixlCSClientQueryCompleteStatus** after submission to release resources.
-- If any batch transfer returns `HIXL_FAILED` or `HIXL_TIMEOUT`, the client enters a failed state, and subsequent batch transfer APIs return `HIXL_FAILED` immediately. Recreate the client to continue.
+- A maximum of 4K concurrent transfer tasks not yet queried are supported (not the **list_num** upper limit of a single submission). Call the **HixlCSClientQueryCompleteStatus** API promptly after submitting the task to query task status and release resources.
+- If any batch transfer returns `HIXL_FAILED` or `HIXL_TIMEOUT`, the current client will enter the failed state, and subsequent batch transfer APIs will directly return `HIXL_FAILED`. If you need to continue using it, please recreate the client.
 
 ### HixlCSClientBatchGetAsync
 
-**Description**
+**Function description**
 
-Asynchronously reads multiple data groups from the Server into local memory in a batch.
+Asynchronously reads multiple groups of data from the server to the local side in a batch.
 
 **Prototype**
 
@@ -638,32 +649,32 @@ HixlStatus HixlCSClientBatchGetAsync(HixlClientHandle client_handle,
                                      CompleteHandle *complete_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | client_handle | Input | Client handle. |
-| list_num | Input | Subtask count, greater than 0. **0** returns `HIXL_PARAM_INVALID`. |
-| desc_list | Input | Pointer to a `HixlOneSideOpDesc` array of length `list_num`. Cannot be **NULL** when `list_num > 0`. Each entry transfers **remote_buf → local_buf**, with `len` in bytes. |
-| complete_handle | Output | Returned completion handle for asynchronous task status queries. Related resources are released after a successful query. Cannot be **NULL**. |
+| list_num | Input | Number of subtasks, which must be greater than 0. If it is 0, `HIXL_PARAM_INVALID` is returned. |
+| desc_list | Input | Pointer to a `HixlOneSideOpDesc` array with a length of `list_num`. It must not be NULL when `list_num > 0`. Each entry is **remote_buf → local_buf**, and `len` is the number of bytes. |
+| complete_handle | Output | Returned completion handle, used for asynchronous task status query. After a successful query, related resources will be automatically released. It must not be NULL. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Task submitted (not necessarily completed).
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- **HIXL_RESOURCE_EXHAUSTED**: Concurrent task resources exhausted. Call **HixlCSClientQueryCompleteStatus** to release completed tasks, then retry.
-- Other values: Submission failed.
+- **HIXL_SUCCESS**: Task submitted successfully (does not mean completion)
+- **HIXL_PARAM_INVALID**: Parameter error
+- **HIXL_RESOURCE_EXHAUSTED**: Concurrent task resource exhaustion. Call **HixlCSClientQueryCompleteStatus** to release completed tasks and retry.
+- Other: Submission failed
 
 **Constraints**
 
-- Up to 4K concurrent transfer tasks may await completion queries (this is not the per-submission **list_num** limit). Query task statuses promptly through **HixlCSClientQueryCompleteStatus** after submission to release resources.
-- If any batch transfer returns `HIXL_FAILED` or `HIXL_TIMEOUT`, the client enters a failed state, and subsequent batch transfer APIs return `HIXL_FAILED` immediately. Recreate the client to continue.
+- A maximum of 4K concurrent transfer tasks not yet queried are supported (not the **list_num** upper limit of a single submission). Call the **HixlCSClientQueryCompleteStatus** API promptly after submitting the task to query task status and release resources.
+- If any batch transfer returns `HIXL_FAILED` or `HIXL_TIMEOUT`, the current client will enter the failed state, and subsequent batch transfer APIs will directly return `HIXL_FAILED`. If you need to continue using it, please recreate the client.
 
 ### HixlCSClientBatchPutSync
 
-**Description**
+**Function description**
 
-Synchronously writes multiple data groups to the Server in a batch, blocking the current thread until the entire batch completes, times out, or fails. Does not return a `CompleteHandle`.
+Synchronously writes multiple groups of data to the server in a batch: blocks the current thread until the entire batch transfer completes, times out, or fails, and does not return `CompleteHandle`.
 
 **Prototype**
 
@@ -674,32 +685,32 @@ HixlStatus HixlCSClientBatchPutSync(HixlClientHandle client_handle,
                                     uint32_t timeout_ms);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
-| client_handle | Input | Client handle. Cannot be **NULL**. |
-| list_num | Input | Subtask count, greater than 0. **0** returns `HIXL_PARAM_INVALID`. |
-| desc_list | Input | `HixlOneSideOpDesc` array of length `list_num`. Cannot be **NULL** when `list_num > 0`. Direction: **local_buf (source) → remote_buf (destination)**. `len` is the byte count per transfer. |
-| timeout_ms | Input | Total wait timeout for the batch, in milliseconds. Timeout returns `HIXL_TIMEOUT`. The Host implementation polls for completion; the Device implementation uses a stream synchronization timeout budget. |
+| client_handle | Input | Client handle, which must not be NULL. |
+| list_num | Input | Number of subtasks, which must be greater than 0. If it is 0, `HIXL_PARAM_INVALID` is returned. |
+| desc_list | Input | `HixlOneSideOpDesc` array with a length of `list_num`. It must not be NULL when `list_num > 0`. The data direction is **local_buf (source) → remote_buf (target)**, and `len` is the number of bytes per transfer. |
+| timeout_ms | Input | Total wait timeout for the entire batch of tasks (in milliseconds). `HIXL_TIMEOUT` is returned on timeout. The host end implements polling to wait for completion; the device end is the stream synchronization timeout budget. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Entire batch completed.
-- **HIXL_PARAM_INVALID**: Invalid parameter, such as `list_num == 0`, invalid `desc_list`, or **NULL** `client_handle`.
-- **HIXL_TIMEOUT**: Not completed within `timeout_ms`.
-- Other values: Transfer or internal error (see logs and `HixlStatus` codes).
+- **HIXL_SUCCESS**: The entire batch transfer has completed
+- **HIXL_PARAM_INVALID**: Parameter error (for example, `list_num == 0`, invalid `desc_list`, or `client_handle` is NULL)
+- **HIXL_TIMEOUT**: Not completed within `timeout_ms`
+- Other: Transfer or internal error (see the log and the `HixlStatus` code)
 
 **Constraints**
 
-- Establish a connection to the Server first (for example, through `HixlCSClientConnect`). Addresses in `desc_list` must be valid one-sided access addresses registered or obtained through APIs such as `HixlCSClientGetRemoteMem`.
-- As with asynchronous APIs, observe limits such as the maximum concurrent subtask count (see the asynchronous batch API descriptions).
+- Before calling, the link with the server must have been established (for example, through `HixlCSClientConnect`), and the addresses in `desc_list` must be valid one-sided access addresses that are registered or obtained through `HixlCSClientGetRemoteMem` or other means.
+- Same as the asynchronous API, it is recommended to pay attention to limits such as the maximum concurrent subtask scale (see the asynchronous batch API description).
 
 ### HixlCSClientBatchGetSync
 
-**Description**
+**Function description**
 
-Synchronously reads multiple data groups from the Server into local memory in a batch, blocking the current thread until the entire batch completes, times out, or fails. Does not return a `CompleteHandle`.
+Synchronously reads multiple groups of data from the Server to the local side in batch: blocks the current thread until the entire batch transfer completes, times out, or fails, and does not return `CompleteHandle`.
 
 **Prototype**
 
@@ -710,30 +721,30 @@ HixlStatus HixlCSClientBatchGetSync(HixlClientHandle client_handle,
                                     uint32_t timeout_ms);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
-| client_handle | Input | Client handle. Cannot be **NULL**. |
-| list_num | Input | Subtask count, greater than 0. **0** returns `HIXL_PARAM_INVALID`. |
-| desc_list | Input | `HixlOneSideOpDesc` array of length `list_num`. Cannot be **NULL** when `list_num > 0`. Direction: **remote_buf (source) → local_buf (destination)**. `len` is the byte count per transfer. |
-| timeout_ms | Input | Total wait timeout for the batch, in milliseconds. Timeout returns `HIXL_TIMEOUT`. The Host implementation polls for completion; the Device implementation uses a stream synchronization timeout budget. |
+| client_handle | Input | Client handle, which must not be NULL. |
+| list_num | Input | Number of subtasks, which must be greater than 0. If it is 0, `HIXL_PARAM_INVALID` is returned. |
+| desc_list | Input | Array of `HixlOneSideOpDesc` with a length of `list_num`. It must not be NULL when `list_num > 0`. The data direction is **remote_buf (source) → local_buf (target)**, and `len` is the number of bytes per transfer. |
+| timeout_ms | Input | Total wait timeout for the entire batch of tasks (in milliseconds). `HIXL_TIMEOUT` is returned on timeout. The host end implements polling to wait for completion; the device end is the stream synchronization timeout budget. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Entire batch completed.
-- **HIXL_PARAM_INVALID**: Invalid parameter, such as `list_num == 0`, invalid `desc_list`, or **NULL** `client_handle`.
+- **HIXL_SUCCESS**: The entire batch transfer has completed.
+- **HIXL_PARAM_INVALID**: Parameter error (for example, `list_num == 0`, invalid `desc_list`, or `client_handle` is NULL).
 - **HIXL_TIMEOUT**: Not completed within `timeout_ms`.
-- Other values: Transfer or internal error (see logs and `HixlStatus` codes).
+- Other: Transfer or internal error (see the log and the `HixlStatus` code).
 
 **Constraints**
 
-- Establish a connection to the Server first (for example, through `HixlCSClientConnect`). Addresses in `desc_list` must be valid one-sided access addresses registered or obtained through APIs such as `HixlCSClientGetRemoteMem`.
-- As with asynchronous APIs, observe limits such as the maximum concurrent subtask count (see the asynchronous batch API descriptions).
+- Before calling this API, the link with the server must have been established (for example, through `HixlCSClientConnect`), and the addresses in `desc_list` must be valid one-sided access addresses that have been registered or obtained through `HixlCSClientGetRemoteMem` or other means.
+- Same as the asynchronous API, it is recommended to pay attention to limits such as the maximum concurrent subtask scale (see the asynchronous batch API description).
 
 ### HixlCSClientQueryCompleteStatus
 
-**Description**
+**Function description**
 
 Queries the completion status of an asynchronous batch task.
 
@@ -745,31 +756,31 @@ HixlStatus HixlCSClientQueryCompleteStatus(HixlClientHandle client_handle,
                                            HixlCompleteStatus *complete_status);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | client_handle | Input | Client handle. |
-| complete_handle | Input | Task handle to query. |
-| complete_status | Output | Returned task status enum (see `HixlCompleteStatus`). |
+| complete_handle | Input | Handle of the task to be queried. |
+| complete_status | Output | Returns the task status enumeration (see `HixlCompleteStatus`). |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Query succeeded. Determine the transfer status from **complete_status**.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_SUCCESS**: Query successful. The transfer status must be determined based on complete_status.
+- **HIXL_PARAM_INVALID**: Parameter error.
+- Other: Failure.
 
 **Constraints**
 
-- Up to 4K concurrent transfer tasks may await completion queries (this is not the per-submission **list_num** limit). Query task statuses promptly through **HixlCSClientQueryCompleteStatus** after submission to release resources.
-- Querying **HIXL_COMPLETE_STATUS_COMPLETED** or **HIXL_COMPLETE_STATUS_FAILED** automatically releases related resources. Querying again with the same **complete_handle** is unsupported.
-- If the queried status is **HIXL_COMPLETE_STATUS_WAITING**, the user must determine whether the current transfer task has timed out. If so, establish a new connection to retry and destroy the abnormal connection.
+- A maximum of 4K concurrent transfer tasks not yet queried are supported (not the **list_num** upper limit submitted in a single operation). Call the **HixlCSClientQueryCompleteStatus** API promptly after submitting the task to query the task status and release resources.
+- After the transfer task status is queried as **HIXL_COMPLETE_STATUS_COMPLETED** or **HIXL_COMPLETE_STATUS_FAILED**, the related resources will be automatically released, and the same **complete_handle** cannot be used to query again.
+- If the transfer task status is queried as **HIXL_COMPLETE_STATUS_WAITING**, the user must determine whether the current transfer task has timed out. If it has timed out, the transfer link can be re-established for retry, and the current abnormal link must be destroyed.
 
 ### HixlCSClientDestroy
 
-**Description**
+**Function description**
 
-Destroys a Client instance and releases resources.
+Destroys the Client instance and releases resources.
 
 **Prototype**
 
@@ -777,52 +788,52 @@ Destroys a Client instance and releases resources.
 HixlStatus HixlCSClientDestroy(HixlClientHandle client_handle);
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 |---|---:|---|
-| client_handle | Input | Client handle.|
+| client_handle | Input | Client handle. |
 
-**Return Value**
+**Return value**
 
-- **HIXL_SUCCESS**: Success.
-- **HIXL_PARAM_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **HIXL_SUCCESS**: success
+- **HIXL_PARAM_INVALID**: parameter error
+- Other: fail
 
 **Constraints**
 
-- Use this API together with **HixlCSClientCreate**.
-- It is recommended that you disconnect connections and unregister memory before calling **HixlCSClientDestroy**.
+- This API must be used in pair with **HixlCSClientCreate**.
+- It is recommended to disconnect the link and unregister the registered memory before calling **HixlCSClientDestroy**.
 - This API cannot be called concurrently with other APIs.
 
 ## Usage Recommendations
 
-1. Prepare the environment: Call `aclrtSetDevice(device_id)`.
-2. Prepare Endpoint descriptions (`EndpointDesc`).
-3. Server procedure:
+1. Environment preparation: call `aclrtSetDevice(device_id)`.
+2. Prepare the endpoint description (`EndpointDesc`).
+3. Server process:
 
-   - Construct `HixlServerDesc` and `HixlServerConfig`. To specify a communication resource listening port or concurrently active device transfer channels, configure `comm_resource_config.listen_port` or `comm_resource_config.max_active_channels` in `HixlServerConfig.global_resource_config`.
-   - Call `HixlCSServerCreate` to create a `HixlServerHandle`.
-   - Allocate memory for remote access, prepare a `CommMem` descriptor (Host/Device memory), call `HixlCSServerRegMem`, and save the returned `MemHandle`.
-   - Call `HixlCSServerListen` to start listening.
-   - Wait for Clients to connect and initiate data transfers.
-   - After transfers finish, call `HixlCSServerUnregMem` to unregister memory and `HixlCSServerDestroy` to destroy the service.
+   - Construct `HixlServerDesc` and `HixlServerConfig`. If needed, specify the communication resource listening port or the number of simultaneously active transfer channels on the device side by configuring `comm_resource_config.listen_port` or `comm_resource_config.max_active_channels` in `HixlServerConfig.global_resource_config`.
+   - Call `HixlCSServerCreate` to create `HixlServerHandle`.
+   - Allocate and prepare `CommMem` (Host/Device memory) for the memory to be accessed by the remote end, call `HixlCSServerRegMem` to register it, and save the returned `MemHandle`.
+   - Call `HixlCSServerListen` to start listening for connections.
+   - Wait for the client to establish the link and initiate data transfer.
+   - After the transfer is complete, call `HixlCSServerUnregMem` to unregister the memory and `HixlCSServerDestroy` to destroy the service.
 
-4. Client procedure:
+4. Client process:
 
-   - Construct `HixlClientDesc` and `HixlClientConfig`. To specify QoS or concurrently active device transfer channels, configure `comm_resource_config.qos` or `comm_resource_config.max_active_channels` in `HixlClientConfig.global_resource_config`.
-   - Call `HixlCSClientCreate` to create a `HixlClientHandle`.
-   - Prepare local `CommMem` and register it with `HixlCSClientRegMem` (save the `MemHandle`).
-   - Call `HixlCSClientConnect` to connect (blocking until completion or timeout). Ensure that the Server is listening.
-   - Call `HixlCSClientGetRemoteMem` to obtain Server-registered memory and remote addresses for subsequent operations.
-   - Construct a set of `HixlOneSideOpDesc` entries (local/remote addresses and lengths), then choose either:
-     - Call `HixlCSClientBatchPutAsync` / `HixlCSClientBatchGetAsync` to submit asynchronous batch operations, then poll `HixlCSClientQueryCompleteStatus` until `HIXL_COMPLETE_STATUS_COMPLETED`;
-     - Or call `HixlCSClientBatchPutSync` / `HixlCSClientBatchGetSync` to complete the batch synchronously (specify the batch timeout `timeout_ms`).
-   - Read or verify memory as needed, then call `HixlCSClientUnregMem` to unregister local memory and `HixlCSClientDestroy` to clean up.
+   - Construct `HixlClientDesc` and `HixlClientConfig`. If needed, specify QoS or the number of simultaneously active transfer channels on the device side by configuring `comm_resource_config.qos` or `comm_resource_config.max_active_channels` in `HixlClientConfig.global_resource_config`.
+   - Call `HixlCSClientCreate` to create `HixlClientHandle`.
+   - Prepare the local `CommMem` and register it through `HixlCSClientRegMem` (save the `MemHandle`).
+   - Call `HixlCSClientConnect` to establish the link (blocking or waiting for timeout), ensuring that the server is in listening state.
+   - Call `HixlCSClientGetRemoteMem` to obtain the memory registered by the server, thereby retrieving the remote address for subsequent operations.
+   - Construct a set of `HixlOneSideOpDesc` (local/remote address, length), and choose one of the following:
+     - Call `HixlCSClientBatchPutAsync` / `HixlCSClientBatchGetAsync` to submit asynchronous batch operations, and poll `HixlCSClientQueryCompleteStatus` until the status is `HIXL_COMPLETE_STATUS_COMPLETED`;
+     - Or call `HixlCSClientBatchPutSync` / `HixlCSClientBatchGetSync` to synchronously complete the entire batch transfer (pass in the entire batch timeout duration `timeout_ms`).
+   - After completion, read/verify the memory content on demand, and finally call `HixlCSClientUnregMem` to unregister the local memory and `HixlCSClientDestroy`.
 
-## Examples
+## Example
 
-The following simplified snippets show the key steps and order in the benchmark program, omitting detailed error handling and platform initialization:
+The following provides a simplified code snippet of the process, showing the key steps and their order in the benchmark program (omitting detailed error handling and platform initialization code):
 
 ```c
 // --- Server (pseudocode) ---
@@ -836,14 +847,14 @@ sdesc.server_port = 12345;
 sdesc.endpoint_list_num = 1;
 HixlCSServerCreate(&sdesc, &sconfig, &server);
 
-// Allocate and initialize server memory (Host or Device).
+// Allocate and initialize the server memory (host or device).
 CommMem server_mem = { .addr = server_buf, .size = size, .type = COMM_MEM_TYPE_DEVICE };
 MemHandle server_mem_h = NULL;
 HixlCSServerRegMem(server, "server_mem", &server_mem, &server_mem_h);
 
 HixlCSServerListen(server, 1024);
 
-// Wait for the client to initiate and complete transfers (TCP signaling can synchronize this).
+// Wait for the client to initiate and complete the transfer (TCP signaling can be used for synchronization).
 
 // Unregister and destroy.
 HixlCSServerUnregMem(server, server_mem_h);
@@ -860,22 +871,22 @@ HixlClientConfig cconfig = {};
 cconfig.global_resource_config = "{\"comm_resource_config.qos\":7}";
 HixlCSClientCreate(&cdesc, &cconfig, &client);
 
-// Allocate and register local memory.
+// Allocate and register the local memory.
 CommMem client_mem = { .addr = client_buf, .size = size, .type = COMM_MEM_TYPE_DEVICE };
 MemHandle client_mem_h = NULL;
 HixlCSClientRegMem(client, "client_mem", &client_mem, &client_mem_h);
 
-// Establish a connection.
+// Establish the link.
 HixlCSClientConnect(client, 5000);
 
-// Obtain remote memory addresses using mem_tag.
+// Obtain the remote memory address (through mem_tag).
 CommMem *remote_list = NULL; char **tags = NULL; uint32_t num = 0;
 HixlCSClientGetRemoteMem(client, &remote_list, &tags, &num, 2000);
 
-// Construct batch operation descriptors, for example, a loop with varying block size.
-std::vector<HixlOneSideOpDesc> ops = ...; // Set local/remote addr and len.
+// Construct the batch operation description, for example: loop over blocks with varying block size.
+std::vector<HixlOneSideOpDesc> ops = ...; // Fill in local/remote addr and len.
 
-// Method 1: Asynchronous submission and completion polling.
+// Method 1: asynchronous + polling for completion.
 CompleteHandle ch;
 HixlCSClientBatchPutAsync(client, ops.size(), ops.data(), &ch);
 HixlCompleteStatus st;
@@ -884,7 +895,7 @@ do {
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
 } while (st == HIXL_COMPLETE_STATUS_WAITING);
 
-// Method 2: Synchronous transfer (returns HIXL_SUCCESS if the batch completes within timeout).
+// Method 2: synchronous (returns HIXL_SUCCESS if the entire batch completes within the timeout).
 // HixlCSClientBatchPutSync(client, ops.size(), ops.data(), 5000);
 
 // Clean up.

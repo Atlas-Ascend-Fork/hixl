@@ -1,6 +1,6 @@
 # Cache
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.584Z pushedAt=2026-10-27T02:46:32.176Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:24:31.426Z pushedAt=2026-12-18T03:40:57.980Z nl=2 -->
 
 ## Applicable Products
 
@@ -24,7 +24,7 @@ Constructs **Cache**. Users typically do not call this API directly. **Cache** o
 
 ## cache\_id
 
-**Description**
+**Function description**
 
 Obtains the **Cache** ID.
 
@@ -47,7 +47,7 @@ kv_cache = cache_manager.allocate_cache(cache_desc, cache_keys)
 print(kv_cache.cache_id)
 ```
 
-**Return Value**
+**Return value**
 
 Returns the **Cache** ID on success.
 
@@ -57,7 +57,7 @@ None
 
 ## cache\_desc
 
-**Description**
+**Function description**
 
 Obtains the **Cache** description.
 
@@ -80,7 +80,7 @@ kv_cache = cache_manager.allocate_cache(cache_desc, cache_keys)
 print(kv_cache.cache_desc.num_tensors)
 ```
 
-**Return Value**
+**Return value**
 
 Returns the **Cache** description on success.
 
@@ -90,7 +90,7 @@ None
 
 ## tensor\_addrs
 
-**Description**
+**Function description**
 
 Obtains the **Cache** addresses.
 
@@ -113,7 +113,7 @@ kv_cache = cache_manager.allocate_cache(cache_desc, cache_keys)
 print(kv_cache.tensor_addrs)
 ```
 
-**Return Value**
+**Return value**
 
 Returns the **Cache** addresses on success.
 
@@ -123,7 +123,7 @@ None
 
 ## create\_cpu\_cache
 
-**Description**
+**Function description**
 
 Creates a CPU cache.
 
@@ -135,7 +135,7 @@ create_cpu_cache(cache_desc: CacheDesc, addrs: List[int])
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_desc | CacheDesc | Cache description. |
 | addrs | List[int] | CPU cache addresses. |
@@ -147,7 +147,7 @@ from llm_datadist import Cache
 cpu_cache = Cache.create_cpu_cache(cpu_cache_desc, cpu_addrs) # cpu_addrs comes from the created CPU tensors.
 ```
 
-**Return Value**
+**Return value**
 
 Returns **cpu\_cache** of type **Cache** on success.
 

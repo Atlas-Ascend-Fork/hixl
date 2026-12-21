@@ -1,6 +1,6 @@
 # HIXL Error Codes
 
-<!-- md-trans-meta sourceCommit=a92bd6c0d9d03c2cf9d76cffc1b450dfa592cb69 translatedAt=2026-10-21T07:15:41.592Z pushedAt=2026-10-27T02:46:32.279Z nl=2 -->
+<!-- md-trans-meta sourceCommit=658a3130a9854ad089a8f5397541c9650c31ba88 translatedAt=2026-12-18T03:42:44.428Z pushedAt=2026-12-18T08:43:28.401Z nl=2 -->
 
 Error codes are defined as follows and have type **int**.
 
@@ -28,4 +28,4 @@ The error codes are described below.
 | NOTIFY_FAILED | Notification failed | No | Reserved error code; currently not returned. |
 | UNSUPPORTED | Unsupported parameter or API | Yes | Check the API return information to determine whether the current configuration or feature is supported. If unsupported, use supported parameters or APIs. |
 | FAILED | General failure | No | Preserve the environment, obtain the Host/Device logs, and back them up. |
-| RESOURCE_EXHAUSTED | Resources exhausted; currently includes stream resources and the transfer descriptor cache pool. | Yes | Retry after resources are released. |
+| RESOURCE_EXHAUSTED | Resources are exhausted, including stream resources and transfer descriptor cache pool resources. | Yes | Retry after the resources are released. |

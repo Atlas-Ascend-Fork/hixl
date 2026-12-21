@@ -1,6 +1,6 @@
 # LLMDataDist
 
-<!-- md-trans-meta sourceCommit=d14128d33cad9351db492e9412c3f829e884d483 translatedAt=2026-10-28T08:54:27.650Z pushedAt=2026-10-28T08:59:28.969Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:32:42.390Z pushedAt=2026-12-18T03:40:57.990Z nl=2 -->
 
 ## Applicable Products
 
@@ -24,7 +24,7 @@ Ascend 950PR&950DT products do not support **link**, **unlink**, or **query_regi
 
 ## LLMDataDist Constructor
 
-**Description**
+**Function description**
 
 Constructs **LLMDataDist**.
 
@@ -36,7 +36,7 @@ __init__(role: LLMRole, cluster_id: int)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | role | LLMRole | Cluster role. This parameter only identifies the current role and does not affect the transfer process.<br><br>  - **LLMRole.DECODER**: Decode cluster.<br>  - **LLMRole.PROMPT**: Prompt cluster. |
 | cluster_id | int | Cluster ID identifying **LLMDataDist**. Must be unique among all instances participating in connection establishment. |
@@ -48,7 +48,7 @@ from llm_datadist import LLMDataDist, LLMRole
 llm_datadist = LLMDataDist(LLMRole.DECODER, 0)
 ```
 
-**Return Value**
+**Return value**
 
 Returns an **LLMDataDist** instance on success.
 
@@ -60,7 +60,7 @@ None
 
 ## init
 
-**Description**
+**Function description**
 
 Initializes **LLMDataDist**. Configure CacheManager mode in the **options** parameter of **init**, setting **enable\_cache\_manager** to **True** or specifying **local\_comm\_res**.
 
@@ -74,7 +74,7 @@ init(options: Dict[str, str])
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | options | Dict[str, str] | Settings.<br>Generate **options** through **LLMConfig**.<br><br>  - **device_id** is required.<br>  - Set **enable_cache_manager** to **True** or configure **local_comm_res**. |
 
@@ -92,7 +92,7 @@ engine_options = llm_config.generate_options()
 llm_datadist.init(engine_options)
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -106,7 +106,7 @@ After successful initialization, call **finalize** before system exit.
 
 ## finalize
 
-**Description**
+**Function description**
 
 Releases **LLMDataDist**.
 
@@ -133,7 +133,7 @@ llm_datadist.init(engine_options)
 llm_datadist.finalize()
 ```
 
-**Return Value**
+**Return value**
 
 None
 
@@ -145,7 +145,7 @@ None
 
 ## link\_clusters
 
-**Description**
+**Function description**
 
 Establishes a one-sided connection initiated by the Client. Client/Server identity is independent of the prompt/decoder role. Setting **listen\_ip\_info** enables port listening and identifies a Server.
 
@@ -157,7 +157,7 @@ link_clusters(clusters: Union[List[LLMClusterInfo], Tuple[LLMClusterInfo]], time
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | clusters | Union[List[LLMClusterInfo], Tuple[LLMClusterInfo]] | Cluster list. |
 | timeout | int | Timeout, in ms. Default: 3000ms. |
@@ -166,7 +166,7 @@ link_clusters(clusters: Union[List[LLMClusterInfo], Tuple[LLMClusterInfo]], time
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns a tuple of two values: the API return status (**LLMStatusCode**) and a list of per-cluster connection results (**LLMStatusCode**).
 
@@ -203,7 +203,7 @@ Invalid parameters may raise **TypeError** or **ValueError**.
 
 ## unlink\_clusters
 
-**Description**
+**Function description**
 
 Performs one-sided disconnection. The Client can notify the Server to disconnect, or both Client and Server can force disconnection to clean up only their local connections.
 
@@ -215,7 +215,7 @@ unlink_clusters(clusters: Union[List[LLMClusterInfo], Tuple[LLMClusterInfo]], ti
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | clusters | Union[List[LLMClusterInfo], Tuple[LLMClusterInfo]] | Cluster list. |
 | timeout | int | Timeout, in ms. Default: 3000ms. |
@@ -225,7 +225,7 @@ unlink_clusters(clusters: Union[List[LLMClusterInfo], Tuple[LLMClusterInfo]], ti
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns a tuple of two values: the API return status (**LLMStatusCode**) and a list of per-cluster disconnection results (**LLMStatusCode**).
 
@@ -237,7 +237,7 @@ None
 
 ## switch\_role
 
-**Description**
+**Function description**
 
 Switches the current **LLMDataDist** role. **switch\_options** can also switch Client/Server mode.
 
@@ -249,7 +249,7 @@ switch_role(self, role: LLMRole, switch_options: Optional[Dict[str, str]] = None
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | role | LLMRole | Target role. |
 | switch_options | options: Dict[str, str] | Optional role switching settings, default **None**.<br>For a Server, configure the listening Host IP and port through **listen_ip_info**, for example, **"192.168.1.1:26000"**. Otherwise, the instance acts as a Client.<br>Switching from Server to Client closes the old listening port. To change only the Server port, specify another port in **options**; the old port closes.<br>With the hixl backend, **switch\_role** cannot change the listening port. |
@@ -258,7 +258,7 @@ switch_role(self, role: LLMRole, switch_options: Optional[Dict[str, str]] = None
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 - Returns nothing on success.
 - Raises **TypeError** or **ValueError** for an incorrect input data type.
@@ -270,7 +270,7 @@ None
 
 ## link
 
-**Description**
+**Function description**
 
 Establishes a two-sided connection through a communicator. The easier one-sided **link\_clusters** API is recommended and requires no ranktable.
 
@@ -284,13 +284,13 @@ link(comm_name: str, cluster_rank_info: Dict[int, int], rank_table: str) -> int
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | comm_name | str | Communicator name.<br>Must be shorter than 128 characters. |
 | cluster_rank_info | Dict[int, int] | Cluster ID to rank ID mapping.<br>Example: **{1: 0, 2: 1}**. |
 | rank_table | str | Developers can use this parameter to configure NPU resource information for collective communication.
 
-For details about ranktable in the preceding table, see [HCCL Collective Communication Library](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/README.md).<br>Example **rank_table** configuration:
+For details about the ranktable in the preceding table, see [HCCL Collective Communication Library](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/README.md).<br>The following is a rank_table configuration example:
 
 ```sh
 {
@@ -325,7 +325,7 @@ For details about ranktable in the preceding table, see [HCCL Collective Communi
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns the communicator ID on success.
 
@@ -346,7 +346,7 @@ Invalid parameters may raise **TypeError** or **ValueError**.
 
 ## unlink
 
-**Description**
+**Function description**
 
 Disconnection API corresponding to a two-sided connection. Call this API to disconnect.
 
@@ -358,7 +358,7 @@ unlink(comm_id: int)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | comm_id | int | Return value of **link**. |
 
@@ -366,7 +366,7 @@ unlink(comm_id: int)
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -384,7 +384,7 @@ None
 
 ## query\_register\_mem\_status
 
-**Description**
+**Function description**
 
 Queries registered memory status.
 
@@ -396,7 +396,7 @@ query_register_mem_status(comm_id: int) -> RegisterMemStatus
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | comm_id | int | Return value of **link**. |
 
@@ -404,7 +404,7 @@ query_register_mem_status(comm_id: int) -> RegisterMemStatus
 
 See [Running the Examples](../../../../examples/python/README.md).
 
-**Return Value**
+**Return value**
 
 Normally returns a **RegisterMemStatus** value.
 
@@ -422,7 +422,7 @@ Use with **link**.
 
 ## cache\_manager
 
-**Description**
+**Function description**
 
 Obtains a **CacheManager** instance.
 
@@ -446,7 +446,7 @@ llm_datadist.init(engine_options)
 cache_manager = llm_datadist.cache_manager
 ```
 
-**Return Value**
+**Return value**
 
 Returns a **CacheManager** instance.
 

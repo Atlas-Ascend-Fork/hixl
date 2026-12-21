@@ -1,6 +1,6 @@
 # HIXL Development
 
-<!-- md-trans-meta sourceCommit=53e9e702fa1264d5a079c2b9f93d0655b9d4c290 translatedAt=2026-11-19T01:01:42.852Z pushedAt=2026-11-19T01:04:51.764Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:18:13.916Z pushedAt=2026-12-17T02:06:41.173Z nl=2 -->
 
 ## HIXL Overview
 
@@ -8,12 +8,12 @@ HIXL (Huawei Xfer Library), the Ascend one-sided communication library, provides
 
 In distributed memory pools, upper-layer frameworks such as Mooncake Store manage KV Cache but require remote memory reads and writes using local and remote addresses at the transfer layer. HIXL, the Ascend one-sided communication library, was developed for this scenario to provide transfers based solely on local and remote addresses.
 
-**Table 1** HIXL and LLM-Datadist Comparison
+**Table 1** Comparison between HIXL and LLM-DataDist
 
-|Aspect|HIXL|LLM-Datadist|
+|Dimension|HIXL|LLM-DataDist|
 |--|--|--|
-|Scenarios|Primarily used for memory transfers between distributed clusters.|Primarily used for KV Cache transfers and movement between distributed clusters.|
-|Main Function|Connection management: connection establishment and disconnection. Memory transfer: registration, deregistration, and transfer. Staging transfers.|Connection management: connection establishment and disconnection. KV Cache transfer: registration, unregistration, and transfer.|
+|Scenarios|Mainly used for memory transmission between distributed clusters.|Mainly used for KV Cache transmission and movement between distributed clusters.|
+|Main function|Link management, including link teardown and link establishment. Memory transmission, including memory registration, deregistration, and transmission. Staging transmission|Link management, including link teardown and link establishment. KV Cache transmission, including KV Cache registration, deregistration, and transmission.|
 
 ## Quick Start
 
@@ -52,13 +52,13 @@ Supported products:
 - Ascend 950PR&950DT products use UB within a supernode and RoCE between supernodes.
 <!-- end id3 -->
 
-Install the driver, firmware, and CANN following [CANN Software Installation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum).
+Install the driver, firmware, and CANN software. For details, see [CANN Software Installation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/930/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum).
 
 Use `hccn_tool` to query Device IP addresses and check inter-device connectivity. Devices across clusters must have RDMA connections to enable HIXL. For details, see [HCCN Tool API Reference](https://support.huawei.com/enterprise/en/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference).
 
 In heterogeneous scenarios, the receiver and sender must use the same MTU (maximum transmission unit) configuration. For details on querying and configuring the MTU, see [HCCN Tool API Reference](https://support.huawei.com/enterprise/en/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference).
 
-The following environment variables are also used. For details, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).
+The following environment variables are also involved when using this document. For details, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).
 
 |Name|Scenarios|
 |--|--|

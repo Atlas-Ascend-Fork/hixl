@@ -1,6 +1,6 @@
 # To Be Deprecated
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.590Z pushedAt=2026-10-27T02:46:32.514Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:28:50.682Z pushedAt=2026-12-18T03:40:57.986Z nl=2 -->
 
 ## Applicable Products
 
@@ -22,7 +22,7 @@ Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 B
 
 ### allocate\_cache
 
-**Description**
+**Function description**
 
 Allocates a Cache. After allocation, both **cache\_id** and **cache\_keys** reference it. Resources are freed only after all references are removed.
 
@@ -39,7 +39,7 @@ allocate_cache(cache_desc: CacheDesc, cache_keys: Union[Tuple[CacheKey], List[Ca
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_desc | CacheDesc | Cache description. |
 | cache_keys | Union[Tuple[CacheKey], List[CacheKey]] | Cache index. |
@@ -54,7 +54,7 @@ cache_keys = [CacheKey(1, req_id=1), CacheKey(1, req_id=2)]
 cache = cache_manager.allocate_cache(cache_desc, cache_keys)
 ```
 
-**Return Value**
+**Return value**
 
 Returns a **Cache** on success.
 
@@ -73,7 +73,7 @@ Raises **LLMException** if execution exceeds **sync\_kv\_timeout**.
 
 ### deallocate\_cache
 
-**Description**
+**Function description**
 
 Frees a Cache.
 
@@ -87,7 +87,7 @@ deallocate_cache(cache: Cache)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache | Cache | Cache to free. |
 
@@ -99,7 +99,7 @@ from llm_datadist import *
 cache_manager.deallocate_cache(cache)
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -113,7 +113,7 @@ No operation if the Cache does not exist or has already been freed.
 
 ### remove\_cache\_key
 
-**Description**
+**Function description**
 
 Removes a **CacheKey**.
 
@@ -127,7 +127,7 @@ remove_cache_key(cache_key: CacheKey)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_key | CacheKey | **CacheKey** to remove. |
 
@@ -141,7 +141,7 @@ cache_manager.remove_cache_key(cache_keys[0])
 cache_manager.remove_cache_key(cache_keys[1])
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -155,7 +155,7 @@ No operation if the **CacheKey** does not exist or has already been removed.
 
 ### copy\_cache
 
-**Description**
+**Function description**
 
 Copies a Cache.
 
@@ -167,7 +167,7 @@ copy_cache(dst: Cache, src: Cache, dst_batch_index: int = 0, src_batch_index: in
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | dst | Cache | Destination Cache. |
 | src | Cache | Source Cache. |
@@ -185,7 +185,7 @@ from llm_datadist import *
 cache_manager.copy_cache(dst_cache, src_cache, 0, 1, 0, 128)
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -199,7 +199,7 @@ Source and destination Cache **CacheDesc** values must match.
 
 ### allocate\_blocks\_cache
 
-**Description**
+**Function description**
 
 Allocates a multiblock Cache in PagedAttention scenarios. Free it through **deallocate\_blocks\_cache** after successful allocation.
 
@@ -211,7 +211,7 @@ allocate_blocks_cache(cache_desc: CacheDesc, blocks_cache_key: Optional[BlocksCa
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_desc | CacheDesc | Cache description. |
 | blocks_cache_key | Optional[BlocksCacheKey] | Index identifying a blocks cache. |
@@ -225,7 +225,7 @@ blocks_cache_key = BlocksCacheKey(1, 0)
 blocks_cache = cache_manager.allocate_blocks_cache(cache_desc, blocks_cache_key)
 ```
 
-**Return Value**
+**Return value**
 
 Returns a **Cache** on success.
 
@@ -239,7 +239,7 @@ Configure a memory pool before use.
 
 ### deallocate\_blocks\_cache
 
-**Description**
+**Function description**
 
 Frees a Cache allocated by **allocate\_blocks\_cache** in PagedAttention scenarios.
 
@@ -251,7 +251,7 @@ deallocate_blocks_cache(cache: Cache)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache | Cache | Cache to free. |
 
@@ -263,7 +263,7 @@ from llm_datadist import BlocksCacheKey
 cache_manager.deallocate_blocks_cache(blocks_cache)
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -277,7 +277,7 @@ None
 
 ### copy\_blocks
 
-**Description**
+**Function description**
 
 Copies blocks in PagedAttention scenarios.
 
@@ -289,7 +289,7 @@ copy_blocks(cache: Cache, copy_block_info: Dict[int, List[int]])
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache | Cache | Destination Cache. |
 | copy_block_info | Dict[int, List[int]] | Dictionary entries represent (source block index, destination block index list). |
@@ -300,7 +300,7 @@ copy_blocks(cache: Cache, copy_block_info: Dict[int, List[int]])
 cache_manager.copy_blocks(cache, {1: [2,3]})
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -314,7 +314,7 @@ None
 
 ### swap\_blocks
 
-**Description**
+**Function description**
 
 Swaps data between **cpu\_cache** and **npu\_cache**.
 
@@ -330,7 +330,7 @@ swap_blocks(src_cache: Cache, dst_cache: Cache, src_to_dst: Dict[int, int])
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | src_cache | Cache | Source Cache. |
 | dst_cache | Cache | Destination Cache. |
@@ -348,7 +348,7 @@ cache_manager.swap_blocks(cpu_cache, npu_cache, {1:2, 3:4})
 cache_manager.swap_blocks(npu_cache, cpu_cache, {1:2, 3:4})
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -364,7 +364,7 @@ Supported only in PagedAttention scenarios.
 
 ### mem\_pool\_cfg
 
-**Description**
+**Function description**
 
 Configures memory pool settings.
 
@@ -376,9 +376,9 @@ mem_pool_cfg(mem_pool_cfg)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
-| mem_pool_cfg | string | JSON array string containing **memory_size** and **page_shift**. |
+| mem_pool_cfg | string | String in json format, containing **memory_size** and **page_shift**. |
 
 | Setting | Optional/Required | Description |
 | --- | --- | --- |
@@ -393,7 +393,7 @@ llm_config = LLMConfig()
 llm_config.mem_pool_cfg= "{\"memory_size\": 18737418240, \"page_shift\": 16}"
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 
@@ -405,7 +405,7 @@ None
 
 ### host\_mem\_pool\_cfg
 
-**Description**
+**Function description**
 
 Configures Host memory pool settings.
 
@@ -417,9 +417,9 @@ host_mem_pool_cfg(host_mem_pool_cfg)
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
-| host_mem_pool_cfg | string | JSON array string containing **memory_size** and **page_shift**. |
+| host_mem_pool_cfg | string | A string in JSON format, containing **memory_size** and **page_shift**. |
 
 | Setting | Optional/Required | Description |
 | --- | --- | --- |
@@ -434,7 +434,7 @@ llm_config = LLMConfig()
 llm_config.host_mem_pool_cfg= "{\"memory_size\": 18737418240, \"page_shift\": 16}"
 ```
 
-**Return Value**
+**Return value**
 
 Returns nothing on success.
 

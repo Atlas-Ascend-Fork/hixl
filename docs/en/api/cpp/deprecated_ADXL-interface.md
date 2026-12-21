@@ -1,6 +1,6 @@
 # ADXL APIs (To Be Deprecated)
 
-<!-- md-trans-meta sourceCommit=1621eb44f186cc810cee6872bcbe4575ad4f0cfd translatedAt=2026-11-19T01:01:42.755Z pushedAt=2026-11-19T01:04:51.374Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:20:44.303Z pushedAt=2026-12-18T03:40:57.978Z nl=2 -->
 
 ## Applicable Products
 
@@ -20,7 +20,7 @@ Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 B
 
 ## AdxlEngine Constructor
 
-**Description**
+**Function description**
 
 Creates an **AdxlEngine** object.
 
@@ -34,11 +34,11 @@ AdxlEngine()
 
 None
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -48,7 +48,7 @@ None
 
 ## \~AdxlEngine\(\)
 
-**Description**
+**Function description**
 
 Destructor of an **AdxlEngine** object.
 
@@ -62,11 +62,11 @@ Destructor of an **AdxlEngine** object.
 
 None
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -76,7 +76,7 @@ None
 
 ## Initialize
 
-**Description**
+**Function description**
 
 Initializes **AdxlEngine**. Call this API before calling other APIs.
 
@@ -98,8 +98,8 @@ Status Initialize(const AscendString &local_engine, const std::map<AscendString,
 |Parameter|Optional/Required|Description|
 |--|--|--|
 |OPTION_BUFFER_POOL|Optional|String value **"adxl.BufferPool"**. Configures the staging memory pool for transfers requiring staging buffers: when direct Host To Host transfers over HCCS are unsupported, when RDMA registration of Host memory is size-limited, or when staging improves performance for multiple small memory blocks (for example, 128K). The value format is **"$BUFFER_NUM:$BUFFER_SIZE"**. **The system default is "4:8" (in MB).** Set it to **"0:0"** to disable the staging memory pool. For concurrent transfers, increasing **$BUFFER_NUM** is recommended. Configure the same value wherever this option is used.|
-|OPTION_RDMA_TRAFFIC_CLASS|Optional|String value **"adxl.RdmaTrafficClass"**. Configures the traffic class of the RDMA NIC. It serves the same purpose as **HCCL_RDMA_TC**. If both are set, this option takes precedence; otherwise, the configured value applies. The value range is [0,255], and the value must be a multiple of 4. The default is 132. For details, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).|
-|OPTION_RDMA_SERVICE_LEVEL|Optional|String value **"adxl.RdmaServiceLevel"**. Configures the service level of the RDMA NIC. It serves the same purpose as **HCCL_RDMA_SL**. If both are set, this option takes precedence; otherwise, the configured value applies. The value range is [0, 7], and the default is 4. For details, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).|
+|OPTION_RDMA_TRAFFIC_CLASS|Optional|String value "adxl.RdmaTrafficClass". Used to configure the traffic class of the RDMA NIC. It has the same function as the environment variable **HCCL_RDMA_TC**. If both are configured, this option takes precedence. If only one is configured, the configured one takes effect. The value range is [0, 255], and the value must be a multiple of 4. The default value is **132**. For more information, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).|
+|OPTION_RDMA_SERVICE_LEVEL|Optional|String value "adxl.RdmaServiceLevel". Used to configure the service level of the RDMA NIC. It has the same function as the environment variable **HCCL_RDMA_SL**. If both are configured, this option takes precedence. If only one is configured, the configured one takes effect. The value range is [0, 7]. The default value is **4**. For more information, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).|
 |OPTION_LOCAL_COMM_RES|Optional|String value **"adxl.LocalCommRes"**. Configures local communication resources as a JSON string.|
 |OPTION_AUTO_CONNECT|Optional|String value **"AutoConnect"**.<br>- **0**: Disables AutoConnect mode.<br>- **1**: Enables AutoConnect mode.<br><br>With this option enabled, transfers can start without explicitly establishing connections. Abnormal connections are automatically cleaned up after transfer errors or peer destruction. Peer destruction is detected through heartbeats, with a default interval of 10s.|
 
@@ -107,13 +107,13 @@ Status Initialize(const AscendString &local_engine, const std::map<AscendString,
 
 Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample package matching your version based on the tag name, and obtain the example from **cplusplus/level1\_single\_api/12\_adxl**.
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **PARAM\_INVALID**: Invalid parameter.
 - Other values: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -124,7 +124,7 @@ None
 
 ## Finalize
 
-**Description**
+**Function description**
 
 Cleans up **AdxlEngine** resources.
 
@@ -142,11 +142,11 @@ None
 
 Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample package matching your version based on the tag name, and obtain the example from **cplusplus/level1\_single\_api/12\_adxl**.
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -160,7 +160,7 @@ None
 
 ## RegisterMem
 
-**Description**
+**Function description**
 
 Registers memory addresses for use as local and remote addresses in **TransferSync** calls. The addresses specified in **TransferSync** may be subsets of the registered regions. Local memory addresses must be registered with the current **AdxlEngine**, and remote memory addresses must be registered with the remote **AdxlEngine**.
 
@@ -182,13 +182,13 @@ Status RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_handle)
 
 Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample package matching your version based on the tag name, and obtain the example from **cplusplus/level1\_single\_api/12\_adxl**.
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **PARAM\_INVALID**: Invalid parameter.
 - Other values: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -203,7 +203,7 @@ None
 
 ## DeregisterMem
 
-**Description**
+**Function description**
 
 Deregisters memory.
 
@@ -223,13 +223,13 @@ Status DeregisterMem(MemHandle mem_handle)
 
 Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample package matching your version based on the tag name, and obtain the example from **cplusplus/level1\_single\_api/12\_adxl**.
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **PARAM\_INVALID**: Invalid parameter.
 - Other values: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -240,7 +240,7 @@ None
 
 ## Connect
 
-**Description**
+**Function description**
 
 Establishes a connection with a remote **AdxlEngine**.
 
@@ -261,7 +261,7 @@ Status Connect(const AscendString &remote_engine, int32_t timeout_in_millis = 10
 
 Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample package matching your version based on the tag name, and obtain the example from **cplusplus/level1\_single\_api/12\_adxl**.
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **PARAM\_INVALID**: Invalid parameter.
@@ -269,7 +269,7 @@ Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample packag
 - **ALREADY\_CONNECTED**: Already connected.
 - Other values: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -302,7 +302,7 @@ None
 
 ## Disconnect
 
-**Description**
+**Function description**
 
 Disconnects from a remote **AdxlEngine**.
 
@@ -323,11 +323,11 @@ Status Disconnect(const AscendString &remote_engine, int32_t timeout_in_millis =
 
 Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample package matching your version based on the tag name, and obtain the example from **cplusplus/level1\_single\_api/12\_adxl**.
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **PARAM\_INVALID**: Invalid parameter.
-- **NOT\_CONNECTED**: No connection to the peer.
+- **NOT\_CONNECTED**: No connection is created with the peer.
 - Other values: Failure.
 
 **Constraints**
@@ -337,7 +337,7 @@ Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample packag
 
 ## TransferSync
 
-**Description**
+**Function description**
 
 Transfers memory with a remote **AdxlEngine**.
 
@@ -363,11 +363,11 @@ Status TransferSync(const AscendString &remote_engine,
 
 Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample package matching your version based on the tag name, and obtain the example from **cplusplus/level1\_single\_api/12\_adxl**.
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **PARAM\_INVALID**: Invalid parameter.
-- **NOT\_CONNECTED**: No connection to the peer.
+- **NOT\_CONNECTED**: No connection is created with the peer.
 - **TIMEOUT**: Transfer timed out.
 - Other values: Failure.
 
@@ -381,7 +381,7 @@ Visit [Gitee](https://gitee.com/ascend/samples/tags), download the sample packag
 
 ## TransferAsync
 
-**Description**
+**Function description**
 
 Performs batch asynchronous memory transfers with a remote **AdxlEngine**.
 
@@ -397,26 +397,26 @@ Performs batch asynchronous memory transfers with a remote **AdxlEngine**.
 
 **Parameters**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value |
 | --- | --- | --- |
 | remote_engine | Input | Unique identifier of the remote **AdxlEngine**. |
 | operation | Input | Reads remote memory into local memory or writes local memory to remote memory. |
 | op_descs | Input | Local and remote addresses for batch operations. |
 | optional_args | Input | Optional parameter (reserved). |
-| req | Output | Request handle used to query transfer request status. |
+| req | Output | handle of the request, used to query the request status of the transfer. |
 
 **Example**
 
 ```cpp
-  //Initialize the client and server engines and establish a connection.
+  //Initialize the client and server engines, and complete the connection.
   client_engine.TransferAsync(remote_engine, operation, op_descs, optional_args, req);
 ```
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **PARAM\_INVALID**: Invalid parameter (**local_addr** or **remote_addr** in **op_descs** is **null**).
-- **NOT\_CONNECTED**: No connection to the peer.
+- **NOT\_CONNECTED**: No connection is created with the peer.
 - **RESOURCE_EXHAUSTED**: Resources exhausted.
 - Other values: Failure.
 
@@ -442,7 +442,7 @@ Performs batch asynchronous memory transfers with a remote **AdxlEngine**.
 
 ## GetTransferStatus
 
-**Description**
+**Function description**
 
 Queries the status of an asynchronous memory transfer.
 
@@ -454,7 +454,7 @@ Queries the status of an asynchronous memory transfer.
 
 **Parameters**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value |
 | --- | --- | --- |
 | req | Input | Request handle generated by **TransferAsync**. |
 | status | Output | Transfer status, with the following enum values.<br><br>- WAITING<br>- COMPLETED<br>- TIMEOUT (currently unsupported)<br>- FAILED |
@@ -462,7 +462,7 @@ Queries the status of an asynchronous memory transfer.
 **Example**
 
 ```cpp
-  //Initialize the client and server engines and establish a connection.
+  // Initialize the client and server engines, and complete the connection.
   Status transfer_status = client_engine.TransferAsync(remote_engine, operation, op_descs, optional_args, req);
   //req is the output of TransferAsync(). Use this request handle to query the transfer status.
   Status query_status = GetTransferStatus(req, status);
@@ -470,11 +470,11 @@ Queries the status of an asynchronous memory transfer.
   ...
 ```
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **FAILED**: Invalid parameter (for example, **req** is **null**) or transfer failure.
-- **NOT\_CONNECTED**: No connection to the peer.
+- **NOT\_CONNECTED**: No connection is created with the peer.
 - Other values: Failure.
 
 **Constraints**
@@ -487,7 +487,7 @@ Queries the status of an asynchronous memory transfer.
 
 ## SendNotify
 
-**Description**
+**Function description**
 
 Sends a Notify message to a remote engine.
 
@@ -509,7 +509,7 @@ Status SendNotify(const AscendString &remote_engine, const NotifyDesc &notify, i
 
 None
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - Other values: Failure.
@@ -522,7 +522,7 @@ None
 
 ## GetNotifies
 
-**Description**
+**Function description**
 
 Obtains Notify messages received by all Servers in the current **AdxlEngine** and clears the received messages.
 
@@ -542,7 +542,7 @@ Status GetNotifies(std::vector<NotifyDesc> &notifies)
 
 None
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - Other values: Failure.
@@ -554,7 +554,7 @@ None
 
 ## MallocMem
 
-**Description**
+**Function description**
 
 Allocates memory.
 
@@ -576,7 +576,7 @@ static Status MallocMem(MemType type, size_t size, void **ptr);
 
 None
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - Other values: Failure.
@@ -587,7 +587,7 @@ Only Host memory allocation is supported.
 
 ## ExportToShareableHandle
 
-**Description**
+**Function description**
 
 Exports memory allocated by **MallocMem** as a Fabric shareable handle. The caller can pass it to other processes to import and share the same physical memory. The first call for a region exports and caches the handle. Subsequent calls return the cached handle.
 
@@ -608,7 +608,7 @@ static Status ExportToShareableHandle(void *addr, ShareableHandle &handle);
 
 None
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - **PARAM_INVALID**: **addr** is null, is not an address returned by **MallocMem**, or refers to memory that has been freed.
@@ -622,7 +622,7 @@ None
 
 ## FreeMem
 
-**Description**
+**Function description**
 
 Frees memory.
 
@@ -642,7 +642,7 @@ static Status FreeMem(void *ptr)
 
 None
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
 - Other values: Failure.
@@ -653,7 +653,7 @@ None
 
 ## GetCapability
 
-**Description**
+**Function description**
 
 Queries library capabilities. The upper layer can call this API before **Initialize** to detect whether the current **AdxlEngine** library supports capabilities such as Auto Connect and Client/Server communication, avoiding hard-coded defaults or incompatibility with older **.so** files.
 
@@ -674,7 +674,7 @@ static Status GetCapability(FeatureType feature_type, int32_t &value)
 
 None
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success. For unknown or unsupported capability types, `value` is `FEATURE_NOT_SUPPORTED`.
 - **PARAM_INVALID**: Invalid parameter (**feature_type** is negative).

@@ -1,6 +1,6 @@
 # LLM-DataDist Development
 
-<!-- md-trans-meta sourceCommit=f2bcda9be0f3efe299188dcad27c86a94106da2c translatedAt=2026-11-19T01:01:42.856Z pushedAt=2026-11-19T01:04:51.818Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:18:09.051Z pushedAt=2026-12-17T02:06:41.172Z nl=2 -->
 
 ## Quick Start
 
@@ -41,7 +41,7 @@ The following products are supported:
 - Ascend 950PR&950DT products use UB within a supernode and RoCE between supernodes.
 <!-- end id3 -->
 
-Install the driver, firmware, and CANN following [CANN Software Installation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum).
+Refer to [CANN Software Installation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/930/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum) to install the driver, firmware, and CANN software.
 
 In heterogeneous scenarios, the receiver and sender must use the same MTU (maximum transmission unit) configuration. For details on querying and configuring the MTU, see [HCCN Tool API Reference](https://support.huawei.com/enterprise/en/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference).
 
@@ -54,7 +54,7 @@ Use `hccn_tool` to query Device IP addresses and test inter-device connectivity.
 |hccn_tool [-i %d] -ip -inet6 -g|Queries the IPv6 address and subnet mask. `-i` specifies the Device. Example: `hccn_tool -i 0 -ip -inet6 -g`.|
 |hccn_tool [-i %d] -ping -g [address %s ]|Queries ping results from a Device to a destination. `-i` specifies a Device on the current server, and `address` specifies the destination. Example: `hccn_tool -i 0 -ping -g address 192.168.2.1`.|
 
-The following environment variables are also used. See [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).
+The following environment variables are also involved when using this document. For details, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).
 
 |Name|Scenarios|
 |--|--|
@@ -329,7 +329,7 @@ This example covers KV Cache registration and transfer with Blocks Cache (block-
     ```
 
 3. For each new request on P, the inference framework assigns `block_index` values. After inference, the request's KV Cache is stored at those block indices. Send the model output and request `block_table` to the D-side model as input.
-4. For each new request on D, assign `block_index` values and call `PullKvBlocks` to transfer KV Cache to the target locations using the mapping between P and D block indices.
+4. After a new request arrives on the D side, allocate the corresponding **block\_index** for each request, and then call the **PullKvBlocks** API to transmit the KV Cache to the specified location based on the correspondence between the **block\_index** on the P side and the **block\_index** on the D side.
 
     - Call `PullKvBlocks` on D to pull KV Cache.
 

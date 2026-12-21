@@ -1,6 +1,6 @@
 # MemInfo
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.600Z pushedAt=2026-10-27T02:46:32.413Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:34:38.992Z pushedAt=2026-12-18T03:40:57.992Z nl=2 -->
 
 ## Applicable Products
 
@@ -18,7 +18,7 @@
 Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
 <!-- end id4 -->
 
-## Description
+## Function Description
 
 Constructs **MemInfo**, typically used as a parameter type in **CacheManager.remap\_registered\_memory**.
 
@@ -30,7 +30,7 @@ __init__(mem_type: Memtype, addr: int, size: int)
 
 ## Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | mem_type | Memtype | Memory address type. |
 | addr | int | Memory address. |

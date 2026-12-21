@@ -1,6 +1,6 @@
 # TransferWithCacheKeyConfig
 
-<!-- md-trans-meta sourceCommit=8a377b1e7a351106810552edde7e8060881afc32 translatedAt=2026-11-19T01:01:42.848Z pushedAt=2026-11-19T01:04:51.724Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:35:54.369Z pushedAt=2026-12-18T03:40:57.993Z nl=2 -->
 
 ## Applicable Products
 
@@ -18,7 +18,7 @@
 Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
 <!-- end id4 -->
 
-## Description
+## Function Description
 
 Constructs **TransferWithCacheKeyConfig**.
 
@@ -30,7 +30,7 @@ __init__(cache_key: Union[BlocksCacheKey, CacheKeyByIdAndIndex], src_layer_range
 
 ## Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cache_key | Union[BlocksCacheKey, CacheKeyByIdAndIndex] | Remote Cache index. |
 | src_layer_range | range | Required local layer range to transfer. Only **step=1** is supported. |

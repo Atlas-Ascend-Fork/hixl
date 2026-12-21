@@ -1,8 +1,8 @@
-# HIXL APIs
+# HIXL API
 
-<!-- md-trans-meta sourceCommit=ba11b19969b962647241df46403c1560f6668ba1 translatedAt=2026-11-19T01:01:42.786Z pushedAt=2026-11-19T01:04:51.413Z nl=2 -->
+<!-- md-trans-meta sourceCommit=7efcbeaee803c5b8b681c106db8d884770d78c4f translatedAt=2026-12-18T03:43:26.861Z pushedAt=2026-12-18T08:43:28.403Z nl=2 -->
 
-## Applicable Products
+## Supported Products
 
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT products: Supported
@@ -15,14 +15,14 @@
 <!-- end id3 -->
 
 <!-- npu="910b" id37 -->
-Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
+Note: For Atlas A2 products, only the Atlas 800I A2 inference server and A200I A2 Box heterogeneous component are supported.
 <!-- end id37 -->
 
 ## HIXL Constructor
 
-**Description**
+**Function description**
 
-Creates a **HIXL** object.
+Creates an HIXL object.
 
 **Prototype**
 
@@ -30,15 +30,15 @@ Creates a **HIXL** object.
 Hixl()
 ```
 
-**Parameters**
+**Parameter description**
 
 None
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -48,9 +48,9 @@ None
 
 ## \~Hixl\(\)
 
-**Description**
+**Function description**
 
-Destructor of a **HIXL** object.
+HIXL object destructor.
 
 **Prototype**
 
@@ -58,23 +58,23 @@ Destructor of a **HIXL** object.
 ~Hixl();
 ```
 
-**Parameters**
+**Parameter description**
 
 None
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
 ## Initialize
 
-**Description**
+**Function description**
 
-Initializes **HIXL**. Call this API before calling other APIs.
+Initializes HIXL. This API must be called before calling other APIs.
 
 **Prototype**
 
@@ -82,30 +82,30 @@ Initializes **HIXL**. Call this API before calling other APIs.
 Status Initialize(const AscendString &local_engine, const std::map<AscendString, AscendString> &options)
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
-| local_engine | Input | **HIXL** identifier, which must be unique among all engines participating in connection establishment. For IPv4, the format is **host_ip:host_port** or **host_ip**. For IPv6, it is **[host_ip]:host_port** or **[host_ip]**. A loopback IP address is not recommended because it may conflict when multiple HIXL instances interact.<br>If **host_port** is set and **host_port>0**, the current **HIXL** acts as a Server and listens on the configured port. If **host_port** is omitted or **host_port<=0**, it acts as a Client and does not listen. |
-| options | Input | HIXL initialization parameter dictionary with string keys and values. For supported options and values, see [Options](#options-description). |
+| local_engine | Input | HIXL identifier, which must be unique within the scope of all participating link establishments. For IPv4, the format is host_ip:host_port or host_ip. For IPv6, the format is [host_ip]:host_port or [host_ip]. Configuring a loopback IP is not recommended because loopback IPs are prone to conflicts in scenarios where multiple HIXL instances interact.<br>When host_port is set and host_port>0, the current HIXL acts as the server and listens on the configured port. If host_port is not set or host_port<=0, the current HIXL acts as the client and does not start listening. |
+| options | Input | HIXL initialization parameter dictionary (both keys and values are strings). For supported options and values, see [options option description](#options-option-description). |
 
-<a id="options-description"></a>
+<a id="options-option-description"></a>
 
-**Options**
+**options option description**
 
-`options` is a dictionary of string key-value pairs. Keys are listed in the Option Key column below, and all values are strings. The following subsections describe values and constraints. See Options Supported by Each Product below for product support.
+`options` is a key-value string dictionary. The key is the "Option Key" in the following table, and the value is always a string. For values and constraints, see the subsequent option sections. For options supported by each product, see "Options Supported by Each Product" below.
 
-**Table 1** Options
+**Table 1** options list
 
 | Option Key | Constant | Value Format | Required/Optional | Default Value | Description |
 | --- | --- | --- | --- | --- | --- |
 | `"EnableUseFabricMem"` | `OPTION_ENABLE_USE_FABRIC_MEM` | `"0"`/`"1"` | Optional | Not configured (disabled) | Enables Fabric Mem mode. See [EnableUseFabricMem](#option_enable_use_fabric_mem). |
-| `"BufferPool"` | `OPTION_BUFFER_POOL` | `"${BUFFER_NUM}:${BUFFER_SIZE}"`, in MB. | Optional | `"4:8"` | Staging memory pool configuration. See [BufferPool](#option_buffer_pool). |
-| `"RdmaTrafficClass"` | `OPTION_RDMA_TRAFFIC_CLASS` | Integer in [0,255] and a multiple of 4. | Optional | `132` | RDMA NIC traffic class. See [RDMA Configuration](#option_rdma). |
-| `"RdmaServiceLevel"` | `OPTION_RDMA_SERVICE_LEVEL` | Integer in [0,7]. | Optional | `4` | RDMA NIC service level. See [RDMA Configuration](#option_rdma). |
-| `"AutoConnect"` | `OPTION_AUTO_CONNECT` | `"0"`/`"1"` | Optional | Not configured (disabled) | Automatic connection mode. See [AutoConnect](#option_auto_connect). |
+| `"BufferPool"` | `OPTION_BUFFER_POOL` | `"${BUFFER_NUM}:${BUFFER_SIZE}"`, in MB | Optional | `"4:8"` | Relay memory pool configuration. See [BufferPool](#option_buffer_pool). |
+| `"RdmaTrafficClass"` | `OPTION_RDMA_TRAFFIC_CLASS` | Integer, [0,255] and a multiple of 4 | Optional | `132` | RDMA NIC traffic class. See [RDMA configuration](#option_rdma). |
+| `"RdmaServiceLevel"` | `OPTION_RDMA_SERVICE_LEVEL` | Integer, [0,7] | Optional | `4` | RDMA NIC service level. See [RDMA configuration](#option_rdma). |
+| `"AutoConnect"` | `OPTION_AUTO_CONNECT` | `"0"`/`"1"` | Optional | Not configured (disabled) | Automatic link establishment mode. See [AutoConnect](#option_auto_connect). |
 | `"GlobalResourceConfig"` | `OPTION_GLOBAL_RESOURCE_CONFIG` | JSON string | Optional | Not configured | Global resource configuration. See [GlobalResourceConfig](#option_global_resource_config). |
-| `"LocalCommRes"` | `OPTION_LOCAL_COMM_RES` | JSON string | Optional | Not configured | Local communication resources. See [LocalCommRes](#option_local_comm_res). |
+| `"LocalCommRes"` | `OPTION_LOCAL_COMM_RES` | JSON string | Optional | Not configured | Local communication resource. See [LocalCommRes](#option_local_comm_res). |
 
 **Options Supported by Each Product**
 
@@ -119,19 +119,19 @@ Status Initialize(const AscendString &local_engine, const std::map<AscendString,
 - Ascend 950PR&950DT products: `EnableUseFabricMem`, `RdmaTrafficClass`, `RdmaServiceLevel`, `AutoConnect`, `GlobalResourceConfig`, and `LocalCommRes`.
 <!-- end id58 -->
 
-> Note: `RdmaTrafficClass` and `RdmaServiceLevel` apply only to RoCE scenarios.For environment variables, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md). For ranktable, see [HCCL Collective Communication Library](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/README.md).
+> Note: `RdmaTrafficClass` and `RdmaServiceLevel` apply only to RoCE scenarios. For environment variables, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md). For ranktable, see [HCCL Collective Communication Library](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/README.md).
 
 <a id="option_enable_use_fabric_mem"></a>
 
 **EnableUseFabricMem (OPTION_ENABLE_USE_FABRIC_MEM)**
 
 - Option key: `"EnableUseFabricMem"`.
-- Values: `"0"` disables Fabric Mem mode; `"1"` enables it.
-- Default: Not configured (disabled).
-- Purpose: Enables Fabric Mem mode for D2RH and RH2D transfers over HCCS.
+- Value: `"0"` disables Fabric Mem mode; `"1"` enables Fabric Mem mode.
+- Default value: Not configured (disabled).
+- Purpose: Enables Fabric Mem mode, which applies to scenarios that need to use HCCS for D2RH and RH2D transmission.
 - Constraints:
-  - In a cluster, all nodes must use the same value.
-  - When configured together with `"BufferPool"`, `"BufferPool"` supports only `"0:0"` (staging memory pool disabled).
+  - In cluster scenarios, the configuration values of all nodes must be consistent.
+  - When configured simultaneously with `"BufferPool"`, `"BufferPool"` only supports `"0:0"` (disables the relay memory pool).
 - Example:
 
 ```cpp
@@ -144,16 +144,16 @@ options[hixl::OPTION_ENABLE_USE_FABRIC_MEM] = "1";
 **BufferPool (OPTION_BUFFER_POOL)**
 
 - Option key: `"BufferPool"`.
-- Value: `"${BUFFER_NUM}:${BUFFER_SIZE}"`, in MB. Set to `"0:0"` to disable the staging memory pool.
-- Default: `"4:8"`.
-- Purpose: Configures the staging memory pool and enables staging transfers when staging buffers are required, for example, when RDMA Host memory registration is size-limited or when staging improves performance for multiple small memory blocks (such as 128K).
+- Value: `"${BUFFER_NUM}:${BUFFER_SIZE}"`, in MB. When configured as `"0:0"`, the relay memory pool is disabled.
+- Default value: `"4:8"`.
+- Purpose: Configures the relay memory pool and enables relay transmission mode, which applies to scenarios that need to use a relay buffer for transmission, such as when the RDMA-registered host memory size is limited, or when multiple small memory blocks (such as 128K) need to be relayed to improve performance.
 - Constraints:
-  - When configured together with `"EnableUseFabricMem"`, this option supports only `"0:0"` (staging memory pool disabled).
-  - Use the same value wherever this configuration is used.
-  - Increasing `${BUFFER_NUM}` is recommended for concurrent transfers.
+  - When configured simultaneously with `"EnableUseFabricMem"`, this option only supports `"0:0"` (disables the relay memory pool).
+  - All locations that use this configuration must be filled with the same value.
+  - In concurrency scenarios, it is recommended to increase `${BUFFER_NUM}`.
   <!-- npu="A3,910b" id51 -->
-  - When set to `"0:0"` with hcomm/toolkit 9.1.0 or later, HIXL uses HixlCS to establish connections, with no limit on the number of connections by default. Use channel_pool.max_channel to limit connections initiated by the local endpoint as a client.
-  - For Atlas A2 products, if this option is omitted, only D2D is supported when the Server uses the HCCS transport protocol.
+  - When configured as `"0:0"` and the hcomm/toolkit version is greater than or equal to 9.1.0, HIXL uses the HixlCS capability to establish links. The number of links is unlimited by default, and channel_pool.max_channel can be used to limit the number of links actively established by the local end acting as the client.
+  - In Atlas A2 product scenarios, if this option is not configured, the server side only supports D2D when using the HCCS transmission protocol.
   <!-- end id51 -->
 - Example:
 
@@ -168,11 +168,11 @@ options[hixl::OPTION_BUFFER_POOL] = "4:8";
 
 - Option keys: `"RdmaTrafficClass"` and `"RdmaServiceLevel"`.
 - Values:
-  - `"RdmaTrafficClass"`: Integer in [0,255] and a multiple of 4.
-  - `"RdmaServiceLevel"`: Integer in [0,7].
-- Defaults: `"RdmaTrafficClass"` defaults to `132`; `"RdmaServiceLevel"` defaults to `4`.
-- Purpose: Configures the RDMA NIC traffic class and service level, functionally equivalent to the environment variables `HCCL_RDMA_TC` and `HCCL_RDMA_SL`, respectively. When both are configured, these options take precedence; when only one is configured, that setting applies.
-- Constraint: Applies to RoCE scenarios.
+  - `"RdmaTrafficClass"`: Integer, with a value range of [0,255], and must be a multiple of 4.
+  - `"RdmaServiceLevel"`: Integer, with a value range of [0,7].
+- Default value: `"RdmaTrafficClass"` defaults to `132`; `"RdmaServiceLevel"` defaults to `4`.
+- Purpose: Configures the traffic class and service level of the RDMA NIC, which are functionally equivalent to the environment variables `HCCL_RDMA_TC` and `HCCL_RDMA_SL`, respectively. When both are configured simultaneously, this option takes precedence; when only one is configured, the configured one takes precedence.
+- Constraints: Applies to RoCE scenarios.
 - Example:
 
 ```cpp
@@ -186,10 +186,10 @@ options[hixl::OPTION_RDMA_SERVICE_LEVEL] = "4";
 **AutoConnect (OPTION_AUTO_CONNECT)**
 
 - Option key: `"AutoConnect"`.
-- Values: `"0"` disables Auto Connect mode; `"1"` enables it.
-- Default: Not configured (disabled).
-- Purpose: Allows transfers without explicitly establishing connections.
-- Constraint: Abnormal connections are automatically cleaned up after transfer errors or peer destruction. Peer destruction is detected through heartbeats, with a default interval of 10s.
+- Value: `"0"` indicates that Auto Connect mode is disabled; `"1"` indicates that Auto Connect mode is enabled.
+- Default value: not configured (disabled).
+- Purpose: When enabled, transmission can be performed directly without connection establishment.
+- Constraints: After a transmission exception occurs or the peer is destroyed, abnormal links are automatically cleaned up. Peer destruction detection relies on the heartbeat mechanism, with a default heartbeat interval of 10s.
 - Example:
 
 ```cpp
@@ -203,88 +203,87 @@ options[hixl::OPTION_AUTO_CONNECT] = "1";
 
 - Option key: `"GlobalResourceConfig"`.
 - Value: JSON string.
-- Default: Not configured.
-- Purpose: Configures HIXL global resources, including communication resources and connection establishment, transfer batches, Fabric Mem, an asynchronous connection/disconnection thread pool (**connect_pool**), a connection pool (**channel_pool**), and local communication resource files used with [LocalCommRes](#option_local_comm_res). All fields are listed below.
+- Default value: not configured.
+- Purpose: Configures HIXL global resources, including communication resources and connection establishment, data transmission batches, Fabric Mem, asynchronous link establishment/disconnection connection pools, link pools, and the local communication resource file (used together with [LocalCommRes](#option_local_comm_res)). All fields are listed in the following table.
 
-**Table: GlobalResourceConfig Fields**
+**Table: GlobalResourceConfig Field List**
 
-| Field | Data Type | Required/Optional | Overview |
+| Field | Data Type | Required/Optional | Description |
 | --- | --- | --- | --- |
-| comm_resource_config.protocol_desc | String or string array | Optional | Allowed communication protocols and communication device placements. See [protocol_desc](#grc_protocol_desc). |
-| comm_resource_config.link_priority | String or single-element string array | Optional | D2D connection priority for UB CTP within the same instance. Values must be uppercase; defaults to `"PEER2NET"`. See [link_priority](#grc_link_priority). |
-| comm_resource_config.listen_port | JSON number or digit-only string | Optional | Device NIC listening port. See [listen_port](#grc_listen_port). |
-| comm_resource_config.qos | Number | Optional | Communication protocol QoS. See [qos](#grc_qos). |
-| comm_resource_config.max_active_channels | Number | Optional | Number of concurrently active device transfer channels in CS scenarios. See [max_active_channels](#grc_max_active_channels). |
-| roce_config.hixl_backend | Boolean | Optional | Controls whether `roce:host` uses the HIXL native verbs path. Default: false. See [hixl_backend](#grc_hixl_backend). |
-| roce_config.retry_cnt | Number or decimal digit string | Optional | RDMA retransmission count limit, in [1, 7], default 7. Takes precedence over the `HCCL_RDMA_RETRY_CNT` environment variable. See [roce](#grc_roce). |
-| roce_config.timeout | Number or decimal digit string | Optional | RDMA retransmission timeout exponent, in [5, 20], default 20. Takes precedence over the `HCCL_RDMA_TIMEOUT` environment variable. See [roce](#grc_roce). |
-| comm_resource_config.multi_channel.num_workers | Number | Optional | Worker count for concurrent multichannel transfers. See [multi_channel](#grc_multi_channel). |
-| comm_resource_config.multi_channel.split_batch_size | Number | Optional | Buffer splitting granularity for concurrent multichannel transfers. See [multi_channel](#grc_multi_channel). |
-| comm_resource_config.nic_topo_path | String | Optional | Specifies the affinity between Host RoCE NICs and Devices. See [nic_topo_path](#grc_nic_topo_path). |
-| transfer_config.max_transfer_count_per_batch | Number or decimal digit string | Optional | Maximum number of buffers in an internal transfer batch. See [max_transfer_count_per_batch](#grc_transfer_batch). |
-| fabric_memory.max_capacity | Number or numeric string | Optional | Virtual memory pool size. See [fabric_memory](#grc_fabric_memory). |
-| fabric_memory.start_address | Number or numeric string | Optional | Virtual memory pool starting address. See [fabric_memory](#grc_fabric_memory). |
-| fabric_memory.task_stream_num | Number or numeric string | Optional | Number of streams used by a task. See [fabric_memory](#grc_fabric_memory). |
-| fabric_memory.enable_aicpu_unfold | Boolean | Optional | Whether AI CPU unfolds tasks. See [fabric_memory](#grc_fabric_memory). |
-| connect_pool.thread_num | Number or numeric string | Optional | Connection thread pool size. See [connect_pool](#grc_connect_pool). |
-| connect_pool.task_queue_capacity | Number or numeric string | Optional | Connection task queue capacity. See [connect_pool](#grc_connect_pool). |
-| channel_pool.max_channel | Number or numeric string | Optional | Maximum number of connections. See [channel_pool](#grc_channel_pool). |
-| channel_pool.high_waterline | Number or numeric string | Optional | High watermark for connection reclamation, in communicator mode only. See [channel_pool](#grc_channel_pool). |
-| channel_pool.low_waterline | Number or numeric string | Optional | Low watermark for connection reclamation, in communicator mode only. See [channel_pool](#grc_channel_pool). |
-| tls_config.cert_file | String | Required when TLS is enabled | Path to the control plane TCP TLS certificate file. See [tls_config](#grc_tls_config). |
-| tls_config.key_file | String | Required when TLS is enabled | Path to the control plane TCP TLS private key file. See [tls_config](#grc_tls_config). |
-| tls_config.ca_file | String | Optional | Path to the CA file used to verify the peer certificate. See [tls_config](#grc_tls_config). |
-| tls_config.verify_peer | Boolean | Optional | Whether to require and verify a peer certificate. See [tls_config](#grc_tls_config). |
-| tls_config.ciphers | String | Optional | OpenSSL cipher suites; applies only to TLS 1.2. See [tls_config](#grc_tls_config). |
-| tls_config.enable_cert_refresh | Boolean | Optional | Whether to automatically load changed certificate files. See [tls_config](#grc_tls_config). |
-| local_comm_res_path | String | Optional | Local communication resource JSON file path, used with LocalCommRes. See [local_comm_res_path](#grc_local_comm_res_path). |
-| topo_file_path | String | Optional | Hardware topology JSON file path used for automatic LocalCommRes generation. See [topo_file_path](#grc_topo_file_path). |
+| comm_resource_config.protocol_desc | String or string array | Optional | Restricts the available communication protocols and communication device location range. For details, see [protocol_desc](#grc_protocol_desc). |
+| comm_resource_config.link_priority | String or single-element string array | Optional | D2D link priority of UB CTP in the same instance. Strictly uppercase, defaulting to `"PEER2NET"`. For details, see [link_priority](#grc_link_priority). |
+| comm_resource_config.listen_port | JSON number or pure numeric string | Optional | Listening port of the device-side NIC. For details, see [listen_port](#grc_listen_port). |
+| comm_resource_config.qos | Number | Optional | Communication protocol qos. For details, see [qos](#grc_qos). |
+| comm_resource_config.max_active_channels | Number | Optional | Number of simultaneously active transmission channels on the device side in CS scenarios. For details, see [max_active_channels](#grc_max_active_channels). |
+| roce_config.hixl_backend | Boolean | Optional | Controls whether `roce:host` uses the HIXL native verbs path, defaulting to **false**. For details, see [hixl_backend](#grc_hixl_backend). |
+| roce_config.retry_cnt | Number or decimal numeric string | Optional | Upper limit of the RDMA retransmission count, ranging from [1, 7] and defaulting to **7**. Takes precedence over the environment variable `HCCL_RDMA_RETRY_CNT`. For details, see [roce](#grc_roce). |
+| roce_config.timeout | Number or decimal numeric string | Optional | RDMA retransmission timeout exponent, ranging from [5, 20] and defaulting to **20**. Takes precedence over the environment variable `HCCL_RDMA_TIMEOUT`. For details, see [roce](#grc_roce). |
+| comm_resource_config.multi_channel.num_workers | Number | Optional | Number of workers for multi-channel concurrent transmission. For details, see [multi_channel](#grc_multi_channel). |
+| comm_resource_config.multi_channel.split_batch_size | Number | Optional | Buffer split granularity for multi-channel concurrent transmission. For details, see [multi_channel](#grc_multi_channel). |
+| comm_resource_config.nic_topo_path | String | Optional | Specifies the affinity relationship between the host RoCE NIC and the device. For details, see [nic_topo_path](#grc_nic_topo_path). |
+| transfer_config.max_transfer_count_per_batch | Number or decimal numeric string | Optional | Maximum number of buffers contained in a single internal transmission batch. For details, see [max_transfer_count_per_batch](#grc_transfer_batch). |
+| transfer_config.max_inflight_desc | Number or decimal numeric string | Optional | Upper limit on the total number of in-flight descriptors allowed when a transmission task is dispatched. See [max_inflight_desc](#grc_max_inflight_desc). |
+| fabric_memory.max_capacity | Number or numeric string | Optional | Virtual memory pool size. For details, see [fabric_memory](#grc_fabric_memory). |
+| fabric_memory.start_address | Number or numeric string | Optional | Start address of the virtual memory pool. For details, see [fabric_memory](#grc_fabric_memory). |
+| fabric_memory.task_stream_num | Number or numeric string | Optional | Number of streams used by a single task. For details, see [fabric_memory](#grc_fabric_memory). |
+| fabric_memory.enable_aicpu_unfold | Boolean | Optional | Whether to unfold by AI CPU. For details, see [fabric_memory](#grc_fabric_memory). |
+| connect_pool.thread_num | Number or numeric string | Optional | Connection pool thread count. For details, see [connect_pool](#grc_connect_pool). |
+| connect_pool.task_queue_capacity | Number or numeric string | Optional | Connection pool task queue capacity. For details, see [connect_pool](#grc_connect_pool). |
+| channel_pool.max_channel | Number or numeric string | Optional | Maximum number of links. For details, see [channel_pool](#grc_channel_pool). |
+| channel_pool.high_waterline | Number or numeric string | Optional | High watermark threshold for link reclamation. Communicator mode only. For details, see [channel_pool](#grc_channel_pool). |
+| channel_pool.low_waterline | Number or numeric string | Optional | Low watermark threshold for link reclamation. Communicator mode only. For details, see [channel_pool](#grc_channel_pool). |
+| tls_config.cert_file | String | Required when TLS is enabled | Control-plane TCP TLS certificate file path. For details, see [tls_config](#grc_tls_config). |
+| tls_config.key_pem | String | Required when TLS is enabled | Control-plane TCP TLS private key PEM content. A single content is up to 64KB; exceeding this returns a parameter error. For details, see [tls_config](#grc_tls_config). |
+| tls_config.ca_file | String | Required when TLS is enabled | CA file path used to verify the peer certificate. For details, see [tls_config](#grc_tls_config). |
+| tls_config.ciphers | String | Optional | OpenSSL cipher suite, which takes effect only for TLS 1.2. For details, see [tls_config](#grc_tls_config). |
+| local_comm_res_path | String | Optional | Local communication resource JSON file path, used together with **LocalCommRes**. For details, see [local_comm_res_path](#grc_local_comm_res_path). |
+| topo_file_path | String | Optional | Hardware topology JSON file path used when automatically generating **LocalCommRes**. For details, see [topo_file_path](#grc_topo_file_path). |
 
 **Applicable Products**
 
 <!-- npu="950" id70 -->
-- `comm_resource_config.link_priority`: Supported only on Ascend 950PR&950DT products.
+- `comm_resource_config.link_priority`: Only supports Ascend 950PR&950DT products.
 <!-- end id70 -->
 <!-- npu="950" id69 -->
-- `comm_resource_config.nic_topo_path`: Supported only on Ascend 950PR&950DT products.
+- `comm_resource_config.nic_topo_path`: Only supports Ascend 950PR&950DT products.
 <!-- end id69 -->
 <!-- npu="950,A3" id64 -->
-- `fabric_memory.*`: Supported only on Atlas A3 and Ascend 950PR&950DT products.
+- `fabric_memory.*`: Only supports Atlas A3 products and Ascend 950PR&950DT products.
 <!-- end id64 -->
 <!-- npu="A3,910b" id65 -->
-- `channel_pool.high_waterline` and `channel_pool.low_waterline`: Supported only on Atlas A2 and Atlas A3 products in communicator mode.
+- `channel_pool.high_waterline` and `channel_pool.low_waterline`: Only supported for Atlas A2 products and Atlas A3 products in communicator mode.
 <!-- end id65 -->
 
-**Details and Examples**
+**Detailed Description and Examples**
 
 **Communication Resources and Connection Establishment (`comm_resource_config.*`)**
 
 <a id="grc_protocol_desc"></a>
 
-- **protocol_desc**: Allowed communication protocols and communication device placements. Use `ub_ctp` for UB CTP in pure URMA mode; use `${protocol}:${placement}` for other configurations.
-  - Supported values: `"ub_ctp"`, `"ubmem"`, `"roce:device"`, `"hccs:device"`, `"ub_ctp:device"`, `"ub_ctp:host"`, `"uboe:device"`, `"ub_rtp:device"`, and `"roce:host"`.
-  - Filtering: When configured, filters both explicitly configured and automatically generated `endpoint_list` entries in `LocalCommRes` by this scope. Explicit `LocalCommRes` entries are not additionally filtered if this field is omitted.
+- **protocol_desc**: Configures the available communication protocols and the communication device location range. In UB CTP pure URMA mode, `ub_ctp` can be used; other configurations use `${protocol}:${placement}`.
+  - Supported values: `"ub_ctp"`, `"ubmem"`, `"roce:device"`, `"hccs:device"`, `"ub_ctp:device"`, `"ub_ctp:host"`, `"uboe:device"`, `"ub_rtp:device"`, `"roce:host"`.
+  - Filtering behavior: After configuration, the explicitly configured `endpoint_list` and the automatically generated `endpoint_list` in `LocalCommRes` are filtered by this range. An explicitly configured `LocalCommRes` is not additionally filtered when this field is not configured.
   <!-- npu="950" id59 -->
   - Notes for Ascend 950PR&950DT products:
-    - If this field is omitted or `protocol_desc` is empty, HIXL attempts to generate the LocalCommRes resources required for `"ub_ctp:device"`, `"uboe:device"`, and `"ub_rtp:device"` without filtering the generated results.
-    - If only `"ub_ctp:device"` is configured, Device UB resources are generated automatically, and Host memory is mapped to Device addresses through UBMEM for transfer over Device UB connections. Configuring both `"ub_ctp:device"` and `"ub_ctp:host"` generates Device+Host UB resources and uses a pure URMA path; configuring `"ub_ctp"` is equivalent to this combination. Configuring only `"ub_ctp:host"` retains only the Host UB CTP Endpoint.
-    - When `"roce:host"` is explicitly configured, the hixl engine generates the resources required for Host RoCE. Configure `nic_topo_path` to specify the affinity. Under certain conditions, if `nic_topo_path` is not configured, automatic selection uses the DCMI detection results. For details, see [nic_topo_path](#grc_nic_topo_path).
-    - When `"ubmem"` is explicitly configured, a Device ubmem endpoint is generated automatically.
-    - Setting the environment variable `HCCL_INTRA_ROCE_ENABLE=1` restricts transfers to RoCE, regardless of the protocol_desc configuration.
+    - When this field is not configured or `protocol_desc` is set to empty, HIXL attempts to generate the LocalCommRes resources required by `"ub_ctp:device"`, `"uboe:device"`, and `"ub_rtp:device"`, and does not filter the generated results.
+    - When only `"ub_ctp:device"` is configured, Device UB resources are automatically generated, and Host memory is mapped to Device addresses through UBMEM and then transmitted over Device UB links. When both `"ub_ctp:device"` and `"ub_ctp:host"` are configured, Device+Host UB resources are automatically generated and the pure URMA path is used. Configuring `"ub_ctp"` is equivalent to the above combination. When only `"ub_ctp:host"` is configured, only the Host UB CTP Endpoint is retained.
+    - When `"roce:host"` is explicitly configured, the hixl engine generates the resources required by Host RoCE. `nic_topo_path` can be configured to specify the affinity relationship. When certain conditions are met, if `nic_topo_path` is not configured, it is automatically selected based on the DCMI API detection result. For details, see [nic_topo_path](#grc_nic_topo_path).
+    - When `"ubmem"` is explicitly configured, the Device ubmem endpoint is automatically generated.
+    - When `HCCL_INTRA_ROCE_ENABLE=1` is set in the environment variables, only RoCE is used for transmission. In this case, regardless of what is configured in protocol_desc, only RoCE is used for transmission.
   <!-- end id59 -->
-  - When manually configuring `LocalCommRes`, `"ub_ctp"` requires both Device and Host UB CTP Endpoints.
+  - When `LocalCommRes` is manually configured, `"ub_ctp"` requires both Device and Host UB CTP Endpoints to be provided.
   <!-- npu="950,A3" id63 -->
-  - `ubmem` supports only transfers within a supernode and is supported only on Atlas A3 and Ascend 950PR&950DT products (currently limited to a single server). On Atlas A3 products, configure `["ubmem", "roce:device"]` to enable automatic RoCE selection for transfers across supernodes.
+  - `ubmem` only supports intra-supernode transmission and only supports Atlas A3 products and Ascend 950PR&950DT products (currently only within a single server). For Atlas A3 products, to enable automatic selection of the roce protocol across supernodes, configure it as `["ubmem", "roce:device"]` simultaneously.
   <!-- end id63 -->
 
 <a id="grc_link_priority"></a>
 
-- **link_priority**: Configures the D2D connection establishment priority for `ub_ctp` within the same instance. Values must be uppercase: only `"PEER2NET"` (CLOS) and `"PEER2PEER"` (fullmesh direct connections) are supported. Case is not converted, and whitespace is not trimmed.
-  - Accepts a string or a single-element string array, such as `"PEER2NET"` or `["PEER2NET"]`. An empty string, an empty array, a multi-element array, or an invalid value or type returns `PARAM_INVALID`.
-  - Defaults to `"PEER2NET"` when omitted, preferring CLOS when both types can be matched. Set `"PEER2PEER"` to restore the previous preference for direct connections. If the preferred type cannot be matched, selection falls back automatically. The existing plane selection order is retained within each type.
-  - This field also applies when Device UB CTP resources are generated by default and `comm_resource_config.protocol_desc` is omitted; no explicit protocol configuration is required.
-  - Only one connection is still selected for each communication direction. This field affects only D2D connection selection for UB CTP within the same instance.
-  - Default behavior change: When both CLOS and fullmesh connections can be matched, the default preference changes from fullmesh to CLOS.
+- **link_priority**: Configures the D2D link establishment priority of `ub_ctp` in the same instance. The value is strictly uppercase and only supports `"PEER2NET"` (CLOS) and `"PEER2PEER"` (fullmesh direct connection). Case conversion and whitespace removal are not performed.
+  - Supports a string or a single-element string array, for example, `"PEER2NET"` or `["PEER2NET"]`. An empty string, an empty array, a multi-element array, an invalid value, or an invalid type returns `PARAM_INVALID`.
+  - When not configured, defaults to `"PEER2NET"`; when both types are matchable, CLOS takes priority. Configuring `"PEER2PEER"` restores the original direct-connection-first behavior. When the priority type cannot be matched, it automatically falls back, and within the same type the existing plane selection order is retained.
+  - In the scenario where device-side UB CTP resources are generated by default, when `comm_resource_config.protocol_desc` is not configured, this field also takes effect without explicitly specifying the protocol.
+  - Currently, only one link is still selected per communication direction. This field only affects the D2D link selection of UB CTP within the same instance.
+  - Default behavior change: when both matchable CLOS and fullmesh links exist, the default priority changes from fullmesh-first to CLOS-first.
 
 ```cpp
 options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
@@ -292,7 +291,7 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
         "comm_resource_config.link_priority":"PEER2PEER"})";
 ```
 
-Example configuring only connection priority while retaining default protocol selection:
+Example of configuring only the link priority while retaining the default protocol selection:
 
 ```cpp
 options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
@@ -301,32 +300,32 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 
 <a id="grc_listen_port"></a>
 
-- **listen_port**: Device NIC listening port, in [1, 65535]. Usage is described below.
+- **listen_port**: Configures the listening port of the device-side NIC. Value Range: [1, 65535]. Usage is described as follows.
 
 <!-- npu="910b" id44 -->
-  - Atlas A2 products: If this option is omitted, port `16666` is used.
+  - Atlas A2 products: When not configured, port `16666` is used by default.
 <!-- end id44 -->
 <!-- npu="A3" id45 -->
-  - Atlas A3 products: If this option is omitted, port `16666` is used.
+  - Atlas A3 products: When not configured, port `16666` is used by default.
 <!-- end id45 -->
 <!-- npu="950" id46 -->
-  - Ascend 950PR&950DT products: If omitted, the underlying communication component selects an available port, and HIXL queries the actual listening port automatically.
+  - Ascend 950PR&950DT products: When not configured, the underlying communication component automatically selects an available port, and HIXL automatically queries the actual listening port.
 <!-- end id46 -->
 
 <a id="grc_qos"></a>
 
-- **qos**: Communication protocol QoS, in [0, 7]. Defaults to 0 if omitted.
+- **qos**: Configures the QoS of the communication protocol. Value Range: [0, 7]. Defaults to 0 when not configured.
 
 <a id="grc_max_active_channels"></a>
 
-- **max_active_channels**: Number of concurrently active device transfer channels in CS scenarios, in [1, 8192]. Defaults to 128 if omitted. Each active channel consumes 2 Stream resources. Leave headroom based on the card's Stream resource limit and the Streams already created by your application. For limits by card type, see **aclrtCreateStream** in [Runtime APIs](https://gitcode.com/cann/runtime/blob/9.3.0/docs/en/api_ref/README.md). Values outside [1, 8192] cause **Initialize** to return an invalid parameter error.
+- **max_active_channels**: In the CS scenario, configures the number of simultaneously active transmission channels on the device side. Value range: [1, 8192]. Defaults to **128** when not configured. Each active channel consumes two stream resources. The configured value must reserve margin based on the stream resource upper limit of the current card form and the number of streams already created in the service. For the stream resource upper limits of different card forms, see **aclrtCreateStream** in the [Runtime API Reference](https://gitcode.com/cann/runtime/blob/9.3.0/docs/en/api_ref/README.md). If the value exceeds [1, 8192], **Initialize** returns a parameter error.
 
 <a id="grc_hixl_backend"></a>
 
-- **roce_config.hixl_backend**: Controls whether the Host RoCE (`roce:host`) communication path uses the HIXL native RDMA verbs implementation.
-  - Value: Boolean (`true` or `false`), defaulting to `false` when omitted. Passing a non-Boolean value causes initialization to return `PARAM_INVALID`.
-  - Scope: Applies only to `roce:host` endpoints. When set to `false`, the existing HCOMM implementation is used; when set to `true`, HIXL directly calls RDMA verbs for connection establishment and one-sided transfers. Other protocols (such as `roce:device`, `hccs:device`, `ub_ctp`, and `ubmem`) are unaffected.
-  - Connection constraint: Both communication peers (Server and Client) must use the same setting and both endpoints must be `roce:host`; otherwise, connection establishment or Client creation fails.
+- **roce_config.hixl_backend**: Controls whether the host RoCE (`roce:host`) communication path uses the HIXL native RDMA verbs implementation.
+  - Value: a boolean (`true` or `false`). Defaults to `false` when not configured. If a non-boolean type is passed, initialization returns `PARAM_INVALID`.
+  - Scope: Takes effect only for the `roce:host` endpoint. When set to `false`, the original HCOMM implementation is used; when set to `true`, HIXL directly calls RDMA verbs to perform connection establishment and one-sided transmission. Other protocols (such as `roce:device`, `hccs:device`, `ub_ctp`, and `ubmem`) are not affected by this field.
+  - Connection establishment constraint: This configuration must be consistent on both communication ends (server and client), and both endpoints must be `roce:host`. If the configurations are inconsistent or the peer is not `roce:host`, connection establishment or client creation returns a failure.
 
 Example:
 
@@ -339,9 +338,9 @@ Example:
 
 <a id="grc_roce"></a>
 
-- **roce_config.retry_cnt / roce_config.timeout**: RoCE RDMA retransmission settings.
-  - `retry_cnt`: Range [1, 7], default 7. Configures the RDMA RC QP hardware retransmission count limit (`ibv_qp_attr.retry_cnt`). When explicitly configured, it takes precedence over the `HCCL_RDMA_RETRY_CNT` environment variable; when omitted, it falls back to `HCCL_RDMA_RETRY_CNT` (or 7 if unset).
-  - `timeout`: Range [5, 20], default 20. Configures the RDMA RC QP ACK timeout exponent (`ibv_qp_attr.timeout`, where each ACK timeout is approximately $4.096\ \mu\text{s} \times 2^{\text{timeout}}$). When explicitly configured, it takes precedence over the `HCCL_RDMA_TIMEOUT` environment variable; when omitted, it falls back to `HCCL_RDMA_TIMEOUT` (or 20 if unset).
+- **roce_config.retry_cnt / roce_config.timeout**: RoCE RDMA retransmission configuration.
+  - `retry_cnt`: Value range: [1, 7]. Default: **7**. Configures the hard retransmission count upper limit of the RDMA RC QP (corresponding to `ibv_qp_attr.retry_cnt`). When explicitly configured, it takes priority over the environment variable `HCCL_RDMA_RETRY_CNT`; when not configured, it falls back to reading `HCCL_RDMA_RETRY_CNT` (if still not set, the default value **7** is used).
+  - `timeout`: Value range: [5, 20]. Default: **20**. Configures the ACK timeout exponent of the RDMA RC QP (corresponding to `ibv_qp_attr.timeout`; a single ACK timeout is approximately $4.096\ \mu\text{s} \times 2^{\text{timeout}}$). When explicitly configured, it takes priority over the environment variable `HCCL_RDMA_TIMEOUT`; when not configured, it falls back to reading `HCCL_RDMA_TIMEOUT` (if still not set, the default value **20** is used).
 
 Example:
 
@@ -356,34 +355,34 @@ Example:
 
 <a id="grc_multi_channel"></a>
 
-- **multi_channel.num_workers / multi_channel.split_batch_size**: Concurrent multichannel transfer settings.
-  - `num_workers`: Range [1, 16], default 1 (multichannel disabled). When this option is configured, N independent CS clients are created during connection establishment for UBOE, UB_RTP, Host RoCE, UB_CTP, HCCS, and Device RoCE. Both synchronous and asynchronous transfers support concurrent multichannel operation to improve small-packet bandwidth. More workers consume more threads, Streams, and other device resources. Using no more than 8 workers is recommended.
-  - `split_batch_size`: Range [1, 4294967295], default 128. Multichannel splitting is enabled when a transfer's buffer count exceeds split_batch_size. The actual worker count depends on num_workers and the buffer count and does not exceed num_workers.
+- **multi_channel.num_workers / multi_channel.split_batch_size**: Multi-channel concurrent transmission configuration.
+  - `num_workers`: Value Range: [1, 16]. Default: 1 (multi-channel disabled). After configuration, N independent CS clients are created during connection establishment for the UBOE, UB_RTP, Host RoCE, UB_CTP, HCCS, and Device RoCE protocols. Both synchronous transmission and asynchronous transmission support multi-channel concurrency, improving bandwidth in small-packet scenarios. A larger number of workers consumes more device resources such as threads and Streams. A value not exceeding 8 is recommended.
+  - `split_batch_size`: Value Range: [1, 4294967295]. Default: 128. Multi-channel splitting is enabled when the number of buffers in a single transmission is greater than split_batch_size. The actual number of workers after splitting is determined by both num_workers and the number of buffers, and does not exceed num_workers.
 
 Example:
 
 ```sh
 {
-    "comm_resource_config.protocol_desc": ["ub_ctp:device", "ub_ctp:host"], //Optional. Allowed communication protocols and communication device placements.
-    "comm_resource_config.listen_port": "26666", //Optional. Device NIC listening port, in [1, 65535].
-    "comm_resource_config.qos": 0, //Optional. Communication protocol QoS, in [0, 7]. Default: 0.
-    "comm_resource_config.max_active_channels": "128", //Optional. Concurrently active device transfer channels in CS scenarios, in [1, 8192]. Default: 128.
-    "comm_resource_config.multi_channel.num_workers": 1, //Optional. Worker count for concurrent multichannel transfers, in [1, 16]. Default: 1.
-    "comm_resource_config.multi_channel.split_batch_size": 128 //Optional. Buffer splitting granularity for concurrent multichannel transfers, in [1, 4294967295]. Default: 128.
+    "comm_resource_config.protocol_desc": ["ub_ctp:device", "ub_ctp:host"], //Optional. Restricts the available communication protocols and communication device location range.
+    "comm_resource_config.listen_port": "26666", //Optional. Listening port of the device-side NIC. Value Range: [1, 65535].
+    "comm_resource_config.qos": 0, //Optional. QoS of the communication protocol. Value Range: [0, 7]. Default: 0.
+    "comm_resource_config.max_active_channels": "128", //Optional. Number of simultaneously active transmission channels on the device side in the CS scenario. Value Range: [1, 8192]. Default: 128.
+    "comm_resource_config.multi_channel.num_workers": 1, //Optional. Number of workers for multi-channel concurrent transmission. Value Range: [1, 16]. Default: 1.
+    "comm_resource_config.multi_channel.split_batch_size": 128 //Optional. Buffer splitting granularity for multi-channel concurrent transmission. Value Range: [1, 4294967295]. Default: 128.
 }
 ```
 
 <a id="grc_nic_topo_path"></a>
 
-- **nic_topo_path** (`comm_resource_config.nic_topo_path`): Specifies the affinity between Host RoCE NICs and Devices as a path to a Host NIC topology JSON file. An empty string is treated as unconfigured. This field applies only when LocalCommRes is not specified. If local communication resources have been provided through `LocalCommRes` or `local_comm_res_path`, this field is not read, and its path is not validated.
-  - If a nonempty path is configured, the JSON file specifies the affinity. The target must be a regular file with a size in [1 byte, 1MiB]. **Initialize** fails if the file does not exist, is not a regular file, is empty, exceeds the size limit, or cannot be opened. The JSON content is validated when Host RoCE endpoints are generated. Invalid content causes endpoint generation to fail.
-  - If this field is omitted or empty, the DCMI API is used to attempt to detect NIC affinity. The hixl engine automatically selects a Host RoCE NIC based on DCMI detection results only for server and pod product forms with HDK `26.2.RC1.B082` or later and 1825 `30.1.2.72` or later. Query the 1825 version with `hinicadm5 version -i hinic0`. Generation fails if DCMI is unsupported or no usable IPv4 NIC can be selected.
-  - The JSON file contains an object whose members each describe the NIC affinity for one NPU.
+- **nic_topo_path** (`comm_resource_config.nic_topo_path`): Specifies the affinity between the Host RoCE NIC and the device. The value is the path of the host NIC topology JSON file. An empty string is treated as not configured. This field takes effect only when LocalCommRes is not specified; when the local communication resource is already specified through `LocalCommRes` or `local_comm_res_path`, this field is not read and the path is not validated.
+  - When a non-empty path is configured, this JSON file is used to specify the affinity. The target file must be a regular file with a size within the range [1 byte, 1 MiB]. If the file does not exist, is not a regular file, is empty, exceeds the size limit, or cannot be opened, Initialize fails. The JSON content is validated when the Host RoCE endpoint is generated; if the content is invalid, generation fails.
+  - When not configured or configured as an empty string, the DCMI API is used in attempt to detect NIC affinity. Only for server and pod product forms, and only when the HDK version is not lower than `26.2.RC1.B082` and the 1825 version is not lower than `30.1.2.72`, does the HIXL engine automatically select the host RoCE NIC based on the DCMI detection result. The 1825 version can be queried through `hinicadm5 version -i hinic0`. If DCMI is not supported or no available IPv4 NIC can be selected, generation fails.
+  - The JSON file is an object, and each member describes the NIC affinity corresponding to one NPU.
 
-| Field | Meaning | Constraints |
+| Field | Meaning | Constraint |
 | --- | --- | --- |
-| key | `npu:<user_device_id>` | `user_device_id` is the user-visible device ID returned by `aclrtGetDevice` and affected by `ASCEND_RT_VISIBLE_DEVICES`. It must be a nonnegative decimal integer. For duplicate keys, the later value takes precedence. |
-| value | Array of length 2: `[preferred, avail]` | `preferred` specifies the preferred NIC; only 1 NIC can be configured. The NIC name is the ibverbs device name, such as `hrn5_0`. Use `hiroce5 gids` to query the ib_dev name for the NPU. The name must be nonempty and no longer than 63 characters. `avail` specifies alternative NICs. It is reserved and currently cannot be configured; set it to an empty array `[]`. |
+| key | `npu:<user_device_id>` | `user_device_id` is the user-visible device ID (return value of `aclrtGetDevice`, affected by `ASCEND_RT_VISIBLE_DEVICES`), which must be a decimal non-negative integer. For duplicate keys, the value of the last occurrence takes effect. |
+| value | An array of length 2 `[preferred, avail]` | `preferred` is the preferred NIC, and only one can be configured. The NIC name is the ibverbs device name (for example, `hrn5_0`; the ib_dev name corresponding to the NPU can be viewed through `hiroce5 gids`). It cannot be empty and must not exceed 63 characters. `avail` is the alternative NIC, a reserved field that is not currently supported; fill in an empty array `[]`. |
 
 Example:
 
@@ -394,7 +393,7 @@ Example:
 }
 ```
 
-Example contents of `nic_topo.json`:
+Example of the `nic_topo.json` content:
 
 ```json
 {
@@ -403,17 +402,41 @@ Example contents of `nic_topo.json`:
 }
 ```
 
-**Transfer Batches (`transfer_config.*`)**
+**Data Transmission Batch (`transfer_config.*`)**
 
 <a id="grc_transfer_batch"></a>
 
-- **max_transfer_count_per_batch**: Maximum number of buffers per internal transfer batch. If this limit is exceeded, HIXL automatically splits buffers into batches while preserving order. Default: 1920. HIXL validates against [1, 32766] globally and [1, 1920] for HCCS/FabricMem. Both FabricMem modes validate against [1, 1920]: with `fabric_memory.enable_aicpu_unfold=true`, this value controls logical AI CPU unfolding batches and Notify boundaries; with `false`, the Host submits `aclrtMemcpyAsync` calls consecutively without batching or synchronizing at this boundary. RoCE/URMA queue depth: Client SQ/SCQ depth is calculated as `max(64, nextPowerOfTwo(configured_value + 2))`; Server SQ/SCQ depth is fixed at 64. HIXL does not configure RQ/RCQ depth; Hcomm applies protocol and platform defaults. Hcomm validates queue depths against protocol and hardware capabilities. Supported in CANN 9.2.0 and later.
+- **max_transfer_count_per_batch**: The maximum number of buffers contained in a single internal transmission batch. When this value is exceeded, HIXL automatically splits the batch while preserving the original order. The default value is **1920**, and the host RoCE default value is **1022**, corresponding to the client SQ/SCQ default depth of 1024. The HIXL global validation range is [1, 32766], and the HCCS/FabricMem range is [1, 1920]. FabricMem performs the [1, 1920] validation in both modes: when `fabric_memory.enable_aicpu_unfold=true`, this value controls the logical batch and Notify boundary of AI CPU unfolding; when `false`, the host submits `aclrtMemcpyAsync` continuously one by one, without batching by this value or synchronizing at this value boundary. RoCE/URMA queue depth: the client SQ/SCQ depth is calculated as `max(64, nextPowerOfTwo(configured value + 2))`; the server SQ/SCQ depth is fixed at 64; RQ/RCQ is not issued by HIXL but set by Hcomm according to the protocol and platform default policy; the protocol and hardware capability validation of the queue depth is the responsibility of Hcomm. This configuration is supported in CANN 9.2.0 and later.
 
 Example:
 
 ```sh
 {
-    "transfer_config.max_transfer_count_per_batch": 1920 //Optional. Maximum buffers per internal transfer batch. Default: 1920.
+    "transfer_config.max_transfer_count_per_batch": 1920 //Optional. Maximum number of buffers contained in a single internal transmission batch. Default: 1920. Host RoCE default: 1022.
+}
+```
+
+<a id="grc_max_inflight_desc"></a>
+
+- **max_inflight_desc**: Upper limit of the total number of descriptors allowed to be in flight simultaneously when a transmission task is dispatched. For the same device, the first configuration that takes effect prevails. Disabled by default and enabled after configuration. The value must be an integer multiple of 128 within [128, 42000000]. If the value is not an integer multiple of 128, it is not rounded up and is handled as a parameter error. `-1` indicates that the feature is disabled. Every 128 descriptors occupy one slot (about 3.2 KB). Each in-flight transmission occupies at least one slot, which is returned after the transmission is complete. For example, a value of 819200 (about 20 MB) supports about 6400 single-batch in-flight transmissions. After the feature is enabled, `RESOURCE_EXHAUSTED` is returned when the number of in-flight descriptors reaches the upper limit. The link remains connected, and the transmission can be retried after the in-flight transmissions are complete. After the feature is enabled, the memory source occupied by the cache pool varies by product:
+
+<!-- npu="910b" id89 -->
+- Atlas A2 products: occupy device memory
+<!-- end id89 -->
+<!-- npu="A3" id90 -->
+- Atlas A3 products: occupy device memory
+<!-- end id90 -->
+<!-- npu="950" id91 -->
+- Ascend 950PR & 950DT products: occupy device memory when connected via PCIe, and host memory in other cases.
+<!-- end id91 -->
+
+Other models occupy host memory.
+
+Example:
+
+```text
+{
+    "transfer_config.max_inflight_desc": 819200 //Optional. The maximum total number of in-flight descriptors allowed simultaneously on the same device. The value is an integer multiple of 128 within [128, 42000000]; -1 means disabled. Disabled by default.
 }
 ```
 
@@ -421,114 +444,110 @@ Example:
 
 <a id="grc_fabric_memory"></a>
 
-- **max_capacity**: Virtual memory pool size, an integer in (0, 1024], in TB. Default: 32. The underlying component determines the usable range.
-- **start_address**: Virtual memory pool starting address, an integer in [0, 1024], in TB. Default: 40.
-- **task_stream_num**: Streams used by a task, in [1, 8]. Default: 1. Only 1 is supported when **enable_aicpu_unfold** is **true**.
-- **enable_aicpu_unfold**: Whether AI CPU unfolds tasks. Boolean, default **true**.
+- **max_capacity**: Size of the virtual memory pool. Value range: an integer between (0, 1024], default value **32**, unit TB. The actual available range is determined by the underlying layer. On the A3 platform, when `start_address` is not explicitly configured, the default limit is within the safe window [40 TB, 80 TB) (upper limit 40 TB; exceeding it requires explicitly configuring `start_address` and confirming that the driver supports VA >= 80 TB). If degraded to 2 TB segmented reservation, the upper limit of memory that can be continuously registered/allocated in a single block is 2 TB.
+- **start_address**: Start address of the virtual memory pool. Value Range: an integer between [0, 1024], default value 40, unit TB.
+- **task_stream_num**: Number of streams used by a single task. Value range: [1, 8], default value 1. When **enable_aicpu_unfold** is **true**, only **1** is supported.
+- **enable_aicpu_unfold**: Whether to unfold by the AI CPU. Boolean type, default **true**.
 
 Example:
 
 ```sh
 {
-    "fabric_memory.max_capacity": "128", //Virtual memory pool size, an integer in (0, 1024], in TB. Default: 32. The underlying component determines the usable range.
-    "fabric_memory.start_address": "40", //Virtual memory pool starting address, an integer in [0, 1024], in TB. Default: 40.
-    "fabric_memory.task_stream_num": "1", //Streams used by a task, in [1, 8]. Default: 1. Only 1 is supported when enable_aicpu_unfold is true.
-    "fabric_memory.enable_aicpu_unfold": true //Whether AI CPU unfolds tasks. Boolean, default true.
+    "fabric_memory.max_capacity": "128", //Size of the virtual memory pool. Value range: an integer between (0, 1024], default value: 32, unit TB. The actual available range is determined by the underlying layer.
+    "fabric_memory.start_address": "40", //Start address of the virtual memory pool. Value range: an integer between [0, 1024], default value: 40, unit TB.
+    "fabric_memory.task_stream_num": "1", //Number of streams used by a single task. Value range: [1, 8], default value: 1. When enable_aicpu_unfold is true, only 1 is supported.
+    "fabric_memory.enable_aicpu_unfold": true //Whether to unfold by the AI CPU. Boolean type, default true.
 }
 ```
 
-**Asynchronous Connection/Disconnection Thread Pool (`connect_pool.*`)**
+**Asynchronous Link Establishment/Disconnection Connection Pool (`connect_pool.*`)**
 
 <a id="grc_connect_pool"></a>
 
-- **thread_num**: Connection thread pool size, an integer in [1, 64]. Default: 2.
-- **task_queue_capacity**: Connection task queue capacity, an integer in [1, 65535]. Default: 128.
+- **thread_num**: Connection pool thread count. Value Range: an integer between [1, 64], default value 2.
+- **task_queue_capacity**: Connection pool task queue capacity. Value Range: an integer between [1, 65535], default value 128.
 
 Example:
 
 ```sh
 {
-    "connect_pool.thread_num": "2", //Connection thread pool size, an integer in [1, 64]. Default: 2.
-    "connect_pool.task_queue_capacity": "256" //Connection task queue capacity, an integer in [1, 65535]. Default: 128.
+    "connect_pool.thread_num": "2", //Connection pool thread count. Value Range: an integer between [1, 64], default value: 2.
+    "connect_pool.task_queue_capacity": "256" //Connection pool task queue capacity. Value Range: an integer between [1, 65535], default value: 128.
 }
 ```
 
-**Control Plane TLS (`tls_config.*`)**
+**Control-Plane TLS (`tls_config.*`)**
 
 <a id="grc_tls_config"></a>
 
-All HIXL instances in the same process must use the same control plane TLS configuration, including whether TLS is enabled. Otherwise, initialization returns a parameter error. To change the configuration, first destroy all related objects in the process, and then reinitialize them.
+Multiple HIXL instances in the same process must use a consistent control-plane TLS configuration (including the TLS switch); otherwise, initialization returns a parameter error. To change the configuration, all related objects in the process must be destroyed first, and then initialization must be performed again.
 
-- **cert_file**: Path to the control plane TCP TLS certificate file. String; required when TLS is enabled. It must be configured together with key_file. Otherwise, **Initialize** returns a parameter error without falling back to plaintext. TLS is disabled if no `tls_config.*` fields are configured.
-- **key_file**: Path to the control plane TCP TLS private key file. String; required when TLS is enabled. It must be configured together with cert_file. Otherwise, **Initialize** returns a parameter error without falling back to plaintext.
-- **ca_file**: Path to the CA file used to verify the peer certificate. String; optional, but required when verify_peer is true.
-- **verify_peer**: Whether to require and verify a peer certificate. Boolean; optional; defaults to false. The control plane establishes connections by IP address and does not perform hostname/SNI verification.
-- **ciphers**: OpenSSL cipher suites. String; optional; applies only to TLS 1.2. For example, `ECDHE-RSA-AES256-GCM-SHA384`. An invalid value causes **Initialize** to return a parameter error.
-- **enable_cert_refresh**: Whether to automatically load changed certificate files. Boolean; optional; defaults to false. When enabled, a successfully loaded new certificate applies only to connections established afterward; existing connections are unaffected. If loading fails, the original certificate remains in use. When disabled, changes to certificate files do not take effect automatically.
+- **cert_file**: Control-plane TCP TLS certificate file path. String type, required when TLS is enabled. It must be configured in pairs with **key_pem**; if not paired, **Initialize** returns a parameter error and does not degrade to plaintext. When no `tls_config.*` field is configured, TLS is disabled.
+- **key_pem**: Control-plane TCP TLS private key PEM content. String type, required when TLS is enabled. It must be configured in pairs with **cert_file**; if not paired, **Initialize** returns a parameter error and does not degrade to plaintext. A single PEM content has a maximum size of 64 KB; if exceeded, **Initialize** returns a parameter error.
+- **ca_file**: CA file path used to verify the peer certificate. String type, required when TLS is enabled.
+- **ciphers**: OpenSSL cipher suite. String type, optional, and takes effect only for TLS 1.2. For example, `ECDHE-RSA-AES256-GCM-SHA384`. If the value is invalid, **Initialize** returns a parameter error.
 
 Example:
 
 ```jsonc
 {
-    "tls_config.cert_file": "/path/to/cert.pem", // Required when TLS is enabled. Certificate file path; must be configured together with key_file.
-    "tls_config.key_file": "/path/to/key.pem", // Required when TLS is enabled. Private key file path; must be configured together with cert_file.
-    "tls_config.ca_file": "/path/to/ca.pem", // Optional. CA file path for peer certificate verification; required when verify_peer is true.
-    "tls_config.verify_peer": true, // Optional. Whether to require and verify a peer certificate. Boolean; defaults to false.
-    "tls_config.enable_cert_refresh": true // Optional. Whether to automatically load changed certificate files. Boolean; defaults to false.
+    "tls_config.cert_file": "/path/to/cert.pem", //Required when TLS is enabled. Certificate file path. Must be configured in pairs with key_pem.
+    "tls_config.key_pem": "<PEM private key content>", //Required when TLS is enabled. PEM private key content. Must be configured in pairs with cert_file.
+    "tls_config.ca_file": "/path/to/ca.pem" //Required when TLS is enabled. CA file path used to verify the peer certificate.
 }
 ```
 
-**Connection Pool (`channel_pool.*`)**
+**Link pool (`channel_pool.*`)**
 
 <a id="grc_channel_pool"></a>
 
-- **max_channel**: Maximum number of connections. An integer in (0, 512]; defaults to 512 in communicator mode. In HIXL_CS mode, no limit applies if this field is omitted.
-- **high_waterline**: High watermark for connection reclamation. A decimal in (0, 1); must be configured together with channel_pool.low_waterline. Applies only in communicator mode.
-- **low_waterline**: Low watermark for connection reclamation, specifying the proportion of connections retained after reclamation. A decimal in (0, 1); must be lower than and configured together with the high watermark. Applies only in communicator mode.
+- **max_channel**: Maximum number of links. Value range: integer between (0, 512]. Default value is 512 in communicator mode. In HIXL_CS mode, the number of links is unlimited when not configured.
+- **high_waterline**: High watermark threshold for link reclamation. Value range: decimal between (0, 1). Needs to be used with channel_pool.low_waterline. Communicator mode only.
+- **low_waterline**: Low watermark threshold for link reclamation, that is, the proportion of links retained after reclamation. Value range: decimal between (0, 1). Must be less than the high watermark and configured together with it. Communicator mode only.
 
-In HIXL_CS mode, configure only max_channel; the high and low watermarks have no effect. The local endpoint retains at most max_channel connections as a client. When the total number of established connections and in-flight connection attempts reaches max_channel, the least recently used idle connection is destroyed before a new connection is established. Connections with transfers in progress are not destroyed. If all pooled connections have transfers in progress, or in-flight connection attempts occupy all slots, the current connection attempt returns RESOURCE_EXHAUSTED. An explicit Connect call reestablishes a destroyed connection.
+In HIXL_CS mode, only max_channel needs to be configured, and the high/low watermark configuration does not take effect. In this case, the local end acting as client retains at most max_channel links. When the total of established links and in-progress link establishments reaches max_channel, the idle link that has been unused for the longest time is destroyed before establishing a new link (links being transmitted are not destroyed). If all links in the pool are being transmitted, or in-progress link establishments have occupied all slots, this link establishment returns RESOURCE_EXHAUSTED. An explicit Connect re-establishes the destroyed links.
 
-In communicator mode, when the number of connections reaches the high watermark, the connection pool selects (current connection count - connection count at the low watermark) connections for destruction. Connections with transfers in progress are not destroyed. The parameters are calculated as follows:
+When the link pool works in communicator mode and the number of links reaches the high watermark threshold, (current number of links - number of links corresponding to the low watermark threshold) links are selected for destruction (links being transmitted are not destroyed). The related parameters are calculated as follows:
 
 ```sh
-Connection count at the high watermark = max(1, floor(channel_pool.max_channel × channel_pool.high_waterline))
-Connection count at the low watermark = max(1, floor(channel_pool.max_channel × channel_pool.low_waterline))
+Number of links corresponding to the high watermark = max(1, floor(channel_pool.max_channel × channel_pool.high_waterline))
+Number of links corresponding to the low watermark = max(1, floor(channel_pool.max_channel × channel_pool.low_waterline))
 ```
 
-In the following example, the high watermark corresponds to 3 connections and the low watermark to 1. Before each connection attempt, the pool checks whether there are at least 3 connections. If so, it selects (current connection count - 1) connections for destruction. Connections transferring data are not destroyed.
+In the following configuration example, the number of links corresponding to the high watermark is 3, and the number of links corresponding to the low watermark is 1. Before each link establishment, check whether the current number of links has reached 3. If so, select (current number of links - 1) links for destruction (links being transmitted are not destroyed).
 
-Example in communicator mode:
+Example of communicator mode:
 
 ```sh
 {
-    "channel_pool.max_channel": "10", //Maximum connections, an integer in (0, 512]. Default: 512.
-    "channel_pool.high_waterline": "0.3", //High watermark for connection reclamation, a decimal in (0, 1). Configure together with channel_pool.low_waterline.
-    "channel_pool.low_waterline": "0.1" //Low watermark, the proportion of connections retained after reclamation. A decimal in (0, 1), lower than the high watermark and configured together with it.
+    "channel_pool.max_channel": "10", //Maximum number of links. Value range: integer between (0, 512]. Default value: 512.
+    "channel_pool.high_waterline": "0.3", //High watermark threshold for link reclamation. Value range: decimal between (0, 1). Needs to be used with channel_pool.low_waterline.
+    "channel_pool.low_waterline": "0.1" //Low watermark threshold for link reclamation, that is, the proportion of links retained after reclamation. Value range: decimal between (0, 1). Must be less than the high watermark and configured together with it.
 }
 ```
 
-Example in HIXL_CS mode, with the local endpoint maintaining connections to at most 100 remote engines:
+Example of HIXL_CS mode, where the local end maintains links with at most 100 remote engines:
 
 ```cpp
 options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = R"({"channel_pool.max_channel": "100"})";
 ```
 
-- Connection pool constraints:
-  - When the connection pool is enabled, configure this option for every HIXL Engine in the cluster.
-  - When TransferSync or TransferAsync is called, the connection pool automatically establishes a connection if none is available.
-  - The pool introduces additional transfer and connection establishment overhead, which may degrade performance.
-  - High/low watermark reclamation can be configured only in communicator mode. Other modes, including HIXL_CS, support only max_channel.
-  - In HIXL_CS mode, the connection pool limits only connections established by the local endpoint as a client, not connections accepted by it as a server.
+- Link pool constraints:
+  - When the link pool mechanism is enabled, all HIXL Engines in the cluster must configure this option.
+  - When calling the **TransferSync** or **TransferAsync** API, if no available link exists, the link pool automatically performs link establishment.
+  - The link pool mechanism introduces additional transmission and link establishment overhead, which may cause performance degradation.
+  - High/low watermark reclamation is supported only in communicator mode. In other modes such as HIXL_CS, only max_channel is supported.
+  - In HIXL_CS mode, the link pool only constrains links established by the local end acting as client, and does not constrain links accepted by the local end acting as server.
 
-**Local Communication Resource Files (Used with [LocalCommRes](#option_local_comm_res))**
+**Local communication resource file (used with [LocalCommRes](#option_local_comm_res))**
 
 <a id="grc_local_comm_res_path"></a>
 
-- **local_comm_res_path**: Local communication resource JSON file path, with the same content format as `LocalCommRes`. Supports absolute paths and paths relative to the process's current working directory. The target must be a regular file between 1 byte and 1MiB. If both this field and a nonempty `LocalCommRes` are configured, `LocalCommRes` takes precedence.
+- **local_comm_res_path**: Path of the local communication resource JSON file. The file content format is the same as `LocalCommRes`. Both absolute and relative paths are supported. Relative paths are resolved based on the current working directory of the process. The target file must be a regular file with a size within [1 byte, 1 MiB]. When configured together with `LocalCommRes` and `LocalCommRes` is not empty, `LocalCommRes` takes precedence.
 
 <a id="grc_topo_file_path"></a>
 
-- **topo_file_path**: Hardware topology JSON file path for automatic LocalCommRes generation. If omitted or empty, HIXL searches the default topology directory by **mainboard_id**. Otherwise, it uses the specified file. The target must be a regular file between 1 byte and 1MiB. Missing files, invalid types, invalid sizes, or parsing failures cause **Initialize** to fail. If a nonempty **endpoint_list** is already provided through `LocalCommRes` or `local_comm_res_path` (manual **local_comm_res** configuration), this field is neither read nor validated.
+- **topo_file_path**: Path of the hardware topology JSON file used when automatically generating LocalCommRes. When not configured or set to an empty string, HIXL searches for the topology file in the default topology directory by mainboard_id. When a non-empty path is configured, this file is used. The target file must be a regular file with a size within [1 byte, 1 MiB]. If the file does not exist, has an invalid type, exceeds the size limit, or fails to parse, Initialize fails. When a non-empty endpoint_list has been provided through `LocalCommRes` or `local_comm_res_path` (when local_comm_res information is manually configured), this field is not read and the path is not validated.
 
 Example:
 
@@ -549,82 +568,82 @@ Example:
 **LocalCommRes (OPTION_LOCAL_COMM_RES)**
 
 - Option key: `"LocalCommRes"`.
-- Value: JSON string describing local communication resources.
-- Default: Not configured.
-- Purpose: Supplies locally available communication resources to HIXL. Together with `local_comm_res_path`, `topo_file_path`, and `comm_resource_config.protocol_desc` in `GlobalResourceConfig`, determines the local communication resources actually used. Fields are listed below.
+- Value: JSON string, local communication resource information.
+- Default value: not configured.
+- Purpose: Provides HIXL with locally available communication resources. It works with `local_comm_res_path`, `topo_file_path`, and `comm_resource_config.protocol_desc` of `GlobalResourceConfig` to determine the local communication resources actually used. See the following table for the fields.
 
-Local communication resource provisioning methods and their precedence are as follows:
+The provision methods and priorities of local communication resources are as follows:
 
-| Source | Configuration Location | Description |
+| Provision Method | Configuration Location | Description |
 | --- | --- | --- |
-| Inline JSON | `options["LocalCommRes"]` (this option) | Pass local communication resource JSON directly. |
-| JSON file | `local_comm_res_path` in `GlobalResourceConfig` | Specify a file path. HIXL reads the file content, which uses the same format as this option. If both are configured and this option is nonempty, this option takes precedence. |
-| Automatic generation | Neither of the above configured | Generated automatically by HIXL. For supported products and constraints, see [version](#lcr_version). |
+| Inline JSON | `options["LocalCommRes"]` (this option) | Directly passes the local communication resource JSON. |
+| JSON file | `local_comm_res_path` of `GlobalResourceConfig` | Specifies the file path. HIXL reads the file content, whose format is the same as this option. When configured together with this option and this option is not empty, this option takes precedence. |
+| Automatic generation | Neither of the above is configured | Automatically generated by HIXL. See [version](#lcr_version) for applicable products and limitations. |
 
-<a id="communication-resource-configuration-fields"></a>
+<a id="communication-resource-configuration-field-description"></a>
 
-**Table: LocalCommRes Fields**
+**Table LocalCommRes Field List**
 
-| Field | Data Type | Required/Optional | Overview |
+| Field | Data Type | Required/Optional | Description |
 | --- | --- | --- | --- |
-| version | String | Required | Version determining how connections are established. See [version](#lcr_version). |
-| net_instance_id | String | Required | Unique identifier of the current supernode. See [net_instance_id](#lcr_net_instance_id). |
-| server_id | String | Optional | Local server identifier. See [server_id](#lcr_server_id). |
-| endpoint_list | Array | Required | Available communication devices. See [endpoint_list](#lcr_endpoint_list). |
-| endpoint_list[].protocol | String | Required | Communication protocol. See [endpoint_list](#lcr_endpoint_list). |
-| endpoint_list[].comm_id | String | Required | Communication identifier. See [endpoint_list](#lcr_endpoint_list). |
-| endpoint_list[].placement | String | Required | Communication device placement. See [endpoint_list](#lcr_endpoint_list). |
-| endpoint_list[].plane | String | Optional | Communication device plane. See [endpoint_list](#lcr_endpoint_list). |
-| endpoint_list[].dst_eid | String | Optional | Peer identifier. Usually the peer ${eid}. On a 16-card full-mesh machine, an automatically generated mesh edge uses `npu:<topo id>`. See [endpoint_list](#lcr_endpoint_list). |
+| version | string | Required | Version number, which determines the link establishment mode. See [version](#lcr_version). |
+| net_instance_id | string | Required | Unique identifier of the current supernode. See [net_instance_id](#lcr_net_instance_id). |
+| server_id | string | Optional | Local server identifier. See [server_id](#lcr_server_id). |
+| endpoint_list | array | Required | List of communication devices that can be used. See [endpoint_list](#lcr_endpoint_list). |
+| endpoint_list[].protocol | string | Required | Communication protocol. See [endpoint_list](#lcr_endpoint_list). |
+| endpoint_list[].comm_id | string | Required | Communication identifier. See [endpoint_list](#lcr_endpoint_list). |
+| endpoint_list[].placement | string | Required | Communication device location. See [endpoint_list](#lcr_endpoint_list). |
+| endpoint_list[].plane | string | Optional | Communication device plane. See [endpoint_list](#lcr_endpoint_list). |
+| endpoint_list[].dst_eid | string | Optional | Peer identifier. Generally, it is the ${eid} of the peer communication device; for mesh edges automatically generated by 16-card fullmesh, it is `npu:<topo id>`. See [endpoint_list](#lcr_endpoint_list). |
 
-**Details and Examples**
+**Detailed Description and Examples**
 
 <a id="lcr_version"></a>
 
-- **version**: Version determining how connections are established. The following configurations are supported:
+- **version**: Version number, which determines the connection establishment mode. The following configuration modes are supported:
   <!-- npu="A3,910b" id62 -->
-  - `"1.0"` or `"1.2"` (ranktable format): Establishes connections using collective communication communicators. Keeping connections per card at 512 or fewer is recommended. Configure only the Device information used by the current llm datadist in ranktable; `server_count` and `rank_id` are unnecessary.
+  - `"1.0"` or `"1.2"` (ranktable format): Establish a connection using the communicator mode of collective communication. It is recommended that the number of links established per card does not exceed 512. Only the Device information used by the current llm datadist in the ranktable needs to be configured, and the `server_count` and `rank_id` fields do not need to be configured.
   <!-- end id62 -->
-  - `"1.3"` (recommended): Uses HixlCS to establish connections, with no limit on the number of connections by default. Use channel_pool.max_channel to limit connections initiated by the local endpoint as a client. Only `version` needs to be configured; other fields are generated automatically. Requires HDK 25.5.0 or later and toolkit 9.1.0 or later.
+  - `"1.3"` (recommended): Establish a link using the HixlCS capability. The number of links is unlimited by default, and `channel_pool.max_channel` can be used to limit the number of actively established links when the local end acts as the client. Only the `version` field needs to be configured, and the other fields are automatically generated. The HDK version must be greater than or equal to 25.5.0 and the toolkit package version must be greater than or equal to 9.1.0.
 
-Products and constraints for automatic generation:
+Applicable products and limits for automatic generation:
 
 <!-- npu="A3,910b" id52 -->
-- Atlas A2 and Atlas A3 products: HIXL generates the configuration when omitted or empty and establishes connections using collective communication communicators. Device Stream resources are limited, and connections consume memory, so keeping connections per card at 512 or fewer is recommended.
+- Atlas A2 products and Atlas A3 products: When not configured or set to empty, the value is automatically generated by HIXL, and a connection is established using the communicator mode of collective communication. Because the Device-side Stream resources are limited and link establishment occupies memory, it is recommended that the number of links established per card does not exceed 512.
 <!-- end id52 -->
 <!-- npu="950" id53 -->
-- Ascend 950PR&950DT products: HIXL generates the configuration when omitted or empty. For notes on automatic generation, see Notes for Ascend 950PR&950DT Products below.
+- Ascend 950PR&950DT products: When not configured or set to empty, the value is automatically generated by HIXL. For notes on automatic generation, see "Notes on Ascend 950PR&950DT products" below.
 <!-- end id53 -->
 
 <a id="lcr_net_instance_id"></a>
 
-- **net_instance_id**: Unique identifier of the current supernode. It only needs to be unique for each supernode.
+- **net_instance_id**: Unique identifier of the current supernode. It only needs to be unique within each supernode.
 
 <a id="lcr_server_id"></a>
 
-- **server_id**: Local server identifier used to determine whether a transfer crosses servers. Determines whether H2H transfers leave the enclosure and applies only when **protocol_desc** is **ub_ctp:host**. You can configure **server_id** manually. If omitted, it is generated automatically when **protocol_desc** contains `ub_ctp:host`.
+- **server_id**: Local server identifier, used to determine whether the transmission task is cross-machine. This field is used to determine whether the H2H transmission goes out of the frame, and is only used in the scenario where protocol_desc is ub_ctp:host. You can configure server_id by yourself. If this option is not configured, server_id is automatically generated when protocol_desc contains the `ub_ctp:host` option.
 
 <a id="lcr_endpoint_list"></a>
 
-- **endpoint_list**: Available communication devices, with the following element fields.
-  - `protocol`: Communication protocol. Supported values: `"roce"`, `"ub_ctp"`, `"uboe"`, and `"ub_rtp"`.
-  - `comm_id`: Communication identifier. Use ${eid} for **ub_ctp/ub_rtp**, an IPv4/IPv6 NIC address for **roce**, or the Device UBoE NIC IP address for **uboe**.
-  - `placement`: Communication device placement. Supported values: `"host"` and `"device"`.
-  - `plane`: Optional communication device plane. For **ub_ctp** devices with separate planes, specify a unique value for each plane, such as `"plane-a"`/`"plane-b"`.
-  - `dst_eid`: Optional peer identifier. For **ub_ctp**, when a full-mesh direct peer exists, this is usually the peer ${eid}. On a 16-card full-mesh machine, automatic mesh generation does not write the peer EID. It writes `npu:<topo id>`. A topo id is the peer node number in this topology, in the range 0 to 15. Only a canonical decimal is accepted, with no leading zeros except 0 itself. The engine matches it against the local topo id. An illegal value filled in manually returns PARAM_INVALID.
-  - Interaction with `protocol_desc`: `comm_resource_config.protocol_desc` in `GlobalResourceConfig` filters this list by protocol and placement, for both inline and automatically generated configurations.
+- **endpoint_list**: List of communication devices that can be used. Its element fields are as follows.
+  - `protocol`: Communication protocol. Supports `"roce"`, `"ub_ctp"`, `"uboe"`, and `"ub_rtp"`.
+  - `comm_id`: Communication identifier. When protocol is ub_ctp/ub_rtp, fill in ${eid}; when protocol is roce, fill in the ipv4/ipv6 NIC address; when protocol is uboe, fill in the device uboe NIC IP address.
+  - `placement`: Communication device location. Supports `"host"` and `"device"`.
+  - `plane`: Communication device plane (optional). When protocol is ub_ctp, fill in this field if the device distinguishes planes. Each plane must be unique (for example, `"plane-a"`/`"plane-b"`).
+  - `dst_eid`: Peer identifier (optional). When protocol is ub_ctp and a fullmesh direct connection exists, the peer ${eid} is usually filled in. When mesh edges are auto-generated for a 16-card fullmesh, do not write the peer EID; instead write `npu:<topo id>`. The topo id is the peer node number in this topology, ranging from 0 to 15. Only canonical decimal is accepted, and leading zeros are not allowed (except for 0 itself). The engine matches it against the local topo id. Manually entering an invalid value returns `PARAM_INVALID`.
+  - Cooperation with `protocol_desc`: The `comm_resource_config.protocol_desc` of `GlobalResourceConfig` filters this list by protocol and placement range (both inline configuration and automatically generated ones are filtered).
 
 <!-- npu="950" id54 -->
-**Notes for Ascend 950PR&950DT Products**
+**Notes on Ascend 950PR&950DT products**
 
-1. Automatic LocalCommRes generation requires LCNE `LCNE: UBM_2.0.0.B011` or later (run `dis startup` on the 1213 frontend to check) and HDK `25.1.RC1.B108` or later (run `npu-smi info` to check).
-2. Currently, only UB scenarios support automatic generation of `net_instance_id` and `endpoint_list`. To configure LocalCommRes yourself, use the tool to assist in generating information for a specified NPU. See [scripts/tools/hixl_tool/readme.md](../../../../scripts/tools/hixl_tool/readme.md).
-3. For UB, if `endpoint_list` contains only UB endpoints with **placement=device**, only Device address registration and transfers are supported. With only **placement=host** endpoints, only Host addresses are supported. To use both Device and Host addresses, configure UB endpoints for both placements.
+1. For automatic generation of LocalCommRes, the LCNE version must not be lower than `LCNE: UBM_2.0.0.B011` (you can run `dis startup` on the 1213 frontend to view the LCNE version information), and the HDK version must not be lower than `25.1.RC1.B108` (you can run `npu-smi info` to view the HDK version information).
+2. Currently, automatic generation of `net_instance_id` and `endpoint_list` is only supported in the UB scenario. If you need to configure LocalCommRes by yourself, you can use a tool to help generate the information of the specified NPU. See [scripts/tools/hixl_tool/readme.md](../../../../scripts/tools/hixl_tool/readme.md).
+3. In the UB scenario, if `endpoint_list` only configures UB endpoints with placement set to device, only the registration and transmission of Device addresses are supported; if only UB endpoints with placement set to host are configured, only the registration and transmission of Host addresses are supported. To use both Device and Host addresses simultaneously, configure the UB endpoints with the corresponding placement at the same time.
 <!-- end id54 -->
 
-**Configuration Examples**
+**Configuration example**
 
-UB: Minimal configuration (only `version`; other fields are generated automatically):
+UB — minimum configuration (only the `version` field is configured, and the other fields are automatically generated):
 
 ```json
 {
@@ -632,7 +651,7 @@ UB: Minimal configuration (only `version`; other fields are generated automatica
 }
 ```
 
-UB: Complete configuration:
+UB — complete configuration:
 
 ```json
 {
@@ -698,33 +717,33 @@ UB_RTP:
 }
 ```
 
-> **Note:** Values in these examples illustrate the format only. Replace them with actual communication resource information queried from your environment. Copying the example values directly causes communication failures.
+> **Note:** The specific values in the preceding configuration examples are only format reference examples. In actual use, you must query the real communication resource configuration information from the current environment and replace them. Directly copying the example values will cause communication failure.
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
-- **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **SUCCESS**: Success
+- **PARAM\_INVALID**: Parameter error
+- Other: Failure
 
-**Exception Handling**
+**Exception handling**
 
 None
 
 **Constraints**
 
-1. Use this API together with **Finalize**. After successful initialization, call **Finalize** before any exit to release resources. Otherwise, resources may be released in an unexpected order, causing errors.
-2. Call **aclrtSetDevice** before initialization.
-3. Calling **Initialize** again after successful initialization is idempotent: it returns **SUCCESS** without recreating the engine, listening again, or applying parameter changes. Call **Finalize** first to reinitialize with new parameters.
+1. This API needs to be used with Finalize. After successful initialization, Finalize must be called first before any exit to ensure resource release. Otherwise, the resource release order may not meet expectations and cause problems.
+2. **aclrtSetDevice** must be called first before initialization.
+3. Calling **Initialize** repeatedly after successful initialization is an idempotent operation. It directly returns **SUCCESS**, does not create the engine again or listen on the port again, and parameter changes do not take effect. To reinitialize with new parameters, call **Finalize** first.
 
 ## Finalize
 
-**Description**
+**Function description**
 
-Cleans up HIXL resources.
+HIXL resource cleanup function.
 
 **Prototype**
 
@@ -732,35 +751,35 @@ Cleans up HIXL resources.
 void Finalize()
 ```
 
-**Parameters**
+**Parameter description**
 
 None
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
 **Constraints**
 
-- Use this API together with **Initialize**.
-- It is recommended that you disconnect all connections and deregister registered memory before calling **Finalize**.
-- The Server must wait for all Clients to disconnect before calling this API. If the Server exits earlier, errors occur during Client disconnection and data transfer.
-- If a Client reads or writes remote Server addresses, the Server must wait until the Client finishes these operations before calling this API. Otherwise, the operations fail.
+- It needs to be used in pairs with **Initialize**.
+- Before calling **Finalize**, it is recommended to tear down links and deregister the registered memory.
+- The server must wait until all clients complete disconnection before this API is called. If the server exits early, errors occur during client disconnection and data transmission.
+- When a client needs to operate on the server-side address for remote read/write, the server must wait until the client completes the remote read/write before calling this API; otherwise, a failure occurs.
 - This API cannot be called concurrently with other APIs.
 
 ## RegisterMem
 
-**Description**
+**Function description**
 
-Registers local and remote memory addresses used by **TransferSync**. Addresses specified in **TransferSync** may be subsets of the registered regions. Register local memory with the current HIXL and remote memory with the remote HIXL. Repeated **RegisterMem** calls for the same region (same **addr** and **len**) return **SUCCESS** and the original **mem_handle**, without creating new underlying resources.
+Registers a memory address. It is used for TransferSync to specify the local memory address and remote memory address. The address specified by TransferSync can be a subset of the registered address, where the local memory address needs to be registered in the current HIXL, and the remote memory address needs to be registered in the remote HIXL. Repeatedly calling RegisterMem for the same memory region (same addr and same len) returns SUCCESS and returns the same mem_handle as the first registration, without creating new underlying resources.
 
 **Prototype**
 
@@ -768,34 +787,34 @@ Registers local and remote memory addresses used by **TransferSync**. Addresses 
 Status RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_handle)
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
-| mem | Input | Description of the memory to register. Type: **MemDesc**. |
-| type | Input | Type of the memory to register. Type: **MemType**. |
-| mem_handle | Output | Memory handle returned after successful registration, used for memory deregistration. Type: **MemHandle**. |
+| mem | Input | Description of the memory to be registered. The type is MemDesc. |
+| type | Input | Type of the memory to be registered. The type is MemType. |
+| mem_handle | Output | Memory handle returned on successful registration, which can be used for memory deregistration. The type is MemHandle. |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **PARAM\_INVALID**: Parameter error.
+- Other: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
 **Constraints**
 
-- Register all local memory before calling **Connect** to establish a connection with the peer.
-- It is recommended that you register no more than 4K memory regions per **Hixl** instance. Excessive registrations may cause device OOM and increase connection establishment time, potentially causing connection timeouts. Control the number and size of registered regions based on your application.
+- All local memory must be registered before calling **Connect** to establish a connection with the peer.
+- It is recommended that the number of registered memory regions in a single HIXL instance not exceed 4K. Registering too many regions may cause device OOM risks. In addition, the more regions are registered, the longer connection establishment takes, and too many regions may cause connection establishment timeout. You need to manage the number and size of registered memory regions by yourself based on the business scenario.
 <!-- npu="A3,910b" id8 -->
-- Up to 50GB of Device memory can be registered. The Host memory limit is 20GB for HDK earlier than 25.5 and 1TB for HDK 25.5 or later. Registering more memory consumes more OS memory. This constraint applies to the following products:
+- A maximum of 50 GB of device memory can be registered. When the HDK version is lower than 25.5, a maximum of 20 GB of host memory can be registered; when the HDK version is greater than or equal to 25.5, a maximum of 1 TB of host memory can be registered. The more memory is registered, the more OS memory is occupied. The models supported by this constraint are as follows:
   <!-- npu="910b" id9 -->
   - Atlas A2 products
   <!-- end id9 -->
@@ -804,7 +823,7 @@ None
   <!-- end id10 -->
 <!-- end id8 -->
   <!-- npu="A3,910b" id11 -->
-- Allocate Host memory to register using **aclrtMallocHost**, which automatically aligns addresses. This constraint applies to the following products:
+- To register Host memory, use "aclrtMallocHost" to apply for it. The memory address applied for by this API is automatically aligned. The models supported by this constraint are as follows:
   <!-- npu="910b" id12 -->
   - Atlas A2 products
   <!-- end id12 -->
@@ -813,22 +832,22 @@ None
   <!-- end id13 -->
 <!-- end id11 -->
 <!-- npu="A3" id35 -->
-- Host memory in FabricMem has these constraints: HDK 25.5 does not support `aclrtMemRetainAllocationHandle`, so allocate with ADXL `AdxlEngine::MallocMem` and free with `AdxlEngine::FreeMem`. HDK 26.0 and later support direct management through ACL APIs. This constraint applies to the following products:
+- Host memory in the FabricMem scenario has the following constraints: HDK 25.5 does not support `aclrtMemRetainAllocationHandle`, and you must use `AdxlEngine::MallocMem` of ADXL to apply for it and `AdxlEngine::FreeMem` to release it. HDK 26.0 and later versions can directly use ACL APIs for management. The models supported by this constraint are as follows:
   <!-- npu="A3" id36 -->
   - Atlas A3 products
   <!-- end id36 -->
 <!-- end id35 -->
-- Device memory to be registered must be allocated using **aclrtMalloc**. For HCCS transfers, set the allocation policy to **ACL\_MEM\_MALLOC\_HUGE\_ONLY**.
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
+- To register Device memory, use "aclrtMalloc" to apply for it. If data is transmitted through HCCS, the memory allocation rule must be configured as ACL\_MEM\_MALLOC\_HUGE\_ONLY.
+- This API needs to run on the same thread as Initialize. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where Initialize resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
 <!-- npu="950" id14 -->
-- On Ascend 950PR&950DT products, Host RoCE NICs currently do not support registering memory allocated by **aclrtMallocHost**. Use **malloc** or another method.
+- In the Ascend 950PR&950DT products scenario, when using a host RoCE NIC, registering memory applied for by "aclrtMallocHost" is currently not supported. You can use malloc or other methods instead.
 <!-- end id14 -->
 
 ## DeregisterMem
 
-**Description**
+**Function description**
 
-Deregisters memory. Repeated **DeregisterMem** calls with the same **mem_handle** release resources on the first call; later calls return **SUCCESS** without action. A non-null handle not obtained through **RegisterMem** also returns **SUCCESS** without action. **nullptr** returns **PARAM_INVALID**.
+Deregisters memory. Repeatedly calling DeregisterMem for the same mem_handle releases resources correctly on the first call, and subsequent calls return SUCCESS without performing actual operations. When a handle (non-null) that was not obtained through RegisterMem is passed in, SUCCESS is returned without performing actual operations; when nullptr is passed in, PARAM_INVALID is returned.
 
 **Prototype**
 
@@ -836,36 +855,36 @@ Deregisters memory. Repeated **DeregisterMem** calls with the same **mem_handle*
 Status DeregisterMem(MemHandle mem_handle)
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
-| mem_handle | Input | Memory handle returned by **RegisterMem** during memory registration. |
+| mem_handle | Input | Memory handle returned by calling the **RegisterMem** API to register memory. |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter.
-- Other values: Failure.
+- **PARAM\_INVALID**: Parameter error.
+- Other: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
 **Constraints**
 
-- Before calling this API, call **Disconnect** to disconnect all connections and ensure that all memory is no longer in use.
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
+- Before calling this API, call **Disconnect** first to tear down all links, ensuring that all memory is no longer in use.
+- This API needs to run on the same thread as **Initialize**. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where **Initialize** resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
 
 ## Connect
 
-**Description**
+**Function description**
 
-Establishes a connection with a remote HIXL.
+Establishes a link with the remote HIXL.
 
 **Prototype**
 
@@ -873,34 +892,34 @@ Establishes a connection with a remote HIXL.
 Status Connect(const AscendString &remote_engine, int32_t timeout_in_millis = 1000)
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | remote_engine | Input | Unique identifier of the remote HIXL. |
-| timeout_in_millis | Input | Connection establishment timeout, in ms. Default: 1000. |
+| timeout_in_millis | Input | Timeout duration for connection establishment, in ms. Default value: 1000. |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter.
+- **PARAM\_INVALID**: Parameter error.
 - **TIMEOUT**: Connection establishment timed out.
-- **ALREADY\_CONNECTED**: Already connected.
-- Other values: Failure.
+- **ALREADY\_CONNECTED**: Duplicate connection establishment.
+- Other: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
 **Constraints**
 
-- Call this API after **Initialize** completes on both the Client and Server.
+- This API needs to be called after the **Initialize** API completes initialization on both the client and the server.
   <!-- npu="A3,910b" id15 -->
-- When **OPTION_LOCAL_COMM_RES** is empty or its **version** is **"1.0"** or **"1.2"**, connections use collective communication communicators, with a maximum of 512 communications. Excessive connections may cause memory OOM and degrade KV Cache transfer performance. This constraint applies to the following products:
+- When **OPTION_LOCAL_COMM_RES** is set to empty and version is "1.0" or "1.2", a connection is established using the communicator mode of collective communication. The maximum number of communicators allowed is 512. Creating too many connections poses risks of memory OOM and KV Cache transmission performance degradation. This constraint applies to the following models:
   <!-- npu="910b" id16 -->
   - Atlas A2 products
   <!-- end id16 -->
@@ -908,11 +927,11 @@ None
   - Atlas A3 products
   <!-- end id17 -->
   <!-- end id15 -->
-- When OPTION_LOCAL_COMM_RES has version "1.3" (recommended; requires HDK 25.5.0 or later and toolkit 9.1.0 or later), HixlCS is used to establish connections, with no limit on the number of connections by default. Use channel_pool.max_channel to limit connections initiated by the local endpoint as a client.
-- A timeout of at least 200ms is recommended.
-- Register all local and remote memory before calling this API. Memory registered after connection establishment does not support remote access.
+- When **OPTION_LOCAL_COMM_RES** is configured with version "1.3" (recommended, requiring an HDK version greater than or equal to 25.5.0 and a toolkit package version greater than or equal to 9.1.0), the HixlCS capability is used to establish a link. The number of links is unlimited by default, and **channel_pool.max_channel** can be used to restrict the number of actively established links when the local end acts as the client.
+- It is recommended to configure the timeout duration to 200 ms or above.
+- Before calling this API, all local and remote memory needs to be registered in advance. Otherwise, memory registered after connection establishment does not support remote access.
   <!-- npu="A3,910b" id18 -->
-- In containers, map **/etc/hccn.conf** into the container or ensure that **hccn_tool** exists under **/usr/local/Ascend/driver/tools**. If neither is possible, add its directory to **PATH**. In the example below, **hccn_tool_install_path** is that directory. This constraint applies to the following products:
+- In container scenarios, the "/etc/hccn.conf" file needs to be mapped inside the container, or hccn_tool needs to exist in the default path "/usr/local/Ascend/driver/tools". If neither condition is met, the user needs to configure the path where hccn_tool resides into PATH. The configuration example is as follows, where hccn_tool_install_path indicates the path where hccn_tool resides. This constraint applies to the following models:
   <!-- npu="910b" id19 -->
   - Atlas A2 products
   <!-- end id19 -->
@@ -921,12 +940,12 @@ None
   <!-- end id20 -->
 
   ```sh
-  export PATH=$PATH:${hccn_tool_install_path}
+  export PATH=$PATH:{hccn_tool_install_path}
   ```
   <!-- end id18 -->
 
 <!-- npu="A3,910b" id38 -->
-- For Device RoCE, use consistent Device RoCE address configurations throughout the communication cluster. Mixing IPv6-only nodes with IPv4/IPv6 dual-stack nodes is unsupported. This constraint applies to the following products:
+- For the device RoCE scenario, the device RoCE address configuration within the same communication cluster needs to be consistent. Mixing IPv6-only nodes with IPv4/IPv6 dual-stack nodes is not supported. This constraint applies to the following models:
   <!-- npu="910b" id39 -->
   - Atlas A2 products
   <!-- end id39 -->
@@ -936,11 +955,11 @@ None
 <!-- end id38 -->
 
 <!-- npu="A3,910b" id41 -->
-- For Device RoCE, HIXL obtains RoCE device IP addresses as follows:
-  - **IPv4 First**: Uses IPv4 when both IPv4 and IPv6 addresses exist.
-  - **IPv6 Fallback**: Uses IPv6 automatically when the device has no IPv4 address but has an IPv6 address.
-  - **No Additional Configuration**: No new options or explicit address family are required. HIXL obtains device IP addresses from **hccn.conf** or **hccn_tool** automatically.
-  This constraint applies to the following products:
+- For the device RoCE scenario, HIXL follows the following principles when obtaining the RoCE device IP address:
+  - **IPv4 priority**: When both IPv4 and IPv6 addresses exist, the IPv4 address is used with priority.
+  - **IPv6 fallback**: When the device has no IPv4 address but has an IPv6 address, the IPv6 address is used automatically.
+  - **No additional configuration required**: The user does not need to add configuration items or explicitly specify the address family. HIXL automatically obtains the device IP address from hccn.conf or hccn_tool.
+  This constraint applies to the following models:
   <!-- npu="910b" id42 -->
   - Atlas A2 products
   <!-- end id42 -->
@@ -949,13 +968,13 @@ None
   <!-- end id43 -->
 <!-- end id41 -->
 
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
+- This API needs to run on the same thread as **Initialize**. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where Initialize resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
 
 ## Disconnect
 
-**Description**
+**Function description**
 
-Disconnects from a remote HIXL.
+Tears down the link with the remote HIXL.
 
 **Prototype**
 
@@ -963,34 +982,34 @@ Disconnects from a remote HIXL.
 Status Disconnect(const AscendString &remote_engine, int32_t timeout_in_millis = 1000)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
 | remote_engine | Input | Unique identifier of the remote HIXL. |
-| timeout_in_millis | Input | Disconnection timeout, in ms. Default: 1000. |
+| timeout_in_millis | Input | Timeout duration for disconnection, in ms. Default value: 1000. |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter.
-- **NOT\_CONNECTED**: No connection to the peer.
-- Other values: Failure.
+- **PARAM\_INVALID**: Parameter error.
+- **NOT\_CONNECTED**: No connection has been created with the peer.
+- Other: Failure.
 
 **Constraints**
 
-- Call **Initialize** to complete initialization before calling this API.
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
+- Before calling this API, call the **Initialize** API first to complete initialization.
+- This API needs to run on the same thread as **Initialize**. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where **Initialize** resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
 
 ## ConnectAsync
 
-**Description**
+**Function description**
 
-Establishes a connection with a remote HIXL asynchronously.
+Performs asynchronous connection establishment with the remote HIXL.
 
 **Prototype**
 
@@ -998,41 +1017,41 @@ Establishes a connection with a remote HIXL asynchronously.
 Status ConnectAsync(const AscendString &remote_engine, int32_t timeout_in_millis = 1000)
 ```
 
-**Parameters**
+**Parameter description**
 
 | Parameter | Input/Output | Description |
 | --- | --- | --- |
 | remote_engine | Input | Unique identifier of the remote HIXL. |
-| timeout_in_millis | Input | Connection establishment timeout, in ms. Default: 1000. |
+| timeout_in_millis | Input | Timeout duration for connection establishment, in ms. Default value: 1000. |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
-- **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter (**timeout_in_millis <= 0**).
-- **RESOURCE\_EXHAUSTED**: Task queue full.
-- Other values: Failure.
+- **SUCCESS**: Success
+- **PARAM\_INVALID**: Parameter error (timeout_in_millis <= 0)
+- **RESOURCE\_EXHAUSTED**: Task queue is full
+- Other: Failure
 
-**Exception Handling**
+**Exception handling**
 
 None
 
 **Constraints**
 
-- This API inherits all constraints of the **Connect** API.
-- Configure the thread pool size and task queue length through the **Initialize** API of **Hixl**.
+- Inherits all constraints of the **Connect** API.
+- The thread pool thread count and task queue length are set through the **Initialize** API of HIXL.
 <br>- "GlobalResourceConfig": "{"connect_pool.thread_num":"2","connect_pool.task_queue_capacity":"256"}"
-- Do not mix **ConnectAsync/DisconnectAsync** with **Connect/Disconnect**.
-- Multiple tasks for the same **remote_engine** execute in submission order. Tasks for different **remote_engine** values may execute concurrently. The queried status is that of the most recently submitted task.
+- The **ConnectAsync**/**DisconnectAsync** APIs are not mixed with the **Connect**/**Disconnect** APIs.
+- When multiple tasks are delivered for the same **remote_engine**, they are executed in the order of delivery; tasks for different **remote_engine** values are allowed to execute concurrently. The obtained task status is the status of the most recently delivered task.
 
 ## DisconnectAsync
 
-**Description**
+**Function description**
 
-Disconnects from a remote HIXL asynchronously.
+Performs asynchronous disconnection with the remote HIXL.
 
 **Prototype**
 
@@ -1040,37 +1059,37 @@ Disconnects from a remote HIXL asynchronously.
 Status DisconnectAsync(const AscendString &remote_engine, int32_t timeout_in_millis = 1000)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
 | remote_engine | Input | Unique identifier of the remote HIXL. |
-| timeout_in_millis | Input | Disconnection timeout, in ms. Default: 1000. |
+| timeout_in_millis | Input | Timeout duration for disconnection, in ms. Default value: 1000. |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
-- **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter (**timeout_in_millis <= 0**).
-- **RESOURCE\_EXHAUSTED**: Task queue full.
-- Other values: Failure.
+- **SUCCESS**: Success
+- **PARAM\_INVALID**: Parameter error (timeout_in_millis <= 0)
+- **RESOURCE\_EXHAUSTED**: Task queue is full
+- Other: Failure
 
 **Constraints**
 
-- This API inherits all constraints of the **Disconnect** API.
-- Configure the thread pool size and task queue length through the **Initialize** API of **Hixl**.
+- Inherits all constraints of the **Disconnect** API.
+- The thread pool thread count and task queue length are set through the **Initialize** API of HIXL.
 <br>- "GlobalResourceConfig": "{"connect_pool.thread_num":"2","connect_pool.task_queue_capacity":"256"}"
-- Do not mix **ConnectAsync/DisconnectAsync** with **Connect/Disconnect**.
-- Multiple tasks for the same **remote_engine** execute in submission order. Tasks for different **remote_engine** values may execute concurrently. The queried status is that of the most recently submitted task.
+- The **ConnectAsync**/**DisconnectAsync** APIs are not mixed with the **Connect**/**Disconnect** APIs.
+- When multiple tasks are delivered for the same **remote_engine**, they are executed in the order of delivery; tasks for different **remote_engine** values are allowed to execute concurrently. The obtained task status is the status of the most recently delivered task.
 
-## GetAsyncConnectStatus (Querying a Specific Connection)
+## GetAsyncConnectStatus (Querying the Status of a Specified Connection)
 
-**Description**
+**Function description**
 
-Queries a specific asynchronous connection status.
+Obtains the status of a specified asynchronous connection.
 
 **Prototype**
 
@@ -1078,32 +1097,32 @@ Queries a specific asynchronous connection status.
 Status GetAsyncConnectStatus(const AscendString &remote_engine, AsyncConnectStatus &status)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
 | remote_engine | Input | Unique identifier of the remote HIXL. |
-| status | Output | Asynchronous connection status, with the following enum values.<br><br>- NOT_CONNECT: Not connected.<br>- CONNECT_PENDING: Connection establishment pending.<br>- CONNECTING: Connection establishment in progress.<br>- CONNECTED: Connection established.<br>- CONNECT_FAILED: Connection establishment failed.<br>- DISCONNECT_PENDING: Disconnection pending.<br>- DISCONNECTING: Disconnection in progress. |
+| status | Output | Asynchronous connection status. The enumeration values are as follows.<br><br>-  **NOT_CONNECT**: Not connected<br>-  **CONNECT_PENDING**: Connection establishment pending<br>-  **CONNECTING**: Connection establishment in progress<br>-  **CONNECTED**: Connection establishment succeeded<br>-  **CONNECT_FAILED**: Connection establishment failed<br>-  **DISCONNECT_PENDING**: Disconnection pending<br>-  **DISCONNECTING**: Disconnection in progress |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
-- **SUCCESS**: Success.
-- Other values: Failure.
+- **SUCCESS**: Success
+- Other: Failure
 
 **Constraints**
 
-- Call **Initialize** to complete initialization before calling this API.
-- The return value indicates only whether the API call succeeded. The output parameter indicates the asynchronous connection/disconnection task status.
+- Before calling this API, call the **Initialize** API first to complete initialization.
+- The API return value only indicates whether the API call is successful. The asynchronous connection establishment/disconnection task status is indicated by an output parameter.
 
-## GetAsyncConnectStatus (Querying All Connection Statuses)<a id="getasyncconnectstatus-querying-all-connections"></a>
+## GetAsyncConnectStatus (Querying All Link Status)
 
-**Description**
+**Function description**
 
-Queries all asynchronous connection statuses.
+Obtains all asynchronous connection statuses.
 
 **Prototype**
 
@@ -1111,31 +1130,31 @@ Queries all asynchronous connection statuses.
 Status GetAsyncConnectStatus(std::map<AscendString, AsyncConnectStatus> &statuses)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
-| statuses | Output | Asynchronous connection status, with the following enum values.<br><br>- NOT_CONNECT: Not connected.<br>- CONNECT_PENDING: Connection establishment pending.<br>- CONNECTING: Connection establishment in progress.<br>- CONNECTED: Connection established.<br>- CONNECT_FAILED: Connection establishment failed.<br>- DISCONNECT_PENDING: Disconnection pending.<br>- DISCONNECTING: Disconnection in progress. |
+| statuses | Output | Asynchronous connection status. The enumerated values are as follows.<br><br>-  **NOT_CONNECT**: Not connected.<br>-  **CONNECT_PENDING**: Connection establishment pending.<br>-  **CONNECTING**: Connection establishment in progress.<br>-  **CONNECTED**: Connection established successfully.<br>-  **CONNECT_FAILED**: Connection establishment failed.<br>-  **DISCONNECT_PENDING**: Disconnection pending.<br>-  **DISCONNECTING**: Disconnection in progress. |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- Other values: Failure.
+- Other: Failure.
 
 **Constraints**
 
-- Call **Initialize** to complete initialization before calling this API.
-- The return value indicates only whether the API call succeeded. The output parameter indicates the asynchronous connection/disconnection task status.
+- Before calling this API, call the **Initialize** API first to complete initialization.
+- The API returns only indicate whether the API call is successful. The asynchronous link establishment/disconnection task status is indicated by an output parameter.
 
 ## TransferSync
 
-**Description**
+**Function description**
 
-Transfers memory with a remote HIXL.
+Performs memory transfer with the remote HIXL.
 
 **Prototype**
 
@@ -1146,32 +1165,32 @@ Status TransferSync(const AscendString &remote_engine,
                     int32_t timeout_in_millis = 1000)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
 | remote_engine | Input | Unique identifier of the remote HIXL. |
-| operation | Input | Reads remote memory into local memory or writes local memory to remote memory. |
+| operation | Input | Reads remote memory to local memory or writes local memory to remote memory. |
 | op_descs | Input | Local and remote addresses for batch operations. |
-| timeout_in_millis | Input | Transfer timeout, in ms. Default: 1000. |
+| timeout_in_millis | Input | Timeout duration of the transmission, in ms. Default value: 1000. |
 
-**Example**
+**Examples**
 
-See [Running the Examples](../../../../examples/cpp/README.md).
+See [Sample Running](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter.
-- **NOT\_CONNECTED**: No connection to the peer.
-- **TIMEOUT**: Transfer timed out.
-- **RESOURCE_EXHAUSTED**: Resources exhausted.
-- Other values: Failure.
+- **PARAM\_INVALID**: Parameter error.
+- **NOT\_CONNECTED**: No connection has been created with the peer.
+- **TIMEOUT**: Transmission timeout.
+- **RESOURCE_EXHAUSTED**: Resource exhausted.
+- Other: Failure.
 
 **Constraints**
 
   <!-- npu="A3,910b" id21 -->
-- Before calling this API, call **Connect** to establish a connection or enable the connection pool during HIXL initialization through **OPTION_GLOBAL_RESOURCE_CONFIG** in **options**. This constraint applies to the following products:
+- Before calling this API, call the **Connect** API first to establish a connection with the peer, or enable the link pool mechanism during HIXL initialization (enabled by configuring the **OPTION_GLOBAL_RESOURCE_CONFIG** parameter in options). The models that support this constraint are as follows:
   <!-- npu="910b" id22 -->
   - Atlas A2 products
   <!-- end id22 -->
@@ -1179,9 +1198,9 @@ See [Running the Examples](../../../../examples/cpp/README.md).
   - Atlas A3 products
   <!-- end id23 -->
   <!-- end id21 -->
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
+- This API needs to run on the same thread as **Initialize**. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where **Initialize** resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
   <!-- npu="A3,910b" id24 -->
-- The staging memory pool is enabled by default. With it enabled, a staging transfer is used if either local or remote memory in **op\_desc** is unregistered. Unregistered memory is treated as Host memory; ensure that its address is valid. This constraint applies to the following products:
+- The relay memory pool is enabled by default. When the relay memory pool is enabled, if either the local memory or the remote memory in **op\_desc** is not registered, the relay transmission mode is determined to be used, and the unregistered memory is determined to be host memory. You must ensure that the address is valid. The models that support this constraint are as follows:
   <!-- npu="910b" id25 -->
   - Atlas A2 products
   <!-- end id25 -->
@@ -1190,7 +1209,7 @@ See [Running the Examples](../../../../examples/cpp/README.md).
   <!-- end id26 -->
   <!-- end id24 -->
   <!-- npu="A3,910b" id27 -->
-- In staging mode, all **op\_desc** entries must use the same transfer type, for example, writing local Host memory to remote Host memory. This constraint applies to the following products:
+- In relay transmission mode, the transmission types of all **op\_desc** must be the same. For example, all **op\_desc** write from local host memory to remote host memory. The models that support this constraint are as follows:
   <!-- npu="910b" id28 -->
   - Atlas A2 products
   <!-- end id28 -->
@@ -1199,11 +1218,11 @@ See [Running the Examples](../../../../examples/cpp/README.md).
   <!-- end id29 -->
   <!-- end id27 -->
   <!-- npu="A3" id30 -->
-- In Fabric Mem transfer mode, all op_descs must have the same transfer type. The system determines the transfer direction from the memory type of the first op_desc. This constraint applies to the following products:
+- In Fabric Mem transmission mode, the transmission types of all **op_descs** must be the same. The system determines the transmission direction based on the memory type of the first **op_desc**. The models that support this constraint are as follows:
   - Atlas A3 products
   <!-- end id30 -->
   <!-- npu="A3,910b" id81 -->
-- When Fabric Mem mode is disabled, the transfer directions supported by direct HCCS transfers depend on the chip model. Atlas A2 products support only D2rD and rD2D; Atlas A3 products support D2rD, rD2D, H2rD, and rD2H. Direct HCCS transfers do not support D2rH, rH2D, H2rH, or rH2H. To use HCCS for D2rH or rH2D transfers on Atlas A3 products, enable Fabric Mem mode (see [EnableUseFabricMem](#option_enable_use_fabric_mem)). For measured bandwidth in each direction for each protocol, see [Communication Performance Data](../../../../benchmarks/performance.md). This constraint applies to the following products:
+- When Fabric Mem mode is not enabled, the transmission direction supported by direct protocol transmission through the HCCS protocol depends on the chip model: Atlas A2 products support only the D2rD and rD2D directions; Atlas A3 products support the D2rD, rD2D, H2rD, and rD2H directions. The D2rH, rH2D, H2rH, and rH2H directions do not support HCCS direct transmission. To use HCCS for D2rH and rH2D transmission, Atlas A3 products can enable Fabric Mem mode (see [EnableUseFabricMem](#option_enable_use_fabric_mem)). For measured bandwidth of each protocol in different directions, see [Communication Performance Data](../../../../benchmarks/performance.md). The models that support this constraint are as follows:
   <!-- npu="910b" id82 -->
   - Atlas A2 products
   <!-- end id82 -->
@@ -1214,9 +1233,9 @@ See [Running the Examples](../../../../examples/cpp/README.md).
 
 ## TransferAsync
 
-**Description**
+**Function description**
 
-Performs batch asynchronous memory transfers with a remote HIXL.
+Performs batch asynchronous memory transfer with the remote HIXL.
 
 **Prototype**
 
@@ -1228,36 +1247,36 @@ Performs batch asynchronous memory transfers with a remote HIXL.
                        TransferReq &req)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
 | remote_engine | Input | Unique identifier of the remote HIXL. |
-| operation | Input | Reads remote memory into local memory or writes local memory to remote memory. |
+| operation | Input | Reads remote memory to the local end or writes local memory to the remote end. |
 | op_descs | Input | Local and remote addresses for batch operations. |
-| optional_args | Input | Optional parameters. **user_data** is recorded with the request and returned unchanged in **TransferResult.user_data** by the batch **GetTransferStatus** API. |
-| req | Output | Request handle used to query transfer request status. |
+| optional_args | Input | Optional parameter. **user_data** is registered with the request and returned as-is in **TransferResult.user_data** of the batch **GetTransferStatus**. |
+| req | Output | Request handle used to query the request status of the transmission. |
 
-**Example**
+**Examples**
 
 ```cpp
-  //Initialize the client and server engines and establish a connection.
+  // Initialize the client and server engines and complete the connection.
   client_engine.TransferAsync(remote_engine, operation, op_descs, optional_args, req);
 ```
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **NOT\_CONNECTED**: No connection to the peer.
+- **NOT\_CONNECTED**: No connection has been created with the peer.
 - **RESOURCE_EXHAUSTED**: Resources exhausted.
-- Other values: Failure.
+- Other: Failure.
 
 **Constraints**
 
-- The following constraints apply before calling this API:
-  - Call **Connect** to establish a connection with the peer first.
+- Before calling this API, the following constraints apply:
+  - Need to call the **Connect** API first to complete connection establishment with the peer.
   <!-- npu="A3,910b" id31 -->
-  - Alternatively, enable the connection pool during HIXL initialization by configuring **OPTION_GLOBAL_RESOURCE_CONFIG** in **options**. This constraint applies to the following products:
+  - Or the link pool mechanism is enabled during HIXL initialization (enabled by configuring the **OPTION_GLOBAL_RESOURCE_CONFIG** parameter in options). The models supported by this constraint are as follows:
     <!-- npu="910b" id32 -->
     - Atlas A2 products
     <!-- end id32 -->
@@ -1265,14 +1284,14 @@ Performs batch asynchronous memory transfers with a remote HIXL.
     - Atlas A3 products
     <!-- end id33 -->
   <!-- end id31 -->
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
-- Currently, asynchronous transfers support only direct transfers. Staging transfers are unsupported. Direct transfer is the default.
+- This API needs to run on the same thread as **Initialize**. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where **Initialize** resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
+- Currently, asynchronous transmission supports only direct transmission, not relay transmission, and direct transmission is used by default.
   <!-- npu="A3" id34 -->
-- In Fabric Mem transfer mode, all op_descs must have the same transfer type. The system determines the transfer direction from the memory type of the first op_desc. This constraint applies to the following products:
+- In Fabric Mem transmission mode, all **op_descs** must have the same transmission type, and the system determines the transmission direction based on the memory type of the first **op_desc**. The models supported by this constraint are as follows:
   - Atlas A3 products
   <!-- end id34 -->
   <!-- npu="A3,910b" id84 -->
-- When Fabric Mem mode is disabled, the transfer directions supported by direct HCCS transfers depend on the chip model. Atlas A2 products support only D2rD and rD2D; Atlas A3 products support D2rD, rD2D, H2rD, and rD2H. Direct HCCS transfers do not support D2rH, rH2D, H2rH, or rH2H. To use HCCS for D2rH or rH2D transfers on Atlas A3 products, enable Fabric Mem mode (see [EnableUseFabricMem](#option_enable_use_fabric_mem)). For measured bandwidth in each direction for each protocol, see [Communication Performance Data](../../../../benchmarks/performance.md). This constraint applies to the following products:
+- When Fabric Mem mode is not enabled, the transmission direction supported by direct protocol transmission over the HCCS protocol depends on the chip model: Atlas A2 products support only the D2rD and rD2D directions; Atlas A3 products support the D2rD, rD2D, H2rD, and rD2H directions. The D2rH, rH2D, H2rH, and rH2H directions do not support HCCS direct transmission. To use HCCS for D2rH and rH2D transmission, Atlas A3 products can enable Fabric Mem mode (see [EnableUseFabricMem](#option_enable_use_fabric_mem)). For measured bandwidth of each protocol in different directions, see [Communication Performance Data](../../../../benchmarks/performance.md). The models supported by this constraint are as follows:
   <!-- npu="910b" id85 -->
   - Atlas A2 products
   <!-- end id85 -->
@@ -1281,11 +1300,11 @@ Performs batch asynchronous memory transfers with a remote HIXL.
   <!-- end id86 -->
 <!-- end id84 -->
 
-## GetTransferStatus (Querying a Specific Transfer Request)
+## GetTransferStatus (Query a Specified Transfer Request)
 
-**Description**
+**Function description**
 
-Queries the status of an asynchronous memory transfer.
+Obtains the status of asynchronous memory transfer.
 
 **Prototype**
 
@@ -1293,43 +1312,43 @@ Queries the status of an asynchronous memory transfer.
   Status GetTransferStatus(const TransferReq &req, TransferStatus &status)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
-| req | Input | Request handle generated by **TransferAsync**. |
-| status | Output | Transfer status, with the following enum values.<br><br>- WAITING<br>- COMPLETED<br>- TIMEOUT (currently unsupported)<br>- FAILED |
+| req | Input | Request handle generated by calling **TransferAsync**. |
+| status | Output | Transmission status. The enumeration values are as follows.<br><br>-  WAITING<br>-  COMPLETED<br>-  TIMEOUT (not supported yet)<br>-  FAILED |
 
-**Example**
+**Examples**
 
 ```cpp
-  //Initialize the client and server engines and establish a connection.
+  // Initialize the client and server engines and complete the connection.
   Status transfer_status = client_engine.TransferAsync(remote_engine, operation, op_descs, optional_args, req);
-  //req is the output of TransferAsync(). Use this request handle to query the transfer status.
+  // req is the output value of TransferAsync(). Use this request handle to query the transmission status.
   Status query_status = client_engine.GetTransferStatus(req, status);
-  //Check the transfer status to determine whether the transfer is complete.
+  // Check the transmission status to determine whether the transmission is complete.
   ...
 ```
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter.
-- **NOT\_CONNECTED**: No connection to the peer.
-- Other values: Failure.
+- **PARAM\_INVALID**: Parameter error.
+- **NOT\_CONNECTED**: No connection has been created with the peer.
+- Other: Failure.
 
 **Constraints**
 
-- Call **Connect** to establish a connection with the peer before calling this API.
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
-- After calling **TransferAsync**, use this API to query the request status. If the status is **COMPLETED** or **FAILED**, related resources are released and the request cannot be queried again.
-- For asynchronous transfers, determine timeouts in your application. If a task times out, call **Disconnect** to destroy the connection and clean up related resources.
+- Before calling this API, call the **Connect** API first to complete connection establishment with the peer.
+- This API needs to run on the same thread as **Initialize**. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where Initialize resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
+- After calling the **TransferAsync** API to perform asynchronous transmission, use this API to query the corresponding request status. If the queried status is **COMPLETED** or **FAILED**, related resources are released. In this scenario, querying again is not supported.
+- During asynchronous transmission, the user determines whether a timeout has occurred. If the user determines that the task has timed out, call the **Disconnect** API to destroy the link and clean up related resources.
 
-## GetTransferStatus (Querying All Transfer Requests)
+## GetTransferStatus (Querying All Transmission Requests)
 
-**Description**
+**Function description**
 
-Queries the status of all asynchronous memory transfers.
+Obtains the status of all asynchronous memory transfers.
 
 **Prototype**
 
@@ -1337,44 +1356,44 @@ Queries the status of all asynchronous memory transfers.
   Status GetTransferStatus(const GetTransferStatusArgs &args, std::vector<TransferResult> &results)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
-| args | Input | Parameters for querying all asynchronous transfer request statuses. |
-| results | Output | Statuses of all asynchronous transfer requests. |
+| args | Input | Parameters for obtaining the status of all asynchronous transmission requests. |
+| results | Output | Status of all asynchronous transmission requests. |
 
-**Example**
+**Examples**
 
 ```cpp
-  //Initialize the client and server engines and establish a connection.
+  // Initialize the client and server engines and complete the connection.
   Status transfer_status = client_engine.TransferAsync(remote_engine, operation, op_descs, optional_args, req);
-  //req is the output of TransferAsync(). Use this request handle to query the transfer status.
+  // req is the output value of TransferAsync(). Use this request handle to query the transmission status.
   GetTransferStatusArgs args = { .max_query_count = 4, .skip_waiting = true };
   std::vector<TransferResult> results;
   Status query_status = client_engine.GetTransferStatus(args, results);
-  //Check the transfer status to determine whether the transfer is complete.
+  // Check the transmission status to determine whether the transmission is complete.
   ...
 ```
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **UNSUPPORTED**: Querying through this API is unsupported unless the **options** for Hixl initialization set **LocalCommRes.version** to **1.3** or **GlobalResourceConfig.comm_resource_config.protocol_desc** includes **uboe:device** or **ub_rtp:device**.
-- Other values: Failure.
+- **UNSUPPORTED**: When the options used for HIXL initialization do not configure **LocalCommRes** with version 1.3 and do not configure **GlobalResourceConfig** with **comm_resource_config.protocol_desc** containing **uboe:device** or **ub_rtp:device**, querying through this API is not supported.
+- Other: Failure.
 
 **Constraints**
 
-- Call **Connect** to establish a connection with the peer before calling this API.
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
-- After calling **TransferAsync**, use this API to query all request statuses. If a request is **COMPLETED** or **FAILED**, its resources are released and subsequent queries no longer return that request.
-- For asynchronous transfers, determine timeouts in your application. If a task times out, it is recommended that you call **Disconnect** to destroy the connection and clean up related resources.
+- Before calling this API, call the **Connect** API first to complete connection establishment with the peer.
+- This API needs to run on the same thread as **Initialize**. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where **Initialize** resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
+- After calling the **TransferAsync** API to perform asynchronous transmission, use this API to query the status of all requests. If the status of a request is **COMPLETED** or **FAILED**, the related resources are released. In this scenario, querying again no longer returns the status of that request.
+- During asynchronous transmission, the user determines whether a timeout has occurred. If the user determines that the task has timed out, it is recommended to call the **Disconnect** API to destroy the link and clean up related resources.
 
 ## SendNotify
 
-**Description**
+**Function description**
 
-Sends a Notify message to a remote engine.
+Sends Notify information to the remote engine.
 
 **Prototype**
 
@@ -1384,44 +1403,44 @@ Sends a Notify message to a remote engine.
                     int32_t timeout_in_millis = 1000)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
-| remote_engine | Input | Unique identifier of the remote **Hixl**. |
-| notify | Input | Notify content to send. Both **notify_msg** and **name** have a maximum length of 1024 bytes, measured in storage bytes by **AscendString.GetLength()**. The character count of a multibyte encoding is not this length. |
-| timeout_in_millis | Input | Send timeout, in ms. Default: 1000. |
+| remote_engine | Input | Unique identifier of the remote HIXL. |
+| notify | Input | Notify content to be sent. The upper limit of both notify_msg and name in the content is 1024 bytes, measured by AscendString.GetLength() in stored bytes. The number of characters in a multi-byte encoding is not equal to this length. |
+| timeout_in_millis | Input | Transmission timeout duration, in ms. Default value: 1000. |
 
-**Example**
+**Examples**
 
 ```cpp
-// client_engine has been initialized and connected to remote_engine.
+// client_engine has completed initialization and established a connection with remote_engine.
 NotifyDesc notify;
 notify.name = AscendString("cache_ready");
 notify.notify_msg = AscendString("block_0");
 Status ret = client_engine.SendNotify(remote_engine, notify, 1000);
 if (ret != SUCCESS) {
-  // Handle the send failure.
+  // Handle the transmission failure.
 }
 ```
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- **PARAM\_INVALID**: Invalid parameter (**timeout_in_millis <= 0**, or **notify.name/notify_msg** exceeds 1024 bytes).
-- Other values: Failure.
+- **PARAM\_INVALID**: Parameter error (timeout_in_millis <= 0, or the length of notify.name/notify_msg exceeds 1024).
+- Other: Failure.
 
 **Constraints**
 
-- Call **Connect** to establish a connection with the peer before calling this API.
-- Run this API in the same thread as **Initialize**. To call it in another thread, call **aclrtGetCurrentContext** in the thread running **Initialize** to obtain the context, then call **aclrtSetCurrentContext** in the new thread to set the context.
-- Each connection supports up to 4096 Notify messages. Ensure that the remote **Hixl** promptly calls **GetNotifies** to consume them, preventing send failures caused by reaching the limit.
+- Before calling this API, call the **Connect** API first to complete connection establishment with the peer.
+- This API needs to run on the same thread as **Initialize**. If you need to switch threads to call this API, call "aclrtGetCurrentContext" on the thread where **Initialize** resides to obtain the context, and call "aclrtSetCurrentContext" on the new thread to set the context.
+- A maximum of 4096 Notify messages can exist in each link. Ensure that the remote HIXL calls the **GetNotifies** API in a timely manner to consume Notify messages, preventing the upper limit from being reached and causing transmission failure.
 
 ## GetNotifies
 
-**Description**
+**Function description**
 
-Obtains Notify messages received by all Servers in the current **Hixl** and clears the received messages.
+Obtains all Notify information received by all servers in the current Hixl and clears the received information.
 
 **Prototype**
 
@@ -1429,26 +1448,26 @@ Obtains Notify messages received by all Servers in the current **Hixl** and clea
   Status GetNotifies(std::vector<NotifyDesc> &notifies)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
-| notifies | Output | Vector for storing notify messages. |
+| notifies | Output | Vector that stores the notify information. |
 
-**Example**
+**Examples**
 
 ```cpp
 std::vector<NotifyDesc> notifies;
 Status ret = server_engine.GetNotifies(notifies);
 if (ret != SUCCESS) {
-  // Handle the retrieval failure.
+  // Process the obtain failure.
 }
 ```
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Success.
-- Other values: Failure.
+- Other: Failure.
 
 **Constraints**
 
@@ -1456,9 +1475,9 @@ None
 
 ## GetCapability
 
-**Description**
+**Function description**
 
-Queries library capabilities. The upper layer can call this API before **Initialize** to detect whether the current **Hixl** library supports capabilities such as Auto Connect and Client/Server communication, avoiding hard-coded defaults or incompatibility with older **.so** files.
+Queries the library capability features. The upper layer can call this API before Initialize to detect whether the current Hixl library supports specific capabilities (such as Auto Connect and Client/Server communication), avoiding hard-coded default values or incompatibility with older .so versions.
 
 **Prototype**
 
@@ -1466,14 +1485,14 @@ Queries library capabilities. The upper layer can call this API before **Initial
 static Status GetCapability(FeatureType feature_type, int32_t &value)
 ```
 
-**Parameters**
+**Parameter description**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value Description |
 | --- | --- | --- |
-| feature_type | Input | Capability type. For values, see **FeatureType**. |
-| value | Output | Capability support status. **1** means supported (**FEATURE_SUPPORTED**); **0** means unsupported (**FEATURE_NOT_SUPPORTED**). |
+| feature_type | Input | Feature type. For the value, see FeatureType. |
+| value | Output | Feature support status. **1** indicates supported (**FEATURE_SUPPORTED**), and **0** indicates not supported (**FEATURE_NOT_SUPPORTED**). |
 
-**Example**
+**Examples**
 
 ```cpp
 int32_t value = FEATURE_NOT_SUPPORTED;
@@ -1484,12 +1503,12 @@ if (ret != SUCCESS) {
 bool supports_auto_connect = (value == FEATURE_SUPPORTED);
 ```
 
-**Return Value**
+**Return value**
 
-- **SUCCESS**: Success. For unknown or unsupported capability types, `value` is `FEATURE_NOT_SUPPORTED`.
-- **PARAM_INVALID**: Invalid parameter (**feature_type** is negative).
+- **SUCCESS**: Success. For an unknown or unsupported feature type, `value` is `FEATURE_NOT_SUPPORTED`.
+- **PARAM_INVALID**: Invalid parameter (feature_type is a negative number).
 
 **Constraints**
 
 - This API can be called without calling **Initialize**.
-- Static method independent of a **Hixl** instance.
+- Static method that does not depend on a HIXL instance.

@@ -1,6 +1,6 @@
 # Quick Start
 
-<!-- md-trans-meta sourceCommit=df3b14504e1aa05d42a2e7708d83c859f02821d5 translatedAt=2026-11-19T01:01:42.861Z pushedAt=2026-11-19T01:04:51.894Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:20:33.909Z pushedAt=2026-12-17T02:06:41.175Z nl=2 -->
 
 ## Overall Development Process
 
@@ -9,7 +9,7 @@
 For the following descriptions, inference frameworks are abstracted into these modules:
 
 - Resource initialization module.
-- KV Cache management module, including memory creation, allocation (PA scenarios), and destruction.
+- KV Cache management module. It includes the creation, allocation (PA scenario), and destruction of KV Cache memory.
 - Model inference module.
 - Resource release module.
 
@@ -37,7 +37,7 @@ The following products are supported:
 - Ascend 950PR&950DT products use UB within a supernode and RoCE between supernodes.
 <!-- end id3 -->
 
-Install the driver, firmware, and CANN following [CANN Software Installation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum).
+Install the driver, firmware, and CANN software by referring to [CANN Software Installation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/930/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum).
 
 In heterogeneous scenarios, the receiver and sender must use the same MTU (maximum transmission unit) configuration. For details on querying and configuring the MTU, see [HCCN Tool API Reference](https://support.huawei.com/enterprise/en/ascend-computing/ascend-hdk-pid-252764743?category=developer-documents&subcategory=interface-reference).
 
@@ -50,7 +50,7 @@ Use `hccn_tool` to query Device IP addresses and test inter-device connectivity.
 |hccn_tool [-i %d] -ip -inet6 -g|Queries the IPv6 address and subnet mask. `-i` specifies the Device. Example: `hccn_tool -i 0 -ip -inet6 -g`.|
 |hccn_tool [-i %d] -ping -g [address %s ]|Queries ping results from a Device to a destination. `-i` specifies a Device on the current server, and `address` specifies the destination. Example: `hccn_tool -i 0 -ping -g address 192.168.2.1`.|
 
-The following environment variables are also used. See [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).
+The following environment variables are also involved when using this document. For details, see [HCCL Environment Variables](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/hccl_env/README.md).
 
 |Name|Scenarios|
 |--|--|
@@ -70,9 +70,9 @@ On-demand compilation requires the following dependencies (needed only on the fi
 |System cmake|Install with `apt install cmake` or `yum install cmake` (cmake installed through pip does not work).|
 |C++ compiler and make|Install with `apt install build-essential` or `yum install gcc-c++ make`. If missing, the cmake configure/build stage reports an error; install the dependencies indicated by the error message.|
 |Python development headers|Install with `apt install python3-dev` or `yum install python3-devel`.|
-|pybind11 (pip package, version 2.13.6 or later)|Install with `python -m pip install "pybind11>=2.13.6"`.|
+|pybind11 (pip package, version 2.13.6 or later)|Run `python -m pip install "pybind11>=2.13.6"` to install it.|
 
-The HIXL software package must also be installed with the corresponding CANN environment, which provides the public `hixl` headers and runtime libraries.
+In addition, the HIXL software package must be installed (including the matching CANN environment, which provides the `hixl` public header file and runtime library).
 
 Compiled output cache location: If the package directory is writable, output is written back to `site-packages/hixl/` and automatically invalidated and rebuilt when the package is upgraded. With `--pylocal y` installation, the upgrade/uninstall scripts automatically remove the output written back, metadata, and files left by the old package. For user-managed installations such as the default `pip --user`, files may remain after uninstalling, as is customary in the Python ecosystem (like `__pycache__`); you can manually delete the `hixl` directory. If the package directory is read-only, output is cached in `~/.cache/cann/hixl/`. This cache is automatically removed when the run package is upgraded or uninstalled. You can also manually delete the entire cache directory; the next import automatically recompiles the extension.
 

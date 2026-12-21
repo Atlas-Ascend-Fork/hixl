@@ -1,6 +1,6 @@
 # Appendices
 
-<!-- md-trans-meta sourceCommit=03e9ed73888114c36d552c09b173ef2aade11561 translatedAt=2026-10-27T01:31:10.180Z pushedAt=2026-10-27T02:46:32.646Z nl=2 -->
+<!-- md-trans-meta sourceCommit=fe688dc56fd3d46b45da4bf0e479857ea60cbc75 translatedAt=2026-12-07T10:19:27.654Z pushedAt=2026-12-17T02:06:41.173Z nl=2 -->
 
 ## Basic Concepts
 
@@ -17,14 +17,14 @@
 |Request|A user question processed through Prefill and Decode to produce an answer. This complete process is a request.|
 |role|LLM-DataDist application role: Prefill or Decoder.|
 |cluster_id|Cluster identifier of LLM-DataDist. Decode primarily uses `cluster_id` to locate the connection and the corresponding request's KV Cache on Prefill. When model partitions are deployed on different Devices, supported symmetric PD partitioning uses the same `cluster_id` across model partitions.|
-|Dynamic Cluster Scaling|Dynamically adjusts cluster count and the PD cluster ratio based on workload, saving resources at low load and increasing throughput at high load.|
+|Cluster dynamic scaling|Dynamically adjusts the number of clusters and the PD cluster ratio based on service load, thereby saving resources during idle periods and improving throughput during busy periods.|
 |D2D Transfer|Transfers data from Device to Device.|
 |D2H Transfer|Transfers data from Device to Host.|
 |H2D Transfer|Transfers data from Host to Device.|
 |D2RH|Transfers data from Device to remote Host.|
 |RH2D|Transfers data from remote Host to Device.|
-|TTFT|Time To First Token, an LLM inference metric measuring latency from input to the first output token. For a batch of users entering the system, it is the time to complete Prefill and produce the first character.|
-|TBT|Time Between Tokens, the duration of each decoding step. Measures the interval between generated characters during online processing, reflecting generation smoothness.|
+|TTFT|Time To First Token, a metric of LLM inference. It refers to the latency from input to the output of the first token, that is, the time required for a batch of users to complete the Prefill phase after entering the inference system. It is also the response latency for the system to generate the first character.|
+|TBT|Time Between Tokens, the latency between tokens, which refers to the duration required for each decoding step. It reflects the interval between generating each character during the online processing of a large language model system, that is, how smoothly the generation process proceeds.|
 |Continuous Batching|Continuous batching improves large-model inference efficiency by grouping multiple requests into a batch, increasing inference speed and throughput. It minimizes idle time to maximize computing resource utilization.|
 |One-Sided Connection Establishment|The Client initiates a connection to the Server.|
 |Two-Sided Connection Establishment|All LLM-DataDist instances may initiate connections simultaneously.|
@@ -46,7 +46,7 @@ From an implementation perspective, LLM inference consists of Prefill and repeat
 
 ![260109142618323](figures/260109142618323.png)
 
-In actual deep learning model deployment, PD disaggregation deploys Prefill and Decode on clusters with different specifications and architectures because of their different computation and communication characteristics, improving performance and resource utilization. Together with service-level task scheduling, continuous batching maximizes Decode batch concurrency and compute utilization while meeting TTFT and TBT requirements.
+In actual deep learning model deployment, the Prefill and Decode phases differ in their computation and communication characteristics. To improve performance and resource utilization efficiency, the PD separation deployment solution deploys Prefill and Decode on clusters of different specifications and architectures. Combined with task scheduling at the service layer, and on the premise of meeting the TTFT and TBT metrics, the continuous batching mechanism is used to maximize the batch concurrency of the Decode phase, thereby improving computing power utilization.
 
 As shown below, Prefill and Decode execute independently, allowing the system to provide stable TBT.
 

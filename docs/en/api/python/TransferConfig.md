@@ -1,6 +1,6 @@
 # TransferConfig
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.604Z pushedAt=2026-10-27T02:46:32.473Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:35:24.402Z pushedAt=2026-12-18T03:40:57.993Z nl=2 -->
 
 ## Applicable Products
 
@@ -18,7 +18,7 @@
 Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
 <!-- end id4 -->
 
-## Description
+## Function Description
 
 Constructs **TransferConfig**.
 
@@ -30,7 +30,7 @@ __init__(dst_cluster_id: int, dst_addrs: List[int], src_layer_range: Optional[ra
 
 ## Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | dst_cluster_id | int | **cluster_id** of the instance containing the destination Cache. |
 | dst_addrs | List[int] | Memory addresses of destination Cache tensors. For a non-PA destination Cache with **batch_index** other than 0, offset **dst_addrs** to the actual addresses. |

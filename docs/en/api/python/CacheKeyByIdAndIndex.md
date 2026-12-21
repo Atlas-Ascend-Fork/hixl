@@ -1,6 +1,6 @@
 # CacheKeyByIdAndIndex
 
-<!-- md-trans-meta sourceCommit=6629c88eeb37cb5c42eb0fa4134dddd4d9208cd4 translatedAt=2026-10-21T07:15:41.587Z pushedAt=2026-10-27T02:46:32.212Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:26:01.354Z pushedAt=2026-12-18T03:40:57.982Z nl=2 -->
 
 ## Applicable Products
 
@@ -18,7 +18,7 @@
 Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 Box heterogeneous components are supported.
 <!-- end id4 -->
 
-## Description
+## Function Description
 
 Constructs **CacheKeyByIdAndIndex**, typically used as a parameter type in **CacheManager.pull\_cache** and **push\_cache**.
 
@@ -30,7 +30,7 @@ __init__(cluster_id: int, cache_id: int, batch_index: int = 0)
 
 ## Parameters
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | cluster_id | int | Cluster ID of the node containing the cache. |
 | cache_id | int | Cache ID associated with the cache. |

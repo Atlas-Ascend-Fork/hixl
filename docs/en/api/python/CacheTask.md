@@ -1,6 +1,6 @@
 # CacheTask
 
-<!-- md-trans-meta sourceCommit=d73359f2030a4b67c287bfa81e9552a5c19cb429 translatedAt=2026-11-19T01:01:42.809Z pushedAt=2026-11-19T01:04:51.605Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:27:09.676Z pushedAt=2026-12-18T03:40:57.983Z nl=2 -->
 
 ## Applicable Products
 
@@ -24,7 +24,7 @@ Constructs **CacheTask**, returned by **CacheManager.transfer**, representing an
 
 ## synchronize
 
-**Description**
+**Function description**
 
 Waits for all layers to finish transferring and obtains the overall result.
 
@@ -36,7 +36,7 @@ synchronize(timeout_in_millis: Optional[int] = None) -> LLMStatusCode
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | timeout_in_millis | Optional[int] | Wait timeout, in milliseconds. Default: **None** (no timeout). |
 
@@ -46,7 +46,7 @@ synchronize(timeout_in_millis: Optional[int] = None) -> LLMStatusCode
 ret = cache_task.synchronize()
 ```
 
-**Return Value**
+**Return value**
 
 Normally returns an **LLMStatusCode** value.
 
@@ -58,7 +58,7 @@ None
 
 ## get\_results
 
-**Description**
+**Function description**
 
 Waits for all layers to finish transferring and obtains the execution result for each **TransferConfig**.
 
@@ -72,7 +72,7 @@ Elements in the returned result list may be None. For the specific conditions, s
 
 **Parameters**
 
-| Parameter | Data Type | Values |
+| Parameter | Data Type | Value |
 | --- | --- | --- |
 | timeout_in_millis | Optional[int] | Wait timeout, in milliseconds. Default: **None** (no timeout). |
 
@@ -82,7 +82,7 @@ Elements in the returned result list may be None. For the specific conditions, s
 rets = cache_task.get_results()
 ```
 
-**Return Value**
+**Return value**
 
 Returns a list of results corresponding to each TransferConfig. Each element is an LLMStatusCode or None. Check whether an element is None before reading its status code.
 

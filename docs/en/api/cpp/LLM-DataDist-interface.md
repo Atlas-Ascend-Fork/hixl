@@ -1,6 +1,6 @@
 # LLM-DataDist APIs
 
-<!-- md-trans-meta sourceCommit=53e9e702fa1264d5a079c2b9f93d0655b9d4c290 translatedAt=2026-11-19T01:01:42.801Z pushedAt=2026-11-19T01:04:51.491Z nl=2 -->
+<!-- md-trans-meta sourceCommit=97aa7b87bcc0c7eb3578001f7976ac1fcbe611b5 translatedAt=2026-12-07T10:21:34.922Z pushedAt=2026-12-18T03:40:57.980Z nl=2 -->
 
 ## Applicable Products
 
@@ -20,7 +20,7 @@ Note: For Atlas A2 products, only Atlas 800I A2 inference servers and A200I A2 B
 
 ## LlmDataDist Constructor
 
-**Description**
+**Function description**
 
 Creates an LLM-DataDist object.
 
@@ -37,11 +37,11 @@ LlmDataDist(uint64_t cluster_id, LlmRole role)
 | cluster_id | Input | Cluster ID identifying **LlmDataDist**. Must be unique among all instances participating in connection establishment. |
 | role | Input | Type: **LlmRole**. This parameter only identifies the current role and does not affect the transfer process. |
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -51,7 +51,7 @@ None
 
 ## \~LlmDataDist\(\)
 
-**Description**
+**Function description**
 
 Destructor of an LLM-DataDist object.
 
@@ -65,11 +65,11 @@ Destructor of an LLM-DataDist object.
 
 None
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -79,7 +79,7 @@ None
 
 ## Initialize
 
-**Description**
+**Function description**
 
 Initializes LLM-DataDist.
 
@@ -124,12 +124,12 @@ Additional notes on **OPTION_LOCAL_COMM_RES**:
   - Atlas A3 products
   <!-- end id9 -->
   <!-- end id5 -->
-- **version "1.3"** (recommended; requires HDK 25.5.0 or later and toolkit 9.1.0 or later): Uses HixlCS without a connection limit. For the format, see [Communication Resource Configuration Fields](./HIXL-interface.md#communication-resource-configuration-fields).
+- **version "1.3"** (recommended; requires HDK 25.5.0 or later and toolkit 9.1.0 or later): Uses HixlCS without a connection limit. For the format, see [Communication Resource Configuration Fields](./HIXL-interface.md#communication-resource-configuration-field-description).
  <!-- npu="950" id4 -->
- - For Ascend 950PR&950DT products, see [Communication Resource Configuration Fields](./HIXL-interface.md#communication-resource-configuration-fields) for the format. Also set **OPTION_TRANSFER_BACKEND** to **hixl**. **OPTION_LOCAL_COMM_RES** is required; an empty value does not trigger automatic generation.
+ - For Ascend 950PR&950DT products, see [Communication Resource Configuration Fields](./HIXL-interface.md#communication-resource-configuration-field-description) for the format. Also set **OPTION_TRANSFER_BACKEND** to **hixl**. **OPTION_LOCAL_COMM_RES** is required; an empty value does not trigger automatic generation.
  <!-- end id4 -->
 
-For ranktable details in the table above, see [HCCL Collective Communication Library](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/README.md).<br>For **OPTION_LOCAL_COMM_RES** version **"1.3"**, see [HIXL API Reference](./HIXL-interface.md#communication-resource-configuration-fields) for communication resource fields.
+For the specific ranktable information in the table above, see [HCCL Collective Communication Library](https://gitcode.com/cann/hccl/blob/9.3.0/docs/en/user_guide/README.md).<br>When the version of **OPTION_LOCAL_COMM_RES** is configured as "1.3", see [HIXL API Reference](./HIXL-interface.md#communication-resource-configuration-field-description) for the communication resource configuration field description.
 
 **Control Plane TLS Configuration in OPTION_GLOBAL_RESOURCE_CONFIG**
 
@@ -139,19 +139,17 @@ Configure the `tls_config.*` fields in `OPTION_GLOBAL_RESOURCE_CONFIG` to enable
 
 | Field | Data Type | Required/Optional | Description |
 | --- | --- | --- | --- |
-| tls_config.cert_file | String | Required when TLS is enabled | Path to the control plane TLS certificate file. It must be configured together with `tls_config.key_file`. |
-| tls_config.key_file | String | Required when TLS is enabled | Path to the control plane TLS private key file. It must be configured together with `tls_config.cert_file`. |
-| tls_config.ca_file | String | Optional | Path to the CA file used to verify the peer certificate. Required when `tls_config.verify_peer` is true. |
-| tls_config.verify_peer | Boolean | Optional | Whether to verify the peer certificate. Defaults to false. When false, an encrypted connection is established without verifying the peer identity. In production environments, we recommend setting it to true, in which case the peer must provide a valid certificate. The control plane establishes connections by IP address and does not perform hostname or SNI verification. |
+| tls_config.cert_file | string | Required when TLS is enabled | Path to the control plane TLS certificate file. It must be configured in pairs with `tls_config.key_pem`. |
+| tls_config.key_pem | string | Required when TLS is enabled | Control plane TLS private key PEM content, with a maximum size of 64 KB for a single content. Initialization will fail if the size exceeds the maximum. It must be configured in pairs with `tls_config.cert_file`. |
+| tls_config.ca_file | string | Required when TLS is enabled | Path to the CA file used to verify the peer certificate. |
 | tls_config.ciphers | String | Optional | OpenSSL cipher suites; applies only to TLS 1.2. For example, `ECDHE-RSA-AES256-GCM-SHA384`. |
-| tls_config.enable_cert_refresh | Boolean | Optional | Whether to automatically load changed certificate files. Defaults to false. When enabled, a new certificate applies only to connections established afterward; existing connections are unaffected. If certificate loading fails, the original certificate remains in use. |
 
 The following constraints apply:
 
 - Control plane TLS is disabled if no `tls_config.*` fields are configured.
 - All LLM-DataDist, HIXL, HIXL CS, and ADXL instances in the same process must use the same control plane TLS configuration, including whether TLS is enabled. Inconsistent configurations cause initialization or object creation to fail. These requirements also apply when any of these components are used together.
 - To change the control plane TLS configuration, first destroy all LLM-DataDist, HIXL, HIXL CS, and ADXL objects in the process that use this configuration, and then reinitialize them.
-- `tls_config.cert_file` and `tls_config.key_file` must be configured together. When `tls_config.verify_peer` is true, `tls_config.ca_file` is required. An incorrect field type, a file loading failure, or a certificate/private key mismatch causes initialization to fail; it does not fall back to a plaintext connection.
+- `tls_config.cert_file`, `tls_config.key_pem`, and `tls_config.ca_file` must be configured simultaneously. The maximum single content of `key_pem` is 64 KB; exceeding it causes initialization failure. A field type error, a PEM that cannot be parsed, or a mismatch between the certificate and the private key causes initialization failure and will not degrade to a plaintext connection.
 - Control plane TLS increases handshake time. When control plane TLS is enabled, we recommend setting the `LinkLlmClusters` timeout to at least 2000ms.
 
 Example:
@@ -162,10 +160,8 @@ std::map<AscendString, AscendString> options;
 options[OPTION_DEVICE_ID] = "0";
 options[OPTION_GLOBAL_RESOURCE_CONFIG] = R"({
     "tls_config.cert_file": "/path/to/cert.pem",
-    "tls_config.key_file": "/path/to/key.pem",
-    "tls_config.ca_file": "/path/to/ca.pem",
-    "tls_config.verify_peer": true,
-    "tls_config.enable_cert_refresh": true
+    "tls_config.key_pem": "<PEM private key content>",
+    "tls_config.ca_file": "/path/to/ca.pem"
 })";
 auto ret = llm_data_dist.Initialize(options);
 if (ret != LLM_SUCCESS) {
@@ -177,13 +173,13 @@ if (ret != LLM_SUCCESS) {
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Success.
 - **LLM\_PARAM\_INVALID**: Invalid parameter.
 - Other values: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -193,7 +189,7 @@ Use this API together with **Finalize**. After successful initialization, call *
 
 ## Finalize
 
-**Description**
+**Function description**
 
 Releases LLM-DataDist resources.
 
@@ -211,11 +207,11 @@ None
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 None
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -228,7 +224,7 @@ None
 
 ## SetRole
 
-**Description**
+**Function description**
 
 Sets the LLM-DataDist role.
 
@@ -255,14 +251,14 @@ Status SetRole(LlmRole role, const std::map<AscendString, AscendString> &options
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Role set successfully.
 - **LLM\_PARAM\_INVALID**: Invalid parameter.
 - **LLM\_EXIST\_LINK**: Remaining connection resources exist.
 - Other values: Failure.
 
-**Exception Handling**
+**Exception handling**
 
 None
 
@@ -272,7 +268,7 @@ Disconnect the current DataDist's connections before use.
 
 ## LinkLlmClusters
 
-**Description**
+**Function description**
 
 Establishes connections between LlmDataDist instances. Called on the Client.
 
@@ -294,12 +290,12 @@ Status LinkLlmClusters(const std::vector<ClusterInfo> &clusters, std::vector<Sta
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Returned only if all clusters connect successfully.
 - Other values: Connection failed. Check **rets** for each cluster's connection establishment result.
 
-**Exception Handling**
+**Exception handling**
 
 - **LLM\_ALREADY\_LINK**: The current cluster is already connected to the remote cluster.
 - **LLM\_LINK\_FAILED**: Connection establishment failed.
@@ -350,7 +346,7 @@ See [Running the Examples](../../../../examples/cpp/README.md).
 
 ## UnlinkLlmClusters
 
-**Description**
+**Function description**
 
 Disconnects LlmDataDist instances.
 
@@ -373,12 +369,12 @@ Status UnlinkLlmClusters(const std::vector<ClusterInfo> &clusters, std::vector<S
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **SUCCESS**: Returned only if all clusters disconnect successfully.
 - Other values: Disconnection failed. Check **rets** for each cluster's disconnection result.
 
-**Exception Handling**
+**Exception handling**
 
 **LLM\_UNLINK\_FAILED**: Disconnection failed.
 
@@ -388,7 +384,7 @@ Call **Initialize** before calling this API.
 
 ## PullKvCache
 
-**Description**
+**Function description**
 
 Pulls a Cache from a remote node into a local Cache.
 
@@ -404,19 +400,19 @@ Status PullKvCache(const CacheIndex &src_cache_index,
 
 **Parameters**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value |
 | --- | --- | --- |
 | src_cache_index | Input | Remote source Cache index. |
 | dst_cache | Input | Local destination Cache. Specify only the **cache_id** returned by **RegisterKvCache**. |
 | batch_index | Input | Local destination batch index. |
 | size | Input | An integer greater than 0 specifies the size to pull in bytes.<br>**-1** pulls the full data.<br>Default: **-1**. |
-| ext_param | Input | In **ext_param**, the difference between **second** and **first** in **src_layer_range** must equal that in **dst_layer_range**. Both endpoints default to **-1**, meaning all layers. Valid range: [0, maximum available layer index], with **first <= second**. The maximum available layer index is:<br>(CacheDesc::num_tensors / KvCacheExtParam::tensor_num_per_layer) - 1<br>**tensor_num_per_layer** ranges from 1 to the current cache's total tensor count, default 2. If either layer range is nondefault, **tensor_num_per_layer** may retain its default or use another value. A nondefault **tensor_num_per_layer** value must divide the cache's total tensor count evenly. |
+| ext_param | Input | Currently supported: the difference between second and first of **src_layer_range** in **ext_param** must be consistent with the difference between second and first of **dst_layer_range**. The default values of first and second of **both src_layer_range** and **dst_layer_range** are **-1**, which indicates all layers. The value range is [0, maximum available layer index], and first must be less than or equal to second. The maximum available layer index value is calculated as follows.<br>(CacheDesc::num_tensors / KvCacheExtParam::tensor_num_per_layer) - 1<br>Currently supported: the value range of **tensor_num_per_layer** is [1, total number of tensors in the current cache], and the default value is **2**. When **src_layer_range** or **dst_layer_range** is not the default value, **tensor_num_per_layer** can keep the default value, or other values can be entered. When other values are entered, the value of **tensor_num_per_layer** must also be divisible by the total number of tensors in the current cache. |
 
 **Example**
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Success.
 - **LLM\_PARAM\_INVALID**: Invalid parameter.
@@ -431,7 +427,7 @@ Call **LinkLlmClusters** to complete initialization before this API.
 
 ## PullKvBlocks
 
-**Description**
+**Function description**
 
 Pulls a Cache from a remote node into a local Cache using block lists.
 
@@ -447,19 +443,19 @@ Status PullKvBlocks(const CacheIndex &src_cache_index,
 
 **Parameters**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value |
 | --- | --- | --- |
 | src_cache_index | Input | Remote source Cache index. |
 | dst_cache | Input | Local destination Cache. Specify only the **cache_id** returned by **RegisterKvCache**. |
 | src_blocks | Input | Remote source Cache block index list. |
 | dst_blocks | Input | Local destination Cache block index list. |
-| ext_param | Input | In **ext_param**, the difference between **second** and **first** in **src_layer_range** must equal that in **dst_layer_range**. Both endpoints default to **-1**, meaning all layers. Valid range: [0, maximum available layer index], with **first <= second**. The maximum available layer index is:<br>(CacheDesc::num_tensors / KvCacheExtParam::tensor_num_per_layer) - 1<br>**tensor_num_per_layer** ranges from 1 to the current cache's total tensor count, default 2. If either layer range is nondefault, **tensor_num_per_layer** may retain its default or use another value. A nondefault **tensor_num_per_layer** value must divide the cache's total tensor count evenly. |
+| ext_param | Input | Currently, the difference between **second** and **first** of **src_layer_range** in **ext_param** must be consistent with the difference between **second** and **first** of **dst_layer_range**. The default values of **first** and **second** of both **src_layer_range** and **dst_layer_range** are **-1**, which indicates all layers. The value range is [0, maximum available layer index], and **first** must be less than or equal to **second**. The calculation formula for the maximum available layer index value is as follows.<br>(CacheDesc::num_tensors / KvCacheExtParam::tensor_num_per_layer) - 1<br>Currently, the value range of **tensor_num_per_layer** is [1, total number of tensors in the current cache], and the default value is **2**. When **src_layer_range** or **dst_layer_range** is not the default value, **tensor_num_per_layer** can keep the default value, or other values can be entered. When other values are entered, the value of **tensor_num_per_layer** must also be divisible by the total number of tensors in the current cache. |
 
 **Example**
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Success.
 - **LLM\_PARAM\_INVALID**: Invalid parameter.
@@ -474,7 +470,7 @@ Call **LinkLlmClusters** to complete initialization before this API.
 
 ## PushKvCache
 
-**Description**
+**Function description**
 
 Pushes a Cache to a remote node.
 
@@ -490,19 +486,19 @@ Status PushKvCache(const Cache &src_cache,
 
 **Parameters**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value |
 | --- | --- | --- |
 | src_cache | Input | Local source Cache. Specify only the **cache_id** returned by **RegisterKvCache**. |
 | dst_cache_index | Input | Remote destination Cache index. |
 | src_batch_index | Input | Local source batch index. |
 | size | Input | Currently supports only the default value **-1**. |
-| ext_param | Input | In **ext_param**, the difference between **second** and **first** in **src_layer_range** must equal that in **dst_layer_range**. Both endpoints default to **-1**, meaning all layers. Valid range: [0, maximum available layer index], with **first <= second**. The maximum available layer index is:<br>(CacheDesc::num_tensors / KvCacheExtParam::tensor_num_per_layer) - 1<br>**tensor_num_per_layer** ranges from 1 to the current cache's total tensor count, default 2. If either layer range is nondefault, **tensor_num_per_layer** may retain its default or use another value. A nondefault **tensor_num_per_layer** value must divide the cache's total tensor count evenly. |
+| ext_param | Input | Currently supported: the difference between **second** and **first** of **src_layer_range** in **ext_param** must be consistent with the difference between **second** and **first** of **dst_layer_range**. The default values of **first** and **second** of both **src_layer_range** and **dst_layer_range** are **-1**, which indicates all layers. The value range is [0, maximum available layer index], and **first** must be less than or equal to **second**. The calculation formula for the maximum available layer index value is as follows.<br>(CacheDesc::num_tensors / KvCacheExtParam::tensor_num_per_layer) - 1<br>Currently supported: the value range of **tensor_num_per_layer** is [1, total number of tensors in the current cache], and the default value is **2**. When **src_layer_range** or **dst_layer_range** takes a non-default value, **tensor_num_per_layer** can keep the default value, or other values can be entered. When other values are entered, the value of **tensor_num_per_layer** must also be divisible by the total number of tensors in the current cache. |
 
 **Example**
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Success.
 - **LLM\_PARAM\_INVALID**: Invalid parameter.
@@ -517,7 +513,7 @@ Call **LinkLlmClusters** to complete initialization before this API.
 
 ## PushKvBlocks
 
-**Description**
+**Function description**
 
 Pushes a Cache to a remote node using block lists.
 
@@ -533,19 +529,19 @@ Status PushKvBlocks(const Cache &src_cache,
 
 **Parameters**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value |
 | --- | --- | --- |
 | src_cache | Input | Local source Cache. Specify only the **cache_id** returned by **RegisterKvCache**. |
 | dst_cache_index | Input | Remote destination Cache index. |
 | src_blocks | Input | Source Cache block index list. |
 | dst_blocks | Input | Destination Cache block index list. |
-| ext_param | Input | In **ext_param**, the difference between **second** and **first** in **src_layer_range** must equal that in **dst_layer_range**. Both endpoints default to **-1**, meaning all layers. Valid range: [0, maximum available layer index], with **first <= second**. The maximum available layer index is:<br>(CacheDesc::num_tensors / KvCacheExtParam::tensor_num_per_layer) - 1<br>**tensor_num_per_layer** ranges from 1 to the current cache's total tensor count, default 2. If either layer range is nondefault, **tensor_num_per_layer** may retain its default or use another value. A nondefault **tensor_num_per_layer** value must divide the cache's total tensor count evenly. |
+| ext_param | Input | Currently supported: the difference between **second** and **first** of **src_layer_range** is consistent with the difference between **second** and **first** of **dst_layer_range**. The default values of **first** and **second** of both **src_layer_range** and **dst_layer_range** are **-1**, which indicates all layers. The value range is [0, maximum available layer index], and **first** is less than or equal to **second**. The calculation formula for the maximum available layer index value is as follows.<br>(CacheDesc::num_tensors / KvCacheExtParam::tensor_num_per_layer) - 1<br>Currently supported: the value range of **tensor_num_per_layer** is [1, total number of tensors in the current cache], and the default value is **2**. When the value of **src_layer_range** or **dst_layer_range** is not the default, **tensor_num_per_layer** can keep the default value, or other values can be entered. When other values are entered, the value of **tensor_num_per_layer** must also be divisible by the total number of tensors in the current cache. |
 
 **Example**
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Success.
 - **LLM\_PARAM\_INVALID**: Invalid parameter.
@@ -560,7 +556,7 @@ Call **LinkLlmClusters** to complete initialization before this API.
 
 ## RegisterKvCache
 
-**Description**
+**Function description**
 
 Registers local KV Cache memory.
 
@@ -575,7 +571,7 @@ Status RegisterKvCache(const CacheDesc &cache_desc,
 
 **Parameters**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value |
 | --- | --- | --- |
 | cache_desc | Input | Local Cache description. |
 | addrs | Input | Local Cache addresses. No more than 240 addresses. |
@@ -586,7 +582,7 @@ Status RegisterKvCache(const CacheDesc &cache_desc,
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Success.
 - Other values: Failure.
@@ -608,7 +604,7 @@ Up to 20GB of Host memory can be registered for HDK earlier than 25.5.0, and 1TB
 
 ## UnregisterKvCache
 
-**Description**
+**Function description**
 
 Unregisters local KV Cache memory.
 
@@ -620,7 +616,7 @@ Status UnregisterKvCache(int64_t cache_id);
 
 **Parameters**
 
-| Parameter | Input/Output | Values |
+| Parameter | Input/Output | Value |
 | --- | --- | --- |
 | cache_id | Input | ID generated by local Cache registration. Returns success by default if **cache_id** does not exist. |
 
@@ -628,7 +624,7 @@ Status UnregisterKvCache(int64_t cache_id);
 
 See [Running the Examples](../../../../examples/cpp/README.md).
 
-**Return Value**
+**Return value**
 
 - **LLM\_SUCCESS**: Success.
 - Other values: Failure.

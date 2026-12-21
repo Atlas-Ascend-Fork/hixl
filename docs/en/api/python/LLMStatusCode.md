@@ -1,6 +1,6 @@
 # LLMStatusCode
 
-<!-- md-trans-meta sourceCommit=53e9e702fa1264d5a079c2b9f93d0655b9d4c290 translatedAt=2026-11-19T01:01:42.843Z pushedAt=2026-11-19T01:04:51.683Z nl=2 -->
+<!-- md-trans-meta sourceCommit=fe688dc56fd3d46b45da4bf0e479857ea60cbc75 translatedAt=2026-12-07T10:33:15.249Z pushedAt=2026-12-18T03:40:57.991Z nl=2 -->
 
 Enum corresponding to **status\_code** in **LLMException**. Values and solutions are listed below.
 
@@ -28,7 +28,7 @@ Enum corresponding to **status\_code** in **LLMException**. Values and solutions
 | LLM_TIMEOUT | Processing timed out | Yes | - If returned by a transfer API such as **pull_cache**, **pull_blocks**, or **transfer_cache_async**, the connection is unrecoverable and must be reestablished.<br>  - For other APIs, increase the timeout and retry. |
 | LLM_LINK_BUSY | Connection busy | Yes | Check for conflicting concurrent API calls. For example, this error code is returned when the following APIs are called concurrently:<br>Concurrent **unlink** and **pull_cache**.<br>Concurrent **pull_cache** and **transfer_cache_async** on the same connection. |
 | LLM_OUT_OF_MEMORY | Insufficient memory | Yes | Check that the memory pool can hold the requested KV size.<br>Check whether allocated memory has not been freed. |
-| LLM_DEVICE_MEM_ERROR | Faulty virtual address from a memory UCE (an error that system hardware cannot directly recover from). | Yes | Obtain and repair the faulty virtual address from the memory UCE. For KV Cache memory, also call the cache manager's **remap_registered_memory** API to repair the KV Cache memory registered with the NIC.<br>Note: This error code is reserved and currently unsupported. |
+| LLM_DEVICE_MEM_ERROR | Erroneous virtual address where a memory UCE (Uncorrectable Error, a memory error that the system hardware cannot directly handle) occurs. | Yes | Obtain and fix the erroneous virtual address of the memory UCE. If it is KV Cache memory, call the **remap_registered_memory** API of the cache manager to fix the KV Cache memory registered to the NIC.<br> Description: This error code is reserved and not supported yet. |
 | LLM_SUSPECT_REMOTE_ERROR | Suspected memory UCE | No | The upper-layer framework must assess this alongside other faults to determine whether it is a memory UCE or another fault. |
 | LLM_UNKNOWN_ERROR | Unknown error | No | Preserve the environment, obtain the Host/Device logs, and back them up. |
 
