@@ -45,7 +45,7 @@ if TRANSFER_SIZE_PER_LINK <= 0:
     )
 if REGISTER_MEM_SIZE <= 0:
     raise ValueError(f"HIXL_E2E_REGISTER_SIZE must be > 0, got {REGISTER_MEM_SIZE}")
-FLAP_DEV = 2
+FLAP_DEV = 0
 SERVER_BYTE = 0xAA
 CLIENT_BYTE = 0xBB
 
@@ -433,10 +433,10 @@ class TestMooncakeScaleReconnect:
     """大规模连接和设备抖动重连测试
 
     设备分配策略：
-    - 使用 get_device_lists() 获取错位设备列表
-    - Client 使用 [0, 1, 2, 3]，Server 使用 [1, 2, 3, 0]
+    - 使用 get_device_lists() 把可见卡对半拆开
+    - 以 ASCEND_RT_VISIBLE_DEVICES="0,1,2,3" 为例，Client 使用 [0, 1]，Server 使用 [2, 3]
     - 连接采用 identity 映射: client[i] -> server[i]
-    - 由于 server 设备已错位，client[i] 和 server[i] 天然在不同物理设备上
+    - 两侧物理卡不相交，client[i] 和 server[i] 也不在同一张卡上
     """
 
     @staticmethod

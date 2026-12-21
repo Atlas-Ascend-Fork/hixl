@@ -13,6 +13,7 @@
 import ctypes
 import logging
 import os
+from contextlib import contextmanager
 
 import hixl
 
@@ -20,19 +21,19 @@ logger = logging.getLogger(__name__)
 
 
 def get_device_lists():
-    """从 ASCEND_RT_VISIBLE_DEVICES 解析设备数量，返回错位的设备列表。
+    """把 ASCEND_RT_VISIBLE_DEVICES 对半拆成两组互不相交的逻辑卡。
 
-    ASCEND_RT_VISIBLE_DEVICES 指定可见的物理卡，进程内 set_device 使用逻辑 ID（从 0 开始）。
-    Client 使用所有设备 [0, 1, 2, 3]，Server 使用错位后的设备 [1, 2, 3, 0]，
-    确保 client[i] 和 server[i] 在不同的物理设备上，避免资源冲突。
+    两个进程继承同一份可见列表，set_device 使用从 0 开始的逻辑 ID。
+    只在同一份列表里轮转时，两边仍会占用同一批物理卡，HCCL 会在同一张卡的
+    16666 端口上重复监听。因此 Client 只用前半，Server 只用后半。
 
-    例如：环境变量 "0,1,2,3" -> client=[0,1,2,3], server=[1,2,3,0]
+    例如：环境变量 "0,1,2,3" -> client=[0,1], server=[2,3]
     """
     visible = os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
     devs = [int(x.strip()) for x in visible.split(",") if x.strip()]
-    n = len(devs)
-    client_devs = list(range(n))
-    server_devs = [(i + 1) % n for i in range(n)]
+    half = len(devs) // 2
+    client_devs = list(range(half))
+    server_devs = list(range(half, half * 2))
     return client_devs, server_devs
 
 
@@ -40,6 +41,40 @@ def suppress_noisy_loggers():
     """抑制 torch._inductor 等 noisy logger，在子进程 worker 中调用"""
     logging.getLogger("torch._inductor").setLevel(logging.WARNING)
     logging.getLogger("torch").setLevel(logging.WARNING)
+
+
+@contextmanager
+def enable_intra_roce():
+    """同机 910B 单边默认走 IPC，IPC 不交换 MEM_HOST。
+
+    Host 远端内存在 HCCL_INTRA_ROCE_ENABLE=1 时改为 RDMA，描述符才会带上 Host
+    地址。只包住需要 Host 远端内存的用例，避免把 D2D 用例改到另一条链路。
+    """
+    key = "HCCL_INTRA_ROCE_ENABLE"
+    prev = os.environ.get(key)
+    os.environ[key] = "1"
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = prev
+
+
+def sync_npu(tensor=None):
+    """等当前 tensor 所在设备上已排队的 NPU 操作完成。
+
+    HIXL 传输使用自己的 ACL stream，只同步那条流。torch 的 fill_ 排在
+    torch 流上。两边没有依赖时，后面的 tensor.cpu() 可能把尚未执行的
+    fill_ 补做完，覆盖 HIXL 刚读回来的数据。
+    """
+    import torch
+
+    device = getattr(tensor, "device", None)
+    if device is not None and device.type == "npu":
+        torch.npu.set_device(device)
+    torch.npu.synchronize()
 
 
 TRANSFER_SIZE = 64 * 1024

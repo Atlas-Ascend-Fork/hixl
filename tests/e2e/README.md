@@ -28,13 +28,11 @@
 - `test_normal_full_flow_d2rd_batch_read_write`: D2D 跨设备批量读写
 - `test_normal_full_flow_d2rh_batch_read_write`: D2RH 跨设备批量读写
 
-**架构**:
+**架构**（以 `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3` 为例）:
 ```
-Client 进程 (devices [0,1,2,3])     Server 进程 (devices [1,2,3,0])
-├─ engine[0] (dev 0) ──────────────> engine[0] (dev 1)
-├─ engine[1] (dev 1) ──────────────> engine[1] (dev 2)
-├─ engine[2] (dev 2) ──────────────> engine[2] (dev 3)
-└─ engine[3] (dev 3) ──────────────> engine[3] (dev 0)
+Client 进程 (逻辑 [0,1] / 物理 [0,1])   Server 进程 (逻辑 [2,3] / 物理 [2,3])
+├─ engine[0] (物理 0) ──────────────> engine[0] (物理 2)
+└─ engine[1] (物理 1) ──────────────> engine[1] (物理 3)
 ```
 
 **数据流**:
@@ -50,13 +48,11 @@ Client 进程 (devices [0,1,2,3])     Server 进程 (devices [1,2,3,0])
 **测试用例**:
 - `test_normal_full_flow_same_host_d2rh_write`: D2RH 同主机写入
 
-**架构**:
+**架构**（以 `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3` 为例）:
 ```
-App 进程 (devices [0,1,2,3])          Store 进程 (devices [1,2,3,0])
-├─ engine[0] (dev 0) ──────────────> engine[0] (dev 1)
-├─ engine[1] (dev 1) ──────────────> engine[1] (dev 2)
-├─ engine[2] (dev 2) ──────────────> engine[2] (dev 3)
-└─ engine[3] (dev 3) ──────────────> engine[3] (dev 0)
+App 进程 (逻辑 [0,1] / 物理 [0,1])      Store 进程 (逻辑 [2,3] / 物理 [2,3])
+├─ engine[0] (物理 0) ──────────────> engine[0] (物理 2)
+└─ engine[1] (物理 1) ──────────────> engine[1] (物理 3)
                                       └─ 共享 host memory (base_addr)
 ```
 
@@ -73,18 +69,18 @@ App 进程 (devices [0,1,2,3])          Store 进程 (devices [1,2,3,0])
 **测试用例**:
 - `test_normal_full_flow_d2rd_d2rh_read`: D2RD + D2RH 完整流程
 
-**架构**:
+**架构**（以 `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3` 为例）:
 ```
-Local Dummy (devices [0,1,2,3])     Local Real (devices [0,1,2,3])
-├─ 分配 device memory              ├─ 导入 IPC key
-├─ 填充 0xAA                       ├─ 创建 engines
-└─ 导出 IPC key                    └─ 注册 device + host memory
-                                            │
-                                            ▼
-Remote Real (devices [1,2,3,0])     Remote Dummy (devices [1,2,3,0])
-├─ 导入 IPC key                    ├─ 分配 device memory
-├─ 创建 engines                    ├─ 填充 0xBB
-├─ 注册 device + host memory       └─ 导出 IPC key
+Local Dummy (逻辑 [0,1] / 物理 [0,1])   Local Real (逻辑 [0,1] / 物理 [0,1])
+├─ 分配 device memory                  ├─ 导入 IPC key
+├─ 填充 0xAA                           ├─ 创建 engines
+└─ 导出 IPC key                        └─ 注册 device + host memory
+                                                │
+                                                ▼
+Remote Real (逻辑 [2,3] / 物理 [2,3])   Remote Dummy (逻辑 [2,3] / 物理 [2,3])
+├─ 导入 IPC key                        ├─ 分配 device memory
+├─ 创建 engines                        ├─ 填充 0xBB
+├─ 注册 device + host memory           └─ 导出 IPC key
 └─ 验证 D2RH WRITE 结果
 ```
 
@@ -111,7 +107,7 @@ Remote Real (devices [1,2,3,0])     Remote Dummy (devices [1,2,3,0])
 - Remote Dummy：分配 VMM device memory，填充 `0xBB`，导出共享句柄，并校验 D2RD WRITE 的结果。
 - Remote Real：在同卡其他进程中导入并映射 Remote Dummy 的分配，注册 device 和 host memory，并校验 D2RH WRITE 的结果。
 
-所有进程使用同一组可见卡。以 `ASCEND_RT_VISIBLE_DEVICES=6,7` 为例，进程内逻辑设备 `0,1` 对应物理卡 `6,7`；两条连接分别为 Local Real 的卡 6 → Remote Real 的卡 7，以及卡 7 → 卡 6。
+所有进程继承同一组可见卡，再由 `get_device_lists()` 对半拆开。以 `ASCEND_RT_VISIBLE_DEVICES=6,7` 为例，Local 只用逻辑设备 0（物理卡 6），Remote 只用逻辑设备 1（物理卡 7），连接是 Local Real 的卡 6 → Remote Real 的卡 7。两张可见卡只有一条连接。
 共享句柄的导入发生在同一物理卡的不同进程间，跨卡数据由 HIXL 传输。
 
 **数据流与校验**:
@@ -131,17 +127,13 @@ Remote Real (devices [1,2,3,0])     Remote Dummy (devices [1,2,3,0])
 - `test_normal_flow_multi_links`: 多设备 × 250 链路/设备 批量传输
 - `test_flapping_dev_reconnect`: 设备抖动场景下的重连能力
 
-**架构**:
+**架构**（以 `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3` 为例）:
 ```
-Client 进程 (devices [0,1,2,3])     Server 进程 (devices [1,2,3,0])
-├─ engine[0] (dev 0) ──┐            ├─ engine[0] (dev 1)
-│   ├─ link 0          │            │   ├─ link 0
-│   ├─ link 1          │            │   ├─ link 1
-│   └─ ...             │            │   └─ ...
-│   └─ link 249        │            │   └─ link 249
-├─ engine[1] (dev 1) ──┤            ├─ engine[1] (dev 2)
-├─ engine[2] (dev 2) ──┤            ├─ engine[2] (dev 3)
-└─ engine[3] (dev 3) ──┘            └─ engine[3] (dev 0)
+Client 进程 (逻辑 [0,1] / 物理 [0,1])   Server 进程 (逻辑 [2,3] / 物理 [2,3])
+├─ engine[0] (物理 0) ──┐              ├─ engine[0] (物理 2)
+│   ├─ link 0          │              │   ├─ link 0
+│   └─ link 249        │              │   └─ link 249
+└─ engine[1] (物理 1) ──┘              └─ engine[1] (物理 3)
 ```
 
 ### 6. A5 ub_ctp 冒烟 (`a5_ub_ctp_smoke.py`)
@@ -159,6 +151,10 @@ export ASCEND_RT_VISIBLE_DEVICES=0,1
 source /usr/local/Ascend/cann/set_env.sh
 python3 tests/e2e/a5_ub_ctp_smoke.py
 ```
+
+### 7. PD 分离冒烟 (`vllm-hixl_connector/`)
+
+不由 `pytest tests/e2e` 收集。在宿主机执行 `run_hixl_connector_smoke.py`，于已有容器中拉起 Prefill 和 Decode，并检查 KV 传输。参数和恢复行为见该目录下的中英文 README。
 
 ## 运行测试
 
@@ -220,11 +216,12 @@ python3 -m pytest tests/e2e/test_real_real.py -v
 
 ### 设备分配策略
 
-使用 `get_device_lists()` 实现错位设备分配：
-- **Client/App**: 使用 `[0, 1, 2, 3]`
-- **Server/Store**: 使用 `[1, 2, 3, 0]`（错位 +1）
+使用 `get_device_lists()` 把 `ASCEND_RT_VISIBLE_DEVICES` 对半拆开。两个进程继承同一份可见列表，`set_device` 使用从 0 开始的逻辑 ID。以 `0,1,2,3` 为例：
 
-确保 `client[i]` 和 `server[i]` 在不同的物理设备上，避免资源冲突。
+- **Client/App/Local**: 逻辑卡 `[0, 1]`，物理卡 `[0, 1]`
+- **Server/Store/Remote**: 逻辑卡 `[2, 3]`，物理卡 `[2, 3]`
+
+`client[i]` 连接到 `server[i]`，两侧物理卡不相交。只在同一份列表里轮转时，两边仍会占用同一批物理卡，HCCL 会在同一张卡的 16666 端口上重复监听。
 
 ### 端口分配
 
@@ -319,6 +316,7 @@ tests/e2e/
 ├── test_dummy_real_shared_mem_vmm.py # Dummy-Real VMM 共享内存模式测试
 ├── test_scale_reconnect.py          # 大规模连接与重连测试
 ├── a5_ub_ctp_smoke.py               # A5 ub_ctp 冒烟，不由 pytest 收集
+├── vllm-hixl_connector/             # PD 分离冒烟，由 run_hixl_connector_smoke.py 启动
 └── README.md                        # 本文档
 
 pytest_e2e.ini                       # pytest e2e 配置文件（仓库根目录）

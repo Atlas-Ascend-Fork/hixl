@@ -24,9 +24,11 @@ from .utils import (
     alloc_host_mem_pinned,
     build_op_descs,
     create_engine,
+    enable_intra_roce,
     get_device_lists,
     get_endpoint,
     suppress_noisy_loggers,
+    sync_npu,
     verify_data,
 )
 
@@ -101,6 +103,7 @@ def _app_worker(store_info, result_queue):
             engines.append(eng)
             addr, size, buf = alloc_device_mem(MEM_SIZE)
             buf.fill_(APP_BYTE)
+            sync_npu(buf)
             rm = RegisteredMem(eng, addr, size, hixl.MEM_DEVICE)
             local_mems.append((rm, buf))
 
@@ -143,6 +146,7 @@ def _app_worker(store_info, result_queue):
             remote_addr = base_addr + i * MEM_SIZE
             local_addr = rm.addr
             local_tensor.fill_(0x00)
+            sync_npu(local_tensor)
             op_descs = build_op_descs(local_addr, remote_addr, MEM_SIZE)
             ret = eng.transfer_sync(
                 remote_ep,
@@ -178,6 +182,7 @@ def _app_worker(store_info, result_queue):
         result_queue.put(True)
     except Exception as e:
         logger.error("App error: %s", e)
+        app_error = f"{type(e).__name__}: {e}"
         for i, eng in enumerate(engines):
             try:
                 remote_ep = get_endpoint(SCENARIO_IDX, i, "server")
@@ -192,7 +197,7 @@ def _app_worker(store_info, result_queue):
             rm.deregister()
         for eng in engines:
             eng.finalize()
-        result_queue.put(False)
+        result_queue.put(app_error)
 
 
 class TestMooncakeStandalone:
@@ -223,20 +228,26 @@ class TestMooncakeStandalone:
         stop_event = ctx.Event()
         result_queue = ctx.Queue()
 
-        store = ctx.Process(
-            target=_store_service_worker,
-            args=(ready_event, addr_queue, stop_event),
-        )
-        store.start()
-        assert ready_event.wait(timeout=120), "Store startup timeout"
-        store_info = addr_queue.get(timeout=10)
-        assert store_info, "Store failed"
+        with enable_intra_roce():
+            _run_standalone(ctx, ready_event, addr_queue, stop_event, result_queue)
 
-        app = ctx.Process(target=_app_worker, args=(store_info, result_queue))
-        app.start()
-        app.join(timeout=120)
-        stop_event.set()
-        store.join(timeout=30)
 
-        assert app.exitcode == 0, f"App failed with exit code {app.exitcode}"
-        assert result_queue.get(timeout=10), "App worker failed"
+def _run_standalone(ctx, ready_event, addr_queue, stop_event, result_queue):
+    store = ctx.Process(
+        target=_store_service_worker,
+        args=(ready_event, addr_queue, stop_event),
+    )
+    store.start()
+    assert ready_event.wait(timeout=120), "Store startup timeout"
+    store_info = addr_queue.get(timeout=10)
+    assert store_info, "Store failed"
+
+    app = ctx.Process(target=_app_worker, args=(store_info, result_queue))
+    app.start()
+    app.join(timeout=120)
+    stop_event.set()
+    store.join(timeout=30)
+
+    assert app.exitcode == 0, f"App failed with exit code {app.exitcode}"
+    result = result_queue.get(timeout=10)
+    assert result is True, f"App worker failed: {result}"

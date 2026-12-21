@@ -24,9 +24,11 @@ from .utils import (
     alloc_host_mem_pinned,
     build_op_descs,
     create_engine,
+    enable_intra_roce,
     get_device_lists,
     get_endpoint,
     suppress_noisy_loggers,
+    sync_npu,
     verify_data,
 )
 
@@ -59,6 +61,7 @@ def _server_worker(ready_event, addr_queue, stop_event):
             engines.append(eng)
             addr, size, buf = alloc_device_mem(MEM_SIZE)
             buf.fill_(SERVER_BYTE)
+            sync_npu(buf)
             rm = RegisteredMem(eng, addr, size, hixl.MEM_DEVICE)
             mems.append((rm, buf))
 
@@ -105,6 +108,7 @@ def _server_worker_host_mem(ready_event, addr_queue, stop_event):
             engines.append(eng)
             addr, size, buf = alloc_host_mem_pinned(MEM_SIZE)
             buf.fill_(SERVER_BYTE)
+            sync_npu(buf)
             rm = RegisteredMem(eng, addr, size, hixl.MEM_HOST)
             mems.append((rm, buf))
 
@@ -155,6 +159,7 @@ def _client_worker(remote_addrs, scenario_idx, result_queue):
             engines.append(eng)
             addr, size, buf = alloc_device_mem(MEM_SIZE)
             buf.fill_(CLIENT_BYTE)
+            sync_npu(buf)
             rm = RegisteredMem(eng, addr, size, hixl.MEM_DEVICE)
             local_mems.append((rm, buf))
 
@@ -197,6 +202,7 @@ def _client_worker(remote_addrs, scenario_idx, result_queue):
             remote_addr = remote_addrs[i]
             local_addr = rm.addr
             local_tensor.fill_(0x00)
+            sync_npu(local_tensor)
             op_descs = build_op_descs(local_addr, remote_addr, MEM_SIZE)
             ret = eng.transfer_sync(
                 remote_ep,
@@ -232,6 +238,7 @@ def _client_worker(remote_addrs, scenario_idx, result_queue):
         result_queue.put(True)
     except Exception as e:
         logger.error("Client error: %s", e)
+        client_error = f"{type(e).__name__}: {e}"
         for i, (eng, (rm, _)) in enumerate(zip(engines, local_mems)):
             try:
                 remote_ep = get_endpoint(scenario_idx, i, "server")
@@ -245,24 +252,22 @@ def _client_worker(remote_addrs, scenario_idx, result_queue):
             rm.deregister()
         for eng in engines:
             eng.finalize()
-        result_queue.put(False)
+        result_queue.put(client_error)
 
 
 class TestMooncakeRealReal:
     """Mooncake real-real 部署模式的端到端测试
 
-    模拟两个 embedded RealClient（类似 vLLM 的 Prefill 和 Decode 节点），
-    使用错位设备分配策略，两个进程不共享设备。
+    模拟两个 embedded RealClient（类似 vLLM 的 Prefill 和 Decode 节点）。
+    两个进程把可见卡对半拆开，不共用物理卡。
 
     设备分配（以 ASCEND_RT_VISIBLE_DEVICES="0,1,2,3" 为例）：
-    - Client 逻辑 ID: [0, 1, 2, 3] -> 物理设备 [0, 1, 2, 3]
-    - Server 逻辑 ID: [0, 1, 2, 3] -> 物理设备 [1, 2, 3, 0]（错位 +1）
+    - Client 逻辑 ID [0, 1] -> 物理设备 [0, 1]
+    - Server 逻辑 ID [2, 3] -> 物理设备 [2, 3]
 
     连接关系（identity 映射）：
-    - Client[0] (物理 0) -> Server[0] (物理 1)
-    - Client[1] (物理 1) -> Server[1] (物理 2)
-    - Client[2] (物理 2) -> Server[2] (物理 3)
-    - Client[3] (物理 3) -> Server[3] (物理 0)
+    - Client[0] (物理 0) -> Server[0] (物理 2)
+    - Client[1] (物理 1) -> Server[1] (物理 3)
 
     所有连接都是跨设备的，确保测试真实的 D2D 传输路径。
     """
@@ -275,15 +280,15 @@ class TestMooncakeRealReal:
         1. 启动 Server 进程：创建 N 个引擎，分配设备内存，填充 0xCC，注册内存
         2. 启动 Client 进程：创建 N 个引擎，分配设备内存，填充 0xDD，注册内存
         3. Client 连接 Server：每个 Client[i] 连接到 Server[i]（跨设备）
-        4. WRITE 操作：Client 将自己的内存数据写入 Server 内存
-        5. READ 操作：Client 从 Server 读回数据，验证是 Server 原始的 0xCC
+        4. WRITE 操作：Client 将自己的 0xDD 写入 Server 内存
+        5. READ 操作：Client 把本地清零后从 Server 读回，验证是刚写入的 0xDD
         6. 清理资源：断开连接，解注册内存，终止引擎
 
         验证点：
         - 所有连接成功建立
         - 所有 WRITE 操作成功
         - 所有 READ 操作成功
-        - 读回的数据与 Server 原始数据一致（数据完整性）
+        - 读回的数据是 Client 写入的 0xDD（数据完整性）
         - Client 进程正常退出
         """
         ctx = multiprocessing.get_context("spawn")
@@ -310,7 +315,8 @@ class TestMooncakeRealReal:
         server.join(timeout=30)
 
         assert client.exitcode == 0, f"Client failed with exit code {client.exitcode}"
-        assert result_queue.get(timeout=10), "Client worker failed"
+        result = result_queue.get(timeout=10)
+        assert result is True, f"Client worker failed: {result}"
 
     @staticmethod
     def test_normal_full_flow_d2rh_batch_read_write():
@@ -323,15 +329,15 @@ class TestMooncakeRealReal:
         1. 启动 Server 进程：创建 N 个引擎，分配 Host 内存，填充 0xCC，注册为 MEM_HOST
         2. 启动 Client 进程：创建 N 个引擎，分配设备内存，填充 0xDD，注册为 MEM_DEVICE
         3. Client 连接 Server：每个 Client[i] 连接到 Server[i]（跨设备）
-        4. WRITE 操作：Client 将设备内存数据写入 Server 的 Host 内存
-        5. READ 操作：Client 从 Server 的 Host 内存读回数据，验证是 Server 原始的 0xCC
+        4. WRITE 操作：Client 将设备内存中的 0xDD 写入 Server 的 Host 内存
+        5. READ 操作：Client 把本地清零后从 Server 的 Host 内存读回，验证是刚写入的 0xDD
         6. 清理资源：断开连接，解注册内存，终止引擎
 
         验证点：
         - 所有连接成功建立
         - 所有 WRITE 操作成功（Device -> Host）
         - 所有 READ 操作成功（Host -> Device）
-        - 读回的数据与 Server 原始数据一致（数据完整性）
+        - 读回的数据是 Client 写入的 0xDD（数据完整性）
         - Client 进程正常退出
         """
         ctx = multiprocessing.get_context("spawn")
@@ -340,22 +346,28 @@ class TestMooncakeRealReal:
         stop_event = ctx.Event()
         result_queue = ctx.Queue()
 
-        server = ctx.Process(
-            target=_server_worker_host_mem,
-            args=(ready_event, addr_queue, stop_event),
-        )
-        server.start()
-        assert ready_event.wait(timeout=120), "Server startup timeout"
-        remote_addrs = addr_queue.get(timeout=10)
-        assert remote_addrs, "Server failed to provide addresses"
+        with enable_intra_roce():
+            _run_d2rh(ctx, ready_event, addr_queue, stop_event, result_queue)
 
-        client = ctx.Process(
-            target=_client_worker, args=(remote_addrs, SCENARIO_IDX_D2RH, result_queue)
-        )
-        client.start()
-        client.join(timeout=120)
-        stop_event.set()
-        server.join(timeout=30)
 
-        assert client.exitcode == 0, f"Client failed with exit code {client.exitcode}"
-        assert result_queue.get(timeout=10), "Client worker failed"
+def _run_d2rh(ctx, ready_event, addr_queue, stop_event, result_queue):
+    server = ctx.Process(
+        target=_server_worker_host_mem,
+        args=(ready_event, addr_queue, stop_event),
+    )
+    server.start()
+    assert ready_event.wait(timeout=120), "Server startup timeout"
+    remote_addrs = addr_queue.get(timeout=10)
+    assert remote_addrs, "Server failed to provide addresses"
+
+    client = ctx.Process(
+        target=_client_worker, args=(remote_addrs, SCENARIO_IDX_D2RH, result_queue)
+    )
+    client.start()
+    client.join(timeout=120)
+    stop_event.set()
+    server.join(timeout=30)
+
+    assert client.exitcode == 0, f"Client failed with exit code {client.exitcode}"
+    result = result_queue.get(timeout=10)
+    assert result is True, f"Client worker failed: {result}"

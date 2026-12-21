@@ -26,6 +26,7 @@ from .utils import (
     alloc_host_mem_pinned,
     build_op_descs,
     create_engine,
+    enable_intra_roce,
     get_device_lists,
     get_endpoint,
     set_device,
@@ -596,108 +597,111 @@ class TestMooncakeDummyReal:
         14. Local Dummy 验证 device memory 包含 LOCAL_BYTE
         15. 清理所有进程资源
         """
-        ctx = multiprocessing.get_context("spawn")
+        with enable_intra_roce():
+            _run_dummy_real_case()
 
-        # 启动 Remote Dummy 进程
-        r_dummy_ready = ctx.Event()
-        r_dummy_keys_q = ctx.Queue()
-        r_dummy_stop = ctx.Event()
-        d2rd_write_done = ctx.Event()
-        r_dummy = ctx.Process(
-            target=_remote_dummy_worker,
-            args=(
-                r_dummy_ready,
-                r_dummy_keys_q,
-                d2rd_write_done,
-                r_dummy_stop,
-            ),
-        )
-        r_dummy.start()
-        assert r_dummy_ready.wait(timeout=60), "Remote dummy startup timeout"
-        r_dummy_keys = r_dummy_keys_q.get(timeout=10)
-        assert r_dummy_keys, "Remote dummy failed to export IPC keys"
 
-        # 启动 Remote Real 进程
-        r_real_ready = ctx.Event()
-        r_real_addrs_q = ctx.Queue()
-        r_real_stop = ctx.Event()
-        d2rh_write_done = ctx.Event()
-        r_real = ctx.Process(
-            target=_remote_real_worker,
-            args=(
-                r_dummy_keys,
-                r_real_ready,
-                r_real_addrs_q,
-                d2rh_write_done,
-                r_real_stop,
-            ),
-        )
-        r_real.start()
-        assert r_real_ready.wait(timeout=60), "Remote real startup timeout"
-        remote_info = r_real_addrs_q.get(timeout=10)
-        assert remote_info, "Remote real failed"
+def _run_dummy_real_case():
+    ctx = multiprocessing.get_context("spawn")
 
-        time.sleep(STARTUP_SETTLE_DELAY_S)
+    # 启动 Remote Dummy 进程
+    r_dummy_ready = ctx.Event()
+    r_dummy_keys_q = ctx.Queue()
+    r_dummy_stop = ctx.Event()
+    d2rd_write_done = ctx.Event()
+    r_dummy = ctx.Process(
+        target=_remote_dummy_worker,
+        args=(
+            r_dummy_ready,
+            r_dummy_keys_q,
+            d2rd_write_done,
+            r_dummy_stop,
+        ),
+    )
+    r_dummy.start()
+    assert r_dummy_ready.wait(timeout=60), "Remote dummy startup timeout"
+    r_dummy_keys = r_dummy_keys_q.get(timeout=10)
+    assert r_dummy_keys, "Remote dummy failed to export IPC keys"
 
-        # 启动 Local Dummy 进程
-        l_dummy_ready = ctx.Event()
-        l_dummy_keys_q = ctx.Queue()
-        l_dummy_stop = ctx.Event()
-        d2rd_done = ctx.Event()
-        d2rh_done = ctx.Event()
-        verify_q = ctx.Queue()
-        l_dummy_args = LocalDummyArgs(
-            ready_event=l_dummy_ready,
-            key_queue=l_dummy_keys_q,
-            d2rd_done_event=d2rd_done,
-            d2rh_done_event=d2rh_done,
-            result_queue=verify_q,
-            stop_event=l_dummy_stop,
-        )
-        l_dummy = ctx.Process(
-            target=_local_dummy_worker,
-            args=(l_dummy_args,),
-        )
-        l_dummy.start()
-        assert l_dummy_ready.wait(timeout=60), "Local dummy startup timeout"
-        l_dummy_keys = l_dummy_keys_q.get(timeout=10)
-        assert l_dummy_keys, "Local dummy failed to export IPC keys"
+    # 启动 Remote Real 进程
+    r_real_ready = ctx.Event()
+    r_real_addrs_q = ctx.Queue()
+    r_real_stop = ctx.Event()
+    d2rh_write_done = ctx.Event()
+    r_real = ctx.Process(
+        target=_remote_real_worker,
+        args=(
+            r_dummy_keys,
+            r_real_ready,
+            r_real_addrs_q,
+            d2rh_write_done,
+            r_real_stop,
+        ),
+    )
+    r_real.start()
+    assert r_real_ready.wait(timeout=60), "Remote real startup timeout"
+    remote_info = r_real_addrs_q.get(timeout=10)
+    assert remote_info, "Remote real failed"
 
-        # 启动 Local Real 进程
-        result_queue = ctx.Queue()
-        l_real_args = LocalRealArgs(
-            dummy_keys=l_dummy_keys,
-            remote_info=remote_info,
-            d2rd_write_done_event=d2rd_write_done,
-            d2rd_done_event=d2rd_done,
-            d2rh_write_done_event=d2rh_write_done,
-            d2rh_done_event=d2rh_done,
-            result_queue=result_queue,
-        )
-        l_real = ctx.Process(
-            target=_local_real_worker,
-            args=(l_real_args,),
-        )
-        l_real.start()
-        l_real.join(timeout=180)
+    time.sleep(STARTUP_SETTLE_DELAY_S)
 
-        # 验证 D2RD READ 结果
-        d2rd_result = verify_q.get(timeout=30)
-        assert d2rd_result == "d2rd_ok", f"D2RD verification: {d2rd_result}"
+    # 启动 Local Dummy 进程
+    l_dummy_ready = ctx.Event()
+    l_dummy_keys_q = ctx.Queue()
+    l_dummy_stop = ctx.Event()
+    d2rd_done = ctx.Event()
+    d2rh_done = ctx.Event()
+    verify_q = ctx.Queue()
+    l_dummy_args = LocalDummyArgs(
+        ready_event=l_dummy_ready,
+        key_queue=l_dummy_keys_q,
+        d2rd_done_event=d2rd_done,
+        d2rh_done_event=d2rh_done,
+        result_queue=verify_q,
+        stop_event=l_dummy_stop,
+    )
+    l_dummy = ctx.Process(
+        target=_local_dummy_worker,
+        args=(l_dummy_args,),
+    )
+    l_dummy.start()
+    assert l_dummy_ready.wait(timeout=60), "Local dummy startup timeout"
+    l_dummy_keys = l_dummy_keys_q.get(timeout=10)
+    assert l_dummy_keys, "Local dummy failed to export IPC keys"
 
-        # 验证 D2RH READ 结果
-        d2rh_result = verify_q.get(timeout=30)
-        assert d2rh_result == "d2rh_ok", f"D2RH verification: {d2rh_result}"
+    # 启动 Local Real 进程
+    result_queue = ctx.Queue()
+    l_real_args = LocalRealArgs(
+        dummy_keys=l_dummy_keys,
+        remote_info=remote_info,
+        d2rd_write_done_event=d2rd_write_done,
+        d2rd_done_event=d2rd_done,
+        d2rh_write_done_event=d2rh_write_done,
+        d2rh_done_event=d2rh_done,
+        result_queue=result_queue,
+    )
+    l_real = ctx.Process(
+        target=_local_real_worker,
+        args=(l_real_args,),
+    )
+    l_real.start()
+    l_real.join(timeout=180)
 
-        # 清理所有进程
-        r_real_stop.set()
-        r_real.join(timeout=30)
-        l_dummy_stop.set()
-        l_dummy.join(timeout=30)
-        r_dummy_stop.set()
-        r_dummy.join(timeout=30)
+    # 验证 D2RD READ 结果
+    d2rd_result = verify_q.get(timeout=30)
+    assert d2rd_result == "d2rd_ok", f"D2RD verification: {d2rd_result}"
 
-        assert l_real.exitcode == 0, (
-            f"Local real failed with exit code {l_real.exitcode}"
-        )
-        assert result_queue.get(timeout=10), "Local real worker failed"
+    # 验证 D2RH READ 结果
+    d2rh_result = verify_q.get(timeout=30)
+    assert d2rh_result == "d2rh_ok", f"D2RH verification: {d2rh_result}"
+
+    # 清理所有进程
+    r_real_stop.set()
+    r_real.join(timeout=30)
+    l_dummy_stop.set()
+    l_dummy.join(timeout=30)
+    r_dummy_stop.set()
+    r_dummy.join(timeout=30)
+
+    assert l_real.exitcode == 0, f"Local real failed with exit code {l_real.exitcode}"
+    assert result_queue.get(timeout=10), "Local real worker failed"

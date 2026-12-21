@@ -28,13 +28,11 @@ Simulates two independent RealClients (similar to vLLM Prefill and Decode nodes)
 - `test_normal_full_flow_d2rd_batch_read_write`: D2D cross-device batch read/write
 - `test_normal_full_flow_d2rh_batch_read_write`: D2RH cross-device batch read/write
 
-**Architecture**:
+**Architecture** (with `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3`):
 ```
-Client Process (devices [0,1,2,3])     Server Process (devices [1,2,3,0])
-├─ engine[0] (dev 0) ──────────────> engine[0] (dev 1)
-├─ engine[1] (dev 1) ──────────────> engine[1] (dev 2)
-├─ engine[2] (dev 2) ──────────────> engine[2] (dev 3)
-└─ engine[3] (dev 3) ──────────────> engine[3] (dev 0)
+Client Process (logical [0,1] / physical [0,1])   Server Process (logical [2,3] / physical [2,3])
+├─ engine[0] (physical 0) ──────────────> engine[0] (physical 2)
+└─ engine[1] (physical 1) ──────────────> engine[1] (physical 3)
 ```
 
 **Data Flow**:
@@ -50,14 +48,12 @@ Simulates Store Service + App co-located on the same host.
 **Test Cases**:
 - `test_normal_full_flow_same_host_d2rh_write`: D2RH same-host write
 
-**Architecture**:
+**Architecture** (with `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3`):
 ```
-App Process (devices [0,1,2,3])          Store Process (devices [1,2,3,0])
-├─ engine[0] (dev 0) ──────────────> engine[0] (dev 1)
-├─ engine[1] (dev 1) ──────────────> engine[1] (dev 2)
-├─ engine[2] (dev 2) ──────────────> engine[2] (dev 3)
-└─ engine[3] (dev 3) ──────────────> engine[3] (dev 0)
-                                       └─ shared host memory (base_addr)
+App Process (logical [0,1] / physical [0,1])      Store Process (logical [2,3] / physical [2,3])
+├─ engine[0] (physical 0) ──────────────> engine[0] (physical 2)
+└─ engine[1] (physical 1) ──────────────> engine[1] (physical 3)
+                                          └─ shared host memory (base_addr)
 ```
 
 **Data Flow**:
@@ -73,18 +69,18 @@ Simulates Mooncake dummy-real deployment mode, validating cross-process device m
 **Test Cases**:
 - `test_normal_full_flow_d2rd_d2rh_read`: D2RD + D2RH full flow
 
-**Architecture**:
+**Architecture** (with `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3`):
 ```
-Local Dummy (devices [0,1,2,3])     Local Real (devices [0,1,2,3])
-├─ allocate device memory           ├─ import IPC key
-├─ fill 0xAA                        ├─ create engines
-└─ export IPC key                   └─ register device + host memory
-                                              │
-                                              ▼
-Remote Real (devices [1,2,3,0])     Remote Dummy (devices [1,2,3,0])
-├─ import IPC key                   ├─ allocate device memory
-├─ create engines                   ├─ fill 0xBB
-├─ register device + host memory    └─ export IPC key
+Local Dummy (logical [0,1] / physical [0,1])   Local Real (logical [0,1] / physical [0,1])
+├─ allocate device memory                      ├─ import IPC key
+├─ fill 0xAA                                   ├─ create engines
+└─ export IPC key                              └─ register device + host memory
+                                                        │
+                                                        ▼
+Remote Real (logical [2,3] / physical [2,3])   Remote Dummy (logical [2,3] / physical [2,3])
+├─ import IPC key                              ├─ allocate device memory
+├─ create engines                              ├─ fill 0xBB
+├─ register device + host memory               └─ export IPC key
 └─ verify D2RH WRITE result
 ```
 
@@ -111,7 +107,7 @@ The devices must also support the selected communication protocol; the general v
 - Remote Dummy: Allocates VMM device memory, fills it with `0xBB`, exports shared handles, and verifies the D2RD WRITE result.
 - Remote Real: Imports and maps Remote Dummy's allocations in another process on the same card, registers device and host memory, and verifies the D2RH WRITE result.
 
-All processes use the same visible card set. With `ASCEND_RT_VISIBLE_DEVICES=6,7`, logical devices `0,1` map to physical cards `6,7`; the two connections are Local Real card 6 → Remote Real card 7 and card 7 → card 6.
+All processes inherit the same visible card set, which `get_device_lists()` then splits in half. With `ASCEND_RT_VISIBLE_DEVICES=6,7`, Local uses only logical device 0 (physical card 6) and Remote uses only logical device 1 (physical card 7). The connection is Local Real card 6 → Remote Real card 7. Two visible cards produce one connection.
 Shared handles are imported between processes on the same physical card; HIXL transfers data across cards.
 
 **Data Flow and Verification**:
@@ -131,17 +127,13 @@ Tests large-scale multi-link transport and device flapping reconnection.
 - `test_normal_flow_multi_links`: Multi-device × 250 links/device batch transfer
 - `test_flapping_dev_reconnect`: Reconnection capability under device flapping
 
-**Architecture**:
+**Architecture** (with `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3`):
 ```
-Client Process (devices [0,1,2,3])     Server Process (devices [1,2,3,0])
-├─ engine[0] (dev 0) ──┐               ├─ engine[0] (dev 1)
-│   ├─ link 0          │               │   ├─ link 0
-│   ├─ link 1          │               │   ├─ link 1
-│   └─ ...             │               │   └─ ...
-│   └─ link 249        │               │   └─ link 249
-├─ engine[1] (dev 1) ──┤               ├─ engine[1] (dev 2)
-├─ engine[2] (dev 2) ──┤               ├─ engine[2] (dev 3)
-└─ engine[3] (dev 3) ──┘               └─ engine[3] (dev 0)
+Client Process (logical [0,1] / physical [0,1])   Server Process (logical [2,3] / physical [2,3])
+├─ engine[0] (physical 0) ──┐                    ├─ engine[0] (physical 2)
+│   ├─ link 0               │                    │   ├─ link 0
+│   └─ link 249             │                    │   └─ link 249
+└─ engine[1] (physical 1) ──┘                    └─ engine[1] (physical 3)
 ```
 
 ### 6. A5 ub_ctp smoke (`a5_ub_ctp_smoke.py`)
@@ -159,6 +151,10 @@ export ASCEND_RT_VISIBLE_DEVICES=0,1
 source /usr/local/Ascend/cann/set_env.sh
 python3 tests/e2e/a5_ub_ctp_smoke.py
 ```
+
+### 7. PD-disaggregation smoke (`vllm-hixl_connector/`)
+
+`pytest tests/e2e` does not collect this test. Run `run_hixl_connector_smoke.py` on the host. It starts Prefill and Decode in an existing container and checks the KV transfer. Arguments and cleanup behavior are in the Chinese and English READMEs in that directory.
 
 ## Running Tests
 
@@ -220,11 +216,12 @@ python3 -m pytest tests/e2e/test_real_real.py -v
 
 ### Device Allocation Strategy
 
-Uses `get_device_lists()` for staggered device assignment:
-- **Client/App**: Uses `[0, 1, 2, 3]`
-- **Server/Store**: Uses `[1, 2, 3, 0]` (offset +1)
+`get_device_lists()` splits `ASCEND_RT_VISIBLE_DEVICES` in half. Both processes inherit the same visible list, and `set_device` uses logical IDs starting at 0. With `0,1,2,3`:
 
-Ensures `client[i]` and `server[i]` are on different physical devices, avoiding resource conflicts.
+- **Client/App/Local**: logical cards `[0, 1]`, physical cards `[0, 1]`
+- **Server/Store/Remote**: logical cards `[2, 3]`, physical cards `[2, 3]`
+
+`client[i]` connects to `server[i]`, so the two sides use disjoint physical cards. Rotating logical IDs inside one shared list still occupies the same physical cards, and HCCL then listens twice on port 16666 of one card.
 
 ### Port Allocation
 
@@ -319,6 +316,7 @@ tests/e2e/
 ├── test_dummy_real_shared_mem_vmm.py # Dummy-Real VMM shared memory mode tests
 ├── test_scale_reconnect.py          # Scale reconnect tests
 ├── a5_ub_ctp_smoke.py               # A5 ub_ctp smoke, not collected by pytest
+├── vllm-hixl_connector/             # PD-disaggregation smoke, started by run_hixl_connector_smoke.py
 ├── README.md                        # Chinese documentation
 └── README_en.md                     # This document
 
