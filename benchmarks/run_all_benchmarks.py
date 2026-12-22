@@ -163,7 +163,16 @@ def _kill_if_running(proc: subprocess.Popen | None) -> None:
 def _wait_for_combo_processes(server: subprocess.Popen, client_cmd: list[str]) -> tuple[int, int] | None:
     client: subprocess.Popen | None = None
     try:
-        time.sleep(2)
+        try:
+            server_rc = server.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            server_rc = server.poll()
+        if server_rc is not None:
+            log.error(
+                '[FAIL] Target exited before initiator startup, returncode=%s',
+                server_rc,
+            )
+            return None
         client = subprocess.Popen(client_cmd)
         client_rc = client.wait(timeout=300)
         server_rc = server.wait(timeout=10)
