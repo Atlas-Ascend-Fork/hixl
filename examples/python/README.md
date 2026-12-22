@@ -220,6 +220,6 @@ source ${HOME}/Ascend/cann/set_env.sh
     # Server:
     python hixl/hixl_d2rd_multiproc_sample.py --role server --device 2 --local-engine 10.10.10.1:16101 --protocol roce:device
     # Client:
-    python hixl/hixl_d2rd_multiproc_sample.py --role client --device 0 --local-engine 10.10.10.0:16100 --remote-engine 10.10.10.1:16101 --protocol roce:device
+    python hixl/hixl_d2rd_multiproc_sample.py --role client --device 0 --local-engine 10.10.10.2:16100 --remote-engine 10.10.10.1:16101 --protocol roce:device
     ```
 **注**：**GLOO_SOCKET_IFNAME**为本地网卡名，可通过ifconfig查询；**HCCL_INTRA_ROCE_ENABLE=1**代表使用roce方式进行通信；

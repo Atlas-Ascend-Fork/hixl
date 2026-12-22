@@ -253,7 +253,7 @@ Replace `${HOME}/Ascend` with the actual software installation path.
     # Server:
     python hixl/hixl_d2rd_multiproc_sample.py --role server --device 2 --local-engine 10.10.10.1:16101 --protocol roce:device
     # Client:
-    python hixl/hixl_d2rd_multiproc_sample.py --role client --device 0 --local-engine 10.10.10.0:16100 --remote-engine 10.10.10.1:16101 --protocol roce:device
+    python hixl/hixl_d2rd_multiproc_sample.py --role client --device 0 --local-engine 10.10.10.2:16100 --remote-engine 10.10.10.1:16101 --protocol roce:device
     ```
 
 **Note**: **GLOO_SOCKET_IFNAME** is the local NIC name, which can be queried via ifconfig; **HCCL_INTRA_ROCE_ENABLE=1** indicates using RoCE for communication.

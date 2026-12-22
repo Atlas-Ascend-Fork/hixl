@@ -139,7 +139,7 @@ python hixl/hixl_d2rd_multiproc_sample.py --role server --device 2 \
 # Client
 export HCCL_INTRA_ROCE_ENABLE=1
 python hixl/hixl_d2rd_multiproc_sample.py --role client --device 0 \
-  --local-engine 10.10.10.0:16100 --remote-engine 10.10.10.1:16101 --protocol roce:device
+  --local-engine 10.10.10.2:16100 --remote-engine 10.10.10.1:16101 --protocol roce:device
 ```
 
 When using RoCE, you usually also need to specify the local NIC through `GLOO_SOCKET_IFNAME`. For complete parameters and configuration, see the [Python sample guide](../../examples/python/README_en.md).
