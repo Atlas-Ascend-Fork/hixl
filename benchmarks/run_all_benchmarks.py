@@ -323,11 +323,21 @@ def _parse_device_ids(value: str) -> list[int]:
     return [int(part) for part in parts]
 
 
+def _parse_positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError('must be a positive integer') from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError('must be a positive integer')
+    return parsed
+
+
 def parse_all_benchmark_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Run all HIXL benchmarks')
     parser.add_argument(
         '--loops',
-        type=int,
+        type=_parse_positive_int,
         default=5,
         help='Repeat full block-step ladder per comm combo.',
     )
