@@ -33,7 +33,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 | `--transfer_size` | Total bytes per block step; also the buffer alloc/register size (the Host-side buffer of `ub_mem` is rounded up to 1 GiB when allocated with 1G pages, see [Notes](#notes)); must be divisible by the block size | `128M` |
 | `--loops` | Timed loop count per block step; each step runs 5 warmup rounds before timed loops, excluded from statistics | `1000` |
 | `--listen` | Server mode flag; port optional | Omitted; `--listen` alone defaults to port `16000` |
-| `--remote` | Client mode flag; `[IP][:PORT]`, both parts optional (omitted IP defaults to 127.0.0.1, i.e. the same machine) | Omitted |
+| `--remote` | Client mode flag; `[IP][:PORT]` is optional for IPv4 only (omitted IP defaults to 127.0.0.1, omitted PORT defaults to 16000); IPv6 addresses must be written as `[IPv6]:PORT`, e.g. `"[2001:db8::1]:18000"` (quote it so zsh does not treat the brackets as a glob) | Omitted |
 
 Size units support `K`/`M`/`G`/`T`, `KB`/`MB`/`GB`/`TB`, and `KiB`/`MiB`/`GiB`/`TiB`, all parsed as binary 1024. Bare `roce` is rejected (placement must be explicit, e.g. `roce:device`).
 
@@ -88,6 +88,12 @@ python3 hixl_benchmark.py --remote 192.168.1.10 --block_sizes 16k:2M --transfer_
 # Same-host dual-process debugging (IP optional; omitted IP defaults to 127.0.0.1)
 python3 hixl_benchmark.py --remote :16000
 python3 hixl_benchmark.py --remote
+
+# IPv6 coordination peer: the address must be bracketed, with the port after the colon
+# Server machine
+python3 hixl_benchmark.py --listen 18000
+# Client machine
+python3 hixl_benchmark.py --remote "[2001:db8::1]:18000"
 ```
 
 `--listen` and `--remote` are mutually exclusive; specifying both exits with an error.

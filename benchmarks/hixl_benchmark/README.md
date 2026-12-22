@@ -33,7 +33,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 | `--transfer_size` | 每个 block 步的传输总量，同时作为 buffer 分配/注册大小（`ub_mem` 下 Host 侧 buffer 按 1G 页申请时向上取整到 1 GiB，见[备注](#备注)）；需被 block 大小整除 | `128M` |
 | `--loops` | 每个 block 步正式计时的循环轮数；正式计时前每步另有 5 轮预热，不计入统计 | `1000` |
 | `--listen` | 服务端模式标志，端口可省略 | 不指定；仅 `--listen` 时端口默认 `16000` |
-| `--remote` | 客户端模式标志，`[IP][:PORT]` 均可省略（省略 IP 时默认 127.0.0.1，即同机） | 不指定 |
+| `--remote` | 客户端模式标志；`[IP][:PORT]` 仅对 IPv4 可省略（省略 IP 默认 127.0.0.1，省略 PORT 默认 16000）；IPv6 必须写成 `[IPv6]:PORT`，如 `"[2001:db8::1]:18000"`（建议加引号，避免 zsh 把方括号当通配符） | 不指定 |
 
 尺寸单位支持 `K`/`M`/`G`/`T`、`KB`/`MB`/`GB`/`TB`、`KiB`/`MiB`/`GiB`/`TiB`，均按二进制 1024 解析。裸 `roce` 会报错（需显式指定 placement，如 `roce:device`）。
 
@@ -88,6 +88,12 @@ python3 hixl_benchmark.py --remote 192.168.1.10 --block_sizes 16k:2M --transfer_
 # 同机双进程调试（IP 可省略，省略时默认 127.0.0.1）
 python3 hixl_benchmark.py --remote :16000
 python3 hixl_benchmark.py --remote
+
+# IPv6 协调对端：地址必须加方括号，端口照常跟在冒号后
+# 服务端机
+python3 hixl_benchmark.py --listen 18000
+# 客户端机
+python3 hixl_benchmark.py --remote "[2001:db8::1]:18000"
 ```
 
 `--listen` 与 `--remote` 互斥，同时指定会报错退出。

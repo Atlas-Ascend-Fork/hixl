@@ -413,6 +413,11 @@ class Options:
                 fail(f"Invalid --remote:{value}, port must be an integer")
             return host, port
         if ":" in value:
+            if value.count(":") >= 2:
+                fail(
+                    f"Invalid --remote:{value}, IPv6 address must be written as "
+                    f"[IPv6]:PORT (for example [::1]:{DEFAULT_ENGINE_PORT})"
+                )
             host, port_text = value.rsplit(":", 1)
             try:
                 port = int(port_text)
@@ -493,18 +498,58 @@ def _recv_exact(sock, size):
     return data
 
 
+def format_engine_address(host, port):
+    """Format an engine endpoint, bracketing IPv6 hosts and unwrapping IPv4-mapped peers."""
+    if host.startswith("::ffff:") and "." in host:
+        host = host[7:]
+    if ":" in host:
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
+
+
+def _create_coord_server_socket(port):
+    """Bind a dual-stack listener when available, otherwise fall back to IPv4."""
+    ipv6_error = None
+    server = None
+    try:
+        server = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        v6only = getattr(socket, "IPV6_V6ONLY", None)
+        if v6only is not None:
+            server.setsockopt(socket.IPPROTO_IPV6, v6only, 0)
+        server.bind(("::", port))
+        return server
+    except OSError as exc:
+        ipv6_error = exc
+        if server is not None:
+            server.close()
+    LOG.warning(
+        "IPv6 dual-stack listen unavailable, falling back to IPv4: %s", ipv6_error
+    )
+    try:
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("0.0.0.0", port))
+        return server
+    except OSError as exc:
+        if server is not None:
+            server.close()
+        fail(
+            f"Call api:socket.bind failed, ret ipv6:{ipv6_error}, ipv4:{exc}, "
+            f"param:port:{port}"
+        )
+
+
 class CoordServer:
     """Target-side coordination channel: exchange address, serve verify and done."""
 
     def __init__(self, port):
-        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server = _create_coord_server_socket(port)
         try:
-            self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self._server.bind(("0.0.0.0", port))
             self._server.listen(1)
         except OSError as exc:
             self._server.close()
-            fail(f"Call api:socket.bind failed, ret:{exc}, param:0.0.0.0:{port}")
+            fail(f"Call api:socket.listen failed, ret:{exc}, param:port:{port}")
         self._server.settimeout(COORD_ACCEPT_TIMEOUT_S)
 
     def accept(self):

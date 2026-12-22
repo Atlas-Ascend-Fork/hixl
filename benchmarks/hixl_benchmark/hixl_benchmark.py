@@ -71,6 +71,7 @@ from bench_lib import (
     Report,
     StepResult,
     fail,
+    format_engine_address,
 )
 
 LOG = logging.getLogger("hixl_benchmark")
@@ -524,7 +525,7 @@ def run_target(config):
     conn = None
     try:
         conn = coord.accept()
-        config.target_engine = f"{conn.getsockname()[0]}:{config.engine_port}"
+        config.target_engine = format_engine_address(conn.getsockname()[0], config.engine_port)
         with EngineSession(config, target_side=True) as session:
             LOG.info(
                 "Target ready, engine:%s, device:%d, acl source:%s",
