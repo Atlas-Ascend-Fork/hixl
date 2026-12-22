@@ -316,6 +316,73 @@ class TestHixlBuildOnline(unittest.TestCase):
         self.assertIsNone(manager._find_available_so())
         self.assertFalse((cache_dir / so_name).exists())
 
+    def test_external_cache_lock_does_not_discard_package_binding(self):
+        pkg_dir = self.tmpdir / "pkg"
+        cache_dir = self.tmpdir / "cache"
+        pkg_dir.mkdir()
+        cache_dir.mkdir()
+        self._make_stub_src(pkg_dir / "_src")
+        manager = self._new_manager(pkg_dir)
+        manager._cache_dir_value = cache_dir
+        suffix = ".cpython-312-test.so"
+        pkg_so = pkg_dir / ("hixl" + suffix)
+        cache_so = cache_dir / ("hixl" + suffix)
+        pkg_so.write_bytes(b"other process output")
+        cache_so.write_bytes(b"stale local output")
+        replacement = cache_dir / "replacement.so"
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(
+                    self.mod.importlib.machinery, "EXTENSION_SUFFIXES", [suffix]
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    manager, "_wait_for_pkg_dir_compilation", return_value=False
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(manager, "_do_compile", return_value=replacement)
+            )
+            load = stack.enter_context(mock.patch.object(manager, "_load_from_cache"))
+            manager._ensure_locked()
+
+        self.assertEqual(pkg_so.read_bytes(), b"other process output")
+        self.assertFalse(cache_so.exists())
+        load.assert_called_once_with(replacement)
+
+    def test_external_cache_still_prefers_valid_package_binding(self):
+        pkg_dir = self.tmpdir / "pkg"
+        cache_dir = self.tmpdir / "cache"
+        pkg_dir.mkdir()
+        cache_dir.mkdir()
+        self._make_stub_src(pkg_dir / "_src")
+        manager = self._new_manager(pkg_dir)
+        manager._cache_dir_value = cache_dir
+        suffix = ".cpython-312-test.so"
+        pkg_so = pkg_dir / ("hixl" + suffix)
+        pkg_so.write_bytes(b"valid package binding")
+        with mock.patch.object(
+            self.mod.importlib.machinery, "EXTENSION_SUFFIXES", [suffix]
+        ):
+            manager._write_build_meta(pkg_dir)
+            self.assertEqual(manager._find_available_so(), pkg_so)
+
+    def test_package_cache_lock_still_discards_stale_package_binding(self):
+        pkg_dir = self.tmpdir / "pkg"
+        pkg_dir.mkdir()
+        manager = self._new_manager(pkg_dir)
+        manager._cache_dir_value = pkg_dir
+        suffix = ".cpython-312-test.so"
+        pkg_so = pkg_dir / ("hixl" + suffix)
+        pkg_so.write_bytes(b"stale local output")
+        with mock.patch.object(
+            self.mod.importlib.machinery, "EXTENSION_SUFFIXES", [suffix]
+        ):
+            self.assertIsNone(manager._find_available_so())
+        self.assertFalse(pkg_so.exists())
+
     def test_stale_upgraded_so_not_fast_pathed(self):
         """升级换包后 (build_timestamp 变化) 旧在线编译产物不走快路径."""
         pkg_dir = self.tmpdir / "pkg"

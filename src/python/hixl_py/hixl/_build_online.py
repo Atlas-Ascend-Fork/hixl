@@ -435,10 +435,11 @@ class BuildOnlineHixlManager:
 
         预编译随包产物与在线编译产物同名同格式 (hixl.cpython-3XX-*.so), 统一由
         meta (轻校验: 构建时间戳/Python 版本) 判定可用性; 通用名产物 (hixl.so
-        等) 为旧包遗留, 不信任。校验失败时仅当 allow_discard=True (已持锁) 才
-        删除——锁外删除会与持锁进程 "写完 .so 未写 meta" 的窗口竞争, 误删其产物。
+        等) 为旧包遗留, 不信任。仅当 allow_discard=True 且候选在当前加锁的
+        目标目录中时清理, 避免误删另一目录内其他进程正在写入的产物。
         """
-        for directory in dict.fromkeys((self.pkg_dir, self._cache_dir())):
+        target_dir = self._cache_dir()
+        for directory in dict.fromkeys((self.pkg_dir, target_dir)):
             found = self._search_dir(directory)
             if found is None or ".cpython-" not in found.name:
                 continue  # 通用名产物为旧包遗留, 不信任 (见 _probe_pkg_dir_binding)
@@ -448,6 +449,12 @@ class BuildOnlineHixlManager:
                 # 锁外不删除, 跳过陈旧候选继续探测其他目录 (如缓存目录仍有有效产物)
                 _log.warning(
                     "Binding failed integrity check, re-verify under lock: %s", found
+                )
+                continue
+            if directory != target_dir:
+                _log.warning(
+                    "Binding failed integrity check outside locked directory, skipping: %s",
+                    found,
                 )
                 continue
             _log.warning(
