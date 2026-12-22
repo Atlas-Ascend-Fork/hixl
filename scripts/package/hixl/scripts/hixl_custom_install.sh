@@ -216,7 +216,10 @@ get_newname() {
     local bname="$(basename "$fname")"
     while true; do
         log "INFO" "\033[32mplease input a new name for file '$bname' (input q to quit, input l to list files in target directory):\033[0m"
-        read newname
+        if ! read -r newname && [ -z "$newname" ]; then
+            log "ERROR" "input ended while waiting for confirmation."
+            return 1
+        fi
         if [ "$newname" = "q" ]; then
             newname=""
             return
@@ -244,7 +247,10 @@ get_input() {
     [ "$all_yes_flag" = y ] && return
     while true; do
         log "INFO" "\033[32mfile '$fname' already exists, do you want to overwrite/rename it? [y(yes)/n(no)/r(rename)/a(yes to all)]\033[0m"
-        read yn
+        if ! read -r yn && [ -z "$yn" ]; then
+            log "ERROR" "input ended while waiting for confirmation."
+            return 1
+        fi
         if [ "$yn" = y -o "$yn" = yes ]; then
             overwrite=y
             return
@@ -253,7 +259,9 @@ get_input() {
             return
         elif [ "$yn" = r -o "$yn" = rename ]; then
             overwrite=r
-            get_newname "$fname"
+            if ! get_newname "$fname"; then
+                return 1
+            fi
             [ "x$newname" != "x" ] && return
         elif [ "$yn" = a -o "$yn" = all ]; then
             overwrite=y
@@ -301,7 +309,10 @@ migrate_user_assets() {
             else
                 log "INFO" "migrating file '$src' ..."
                 if [ -e "$dst" ]; then
-                    get_input "$dst"
+                    if ! get_input "$dst"; then
+                        IFS="$OLD_IFS"
+                        return 1
+                    fi
                     if [ "$overwrite" = y ]; then
                         log "INFO" "cp -rpf $src $dst"
                         mkdir -p $(dirname "$dst") && cp -rpf "$src" "$dst"
@@ -376,9 +387,7 @@ custom_install() {
 
         if [ "x$stage" = "xinstall" ]; then
             log "INFO" "hixl do migrate user assets."
-            migrate_user_assets atc
-            migrate_user_assets fwkacllib
-            if [ $? -ne 0 ]; then
+            if ! migrate_user_assets atc || ! migrate_user_assets fwkacllib; then
                 log "WARNING" "failed to copy custom directories."
                 return 1
             fi
