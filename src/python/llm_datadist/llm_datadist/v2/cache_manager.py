@@ -228,6 +228,9 @@ class CacheManager(object):
             for src_block, dst_blocks in copy_block_info.items()
             for dst_block in dst_blocks
         ]
+        # Native CopyCache treats an empty block list as a continuous whole-cache copy.
+        if not copy_block_infos:
+            return
         param = (
             cache.cache_id,
             cache.cache_id,

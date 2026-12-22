@@ -170,6 +170,16 @@ class CacheManagerLifecycleTest(unittest.TestCase):
                 else:
                     self.assertTrue(self.backend.mock_calls)
 
+    def test_copy_blocks_with_no_pairs_skips_backend(self):
+        manager = CacheManager(self.backend, OPTIONS)
+        desc = CacheDesc(2, [4, 2], DataType.DT_INT8)
+        blocks = Cache(8, desc, [4096, 8192], manager, False, True)
+        for copy_block_info in ({}, {0: []}):
+            with self.subTest(copy_block_info=copy_block_info):
+                self.backend.reset_mock()
+                manager.copy_blocks(blocks, copy_block_info)
+                self.backend.copy_cache_v2.assert_not_called()
+
     def test_repeated_finalize_keeps_manager_expired(self):
         engine = self.start_engine()
         manager = engine.cache_manager
