@@ -77,6 +77,8 @@ Test options:
 
 - 参数详细解释
 
+  正常执行`hixl_build`前会清理`build`和`build_out`。正常执行`hixl_test`前会安装依赖并清理`build_test`。查询阶段帮助（如`-h`、`--help`或`-vh`）会保留已有产物并跳过依赖安装。作为其他选项的值传入的`-h`不会触发帮助。
+
   - `hixl_build`：执行编译
   - `hixl_test`：执行UTST
   - `hixl_install`：安装编译出来的hixl

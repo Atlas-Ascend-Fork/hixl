@@ -77,6 +77,8 @@ Test options:
 
 - Parameter description
 
+  A normal `hixl_build` clears `build` and `build_out`. A normal `hixl_test` installs the test dependencies and clears `build_test`. A phase help request (for example `-h`, `--help` or `-vh`) preserves the existing outputs and skips dependency installation. Passing `-h` as the value of another option does not request help.
+
   - `hixl_build`: run the build
   - `hixl_test`: run UTST
   - `hixl_install`: install the hixl package produced by the build

@@ -34,8 +34,49 @@ usage() {
     echo ""
 }
 
+# Use the same getopt mode as build.sh and tests/run_test.sh. In particular,
+# the installed getopt decides whether a short cluster contains a long option.
+phase_help_requested() {
+    local phase="$1" short_opts long_opts parsed
+    shift
+    if (( $# == 1 )) && [[ "$1" == -h || "$1" == --help ]]; then
+        return 0
+    fi
+    if [[ "$phase" == build ]]; then
+        short_opts='j:hv'
+        long_opts='help,verbose,pkg,pkg-type:,examples,cann_3rd_lib_path:,cann-3rd-lib-path:,output_path:,output-path:,build_type:,build-type:,sign-script:,sign_script:,host,experimental,asan,cov,enable_sign,enable-sign'
+    else
+        short_opts='t::s:cj:hvf:'
+        long_opts='test::,suite:,cov,help,verbose,cann_3rd_lib_path:,cann-3rd-lib-path:,asan,changed-files-file:'
+    fi
+
+    # GNU getopt quotes values for Bash. Never evaluate compatibility-mode output.
+    if [[ -n "${GETOPT_COMPATIBLE+x}" ]]; then
+        return 1
+    fi
+    parsed=$(getopt -a -o "$short_opts" -l "$long_opts" -- "$@" 2>/dev/null) || return 1
+    eval set -- "$parsed"
+    while (( $# )); do
+        case "$1" in
+            --) return 1 ;;
+            -h|--help) return 0 ;;
+            -j|-s|-f|-t|--test|--suite|--changed-files-file|--pkg-type|--build[-_]type|--output[-_]path|--sign[-_]script|--cann[-_]3rd[-_]lib[-_]path)
+                # getopt supplies a value even for an omitted optional argument.
+                shift 2
+                ;;
+            *) shift ;;
+        esac
+    done
+    return 1
+}
+
 # 执行构建
 build_hixl() {
+    if phase_help_requested build "$@"; then
+        bash "${HIXLPATH}/build.sh" "$@"
+        return $?
+    fi
+
     if [ -d "${HIXLPATH}/build" ] || [ -d "${HIXLPATH}/build_out" ]; then
         echo "Found existing build directories. Cleaning..."
         rm -rf "${HIXLPATH}/build" "${HIXLPATH}/build_out"
@@ -49,18 +90,13 @@ build_hixl() {
 
 # 执行测试用例
 test_hixl() {
-    local has_help=false
-    for arg in "$@"; do
-        if [ "$arg" == "-h" ] || [ "$arg" == "--help" ]; then
-            has_help=true
-            break
-        fi
-    done
-    if [ "$has_help" = false ]; then
-        if ! pip3 install -r "${HIXLPATH}/requirements.txt"; then
-            echo "pip install failed."
-            exit 1
-        fi
+    if phase_help_requested test "$@"; then
+        bash "${HIXLPATH}/tests/run_test.sh" "$@"
+        return $?
+    fi
+    if ! pip3 install -r "${HIXLPATH}/requirements.txt"; then
+        echo "pip install failed."
+        exit 1
     fi
 
     if [ -d "${HIXLPATH}/build_test" ]; then
