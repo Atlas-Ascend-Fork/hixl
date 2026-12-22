@@ -83,6 +83,7 @@ Raises **LLMException** for an invalid **layer\_range**.
 
 - With **enable\_remote\_cache\_accessible** enabled, **cache\_key** must be **CacheKeyByIdAndIndex**.
 - For D2H and H2D transfers, configure a Device memory pool of at least 100M during Host-side initialization.
+- One call accepts at most 2043 destination tensor addresses. Without a layer range, the count is the cache's total tensor count. With a layer range, the count is the number of layers multiplied by **tensor\_num\_per\_layer**. When **tensor\_num\_per\_layer** is 2, one call transfers at most 1021 layers. A larger count raises **LLMException** with **LLM\_PARAM\_INVALID**. Split a larger transfer with **src\_layer\_range** and **dst\_layer\_range**.
 
 ## pull\_blocks
 
@@ -133,6 +134,7 @@ See [Running the Examples](../../../../examples/python/README_en.md).
 - When **src\_cache** is on **HOST** and **dst\_cache** is on **DEVICE**, both must be blocks caches.
 - Enabling **enable\_remote\_cache\_accessible** adds additional constraints. See its Constraints section.
 - For D2H and H2D transfers, configure a Device memory pool of at least 100M during Host-side initialization.
+- One call accepts at most 2043 destination tensor addresses. Without a layer range, the count is the cache's total tensor count. With a layer range, the count is the number of layers multiplied by **tensor\_num\_per\_layer**. When **tensor\_num\_per\_layer** is 2, one call transfers at most 1021 layers. A larger count raises **LLMException** with **LLM\_PARAM\_INVALID**. Split a larger transfer with **src\_layer\_range** and **dst\_layer\_range**.
 
 ## register\_cache
 
@@ -350,6 +352,7 @@ See [Running the Examples](../../../../examples/python/README_en.md).
 - When **src\_cache** is on **HOST** and **dst\_cache** is on **DEVICE**, both must be PA caches.
 - Enabling **enable\_remote\_cache\_accessible** adds additional constraints. See its Constraints section.
 - For D2H and H2D transfers, configure a Device memory pool during Host-side initialization.
+- This interface transfers layer by layer internally, with **tensor\_num\_per\_layer** destination tensor addresses per transfer, and is not subject to the 2043 destination tensor address limit for a single pull request.
 - Currently, **src\_layer\_range** and **dst\_layer\_range** must have identical values.
 
 ## push\_cache
@@ -402,6 +405,7 @@ Raises **LLMException** for an invalid **layer\_range**.
 - When **src\_cache** is on **HOST** and **dst\_cache** is on **DEVICE**, both must be contiguous caches.
 - With **enable\_remote\_cache\_accessible** enabled, **cache\_key** must be **CacheKeyByIdAndIndex**.
 - For D2H and H2D transfers, configure a Device memory pool during Host-side initialization.
+- This interface transfers layer by layer internally, with **tensor\_num\_per\_layer** destination tensor addresses per transfer, and is not subject to the 2043 destination tensor address limit for a single pull request.
 - Currently, **src\_layer\_range** and **dst\_layer\_range** must have identical values.
 
 ## remap\_registered\_memory

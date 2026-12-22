@@ -41,6 +41,10 @@ TEST(TransferMessageLimitsTest, RequestSizeWithinDefaultBuffer) {
   const uint64_t request_size = CalcMinRequestSize(kDstAddrCount, 0U, kBufferInfoMultiplierD2h);
   EXPECT_LE(request_size, kMaxRequestPayloadSize);
 }
+
+TEST(TransferMessageLimitsTest, DocumentedDstAddrCountIs2043) {
+  EXPECT_EQ(kMaxDstAddrCount, 2043U);
+}
 }  // namespace
 }  // namespace transfer_message_limits
 }  // namespace llm

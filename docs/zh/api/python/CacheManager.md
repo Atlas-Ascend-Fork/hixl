@@ -81,6 +81,7 @@ layer\_range参数异常会抛出LLMException异常。
 
 - 开启enable\_remote\_cache\_accessible时，只支持cache\_key类型为CacheKeyByIdAndIndex。
 - 在D2H和H2D传输场景，需要在Host端初始化时配置Device内存池, 且内存池大小至少配置为100M。
+- 单次调用的目的tensor地址个数不能超过2043。未指定层范围时，该个数为Cache的tensor总数；指定层范围时，该个数为层数乘以tensor\_num\_per\_layer。tensor\_num\_per\_layer为2时，单次最多1021层。超出时抛出LLMException，错误码为LLM\_PARAM\_INVALID。层数更多时，请通过src\_layer\_range与dst\_layer\_range分批调用。
 
 ## pull\_blocks
 
@@ -131,6 +132,7 @@ pull_blocks(src_cache_key: Union[CacheKey, CacheKeyByIdAndIndex, BlocksCacheKey]
 - 当src\_cache是HOST设备时，dst\_cache是DEVICE设备时，仅支持src\_cache与dst\_cache都为blocks cache的场景。
 - 开启enable\_remote\_cache\_accessible时会引入额外约束，详见该配置的约束说明章节。
 - 在D2H和H2D传输场景，需要在Host端初始化时配置Device内存池，且内存池大小至少配置为100M。
+- 单次调用的目的tensor地址个数不能超过2043。未指定层范围时，该个数为Cache的tensor总数；指定层范围时，该个数为层数乘以tensor\_num\_per\_layer。tensor\_num\_per\_layer为2时，单次最多1021层。超出时抛出LLMException，错误码为LLM\_PARAM\_INVALID。层数更多时，请通过src\_layer\_range与dst\_layer\_range分批调用。
 
 ## register\_cache
 
@@ -348,6 +350,7 @@ push_blocks(self,
 - 当src\_cache是HOST设备时，dst\_cache是DEVICE设备时，仅支持src\_cache与dst\_cache都为PA的场景。
 - 开启enable\_remote\_cache\_accessible时会引入额外约束，详见该配置的约束说明章节。
 - 在D2H和H2D传输场景，需要在Host端初始化时配置Device内存池。
+- 该接口由内部按层逐层传输，每次传输tensor\_num\_per\_layer个目的tensor地址，不受单次pull请求2043个目的tensor地址上限的限制。
 - 当前仅支持src\_layer\_range和dst\_layer\_range取值一致。
 
 ## push\_cache
@@ -400,6 +403,7 @@ layer\_range参数异常会抛出LLMException异常。
 - 当src\_cache是HOST设备时，dst\_cache是DEVICE设备时，仅支持src\_cache与dst\_cache都为连续cache的场景。
 - 开启enable\_remote\_cache\_accessible时，只支持cache\_key类型为CacheKeyByIdAndIndex。
 - 在D2H和H2D传输场景，需要在Host端初始化时配置Device内存池。
+- 该接口由内部按层逐层传输，每次传输tensor\_num\_per\_layer个目的tensor地址，不受单次pull请求2043个目的tensor地址上限的限制。
 - 当前仅支持src\_layer\_range和dst\_layer\_range取值一致。
 
 ## remap\_registered\_memory

@@ -31,6 +31,8 @@ constexpr uint32_t kMaxDstAddrCount =
     static_cast<uint32_t>((kMaxResponsePayloadSize > kResponseInfoHeaderSize
                                ? (kMaxResponsePayloadSize - kResponseInfoHeaderSize) / sizeof(uint64_t)
                                : 0U));
+// Public API docs state this limit. Update those docs together with this value.
+static_assert(kMaxDstAddrCount == 2043U, "destination tensor address limit changed");
 
 constexpr uint64_t kMaxTransferInfoCount =
     (kMaxRequestPayloadSize > sizeof(TransferCacheReq)

@@ -423,6 +423,8 @@ Status PullKvCache(const CacheIndex &src_cache_index,
 
 该接口调用之前，需要先调用LinkLlmClusters接口完成初始化。
 
+单次调用的目的tensor地址个数不能超过2043，超出时返回LLM\_PARAM\_INVALID。未指定层范围时，该个数为Cache的tensor总数；指定层范围时，该个数为层数乘以tensor\_num\_per\_layer。tensor\_num\_per\_layer为2时，单次最多1021层。层数更多时，请通过src\_layer\_range与dst\_layer\_range分批调用。
+
 ## PullKvBlocks
 
 **功能说明**
@@ -465,6 +467,8 @@ Status PullKvBlocks(const CacheIndex &src_cache_index,
 **约束说明**
 
 该接口调用之前，需要先调用LinkLlmClusters接口完成初始化。
+
+单次调用的目的tensor地址个数不能超过2043，超出时返回LLM\_PARAM\_INVALID。未指定层范围时，该个数为Cache的tensor总数；指定层范围时，该个数为层数乘以tensor\_num\_per\_layer。tensor\_num\_per\_layer为2时，单次最多1021层。层数更多时，请通过src\_layer\_range与dst\_layer\_range分批调用。
 
 ## PushKvCache
 
@@ -509,6 +513,8 @@ Status PushKvCache(const Cache &src_cache,
 
 该接口调用之前，需要先调用LinkLlmClusters接口完成初始化。
 
+该接口由内部按层逐层传输，每次传输tensor\_num\_per\_layer个目的tensor地址，不受单次pull请求2043个目的tensor地址上限的限制。
+
 ## PushKvBlocks
 
 **功能说明**
@@ -551,6 +557,8 @@ Status PushKvBlocks(const Cache &src_cache,
 **约束说明**
 
 该接口调用之前，需要先调用LinkLlmClusters接口完成初始化。
+
+该接口由内部按层逐层传输，每次传输tensor\_num\_per\_layer个目的tensor地址，不受单次pull请求2043个目的tensor地址上限的限制。
 
 ## RegisterKvCache
 

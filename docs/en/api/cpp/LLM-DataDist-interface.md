@@ -429,6 +429,8 @@ See [Running the Examples](../../../../examples/cpp/README_en.md).
 
 Call **LinkLlmClusters** to complete initialization before this API.
 
+One call accepts at most 2043 destination tensor addresses. A larger count returns **LLM\_PARAM\_INVALID**. Without a layer range, the count is the cache's total tensor count. With a layer range, the count is the number of layers multiplied by **tensor\_num\_per\_layer**. When **tensor\_num\_per\_layer** is 2, one call transfers at most 1021 layers. Split a larger transfer with **src\_layer\_range** and **dst\_layer\_range**.
+
 ## PullKvBlocks
 
 **Description**
@@ -471,6 +473,8 @@ See [Running the Examples](../../../../examples/cpp/README_en.md).
 **Constraints**
 
 Call **LinkLlmClusters** to complete initialization before this API.
+
+One call accepts at most 2043 destination tensor addresses. A larger count returns **LLM\_PARAM\_INVALID**. Without a layer range, the count is the cache's total tensor count. With a layer range, the count is the number of layers multiplied by **tensor\_num\_per\_layer**. When **tensor\_num\_per\_layer** is 2, one call transfers at most 1021 layers. Split a larger transfer with **src\_layer\_range** and **dst\_layer\_range**.
 
 ## PushKvCache
 
@@ -515,6 +519,8 @@ See [Running the Examples](../../../../examples/cpp/README_en.md).
 
 Call **LinkLlmClusters** to complete initialization before this API.
 
+This interface transfers layer by layer internally, with **tensor\_num\_per\_layer** destination tensor addresses per transfer, and is not subject to the 2043 destination tensor address limit for a single pull request.
+
 ## PushKvBlocks
 
 **Description**
@@ -557,6 +563,8 @@ See [Running the Examples](../../../../examples/cpp/README_en.md).
 **Constraints**
 
 Call **LinkLlmClusters** to complete initialization before this API.
+
+This interface transfers layer by layer internally, with **tensor\_num\_per\_layer** destination tensor addresses per transfer, and is not subject to the 2043 destination tensor address limit for a single pull request.
 
 ## RegisterKvCache
 
