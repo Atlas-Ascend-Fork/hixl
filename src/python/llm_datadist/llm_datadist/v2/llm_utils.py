@@ -10,6 +10,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------
 # fmt: off
+from copy import copy
 from dataclasses import dataclass
 from itertools import count
 from threading import Thread
@@ -150,7 +151,7 @@ class TransferCacheJob:
     def __init__(self, params: TransferCacheParameters,
                  layer_synchronizer: LayerSynchronizer,
                  transfer_cache_func):
-        self._transfer_configs = params.transfer_configs
+        self._transfer_configs = [copy(config) for config in params.transfer_configs]
         self._src_block_indices = params.src_block_indices
         self._dst_block_indices = params.dst_block_indices
         self._dst_block_memory_size = params.dst_block_memory_size

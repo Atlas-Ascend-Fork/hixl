@@ -193,6 +193,37 @@ class TransferLayerRangeUt(unittest.TestCase):
         self.assertIn("range(0, 2)", str(ctx.exception))
         self.assertIn("range(0, 1)", str(ctx.exception))
 
+    def test_default_source_range_does_not_leak_between_jobs(self):
+        config = TransferConfig(1, [10, 11, 12, 13])
+        synchronizer = RecordingLayerSynchronizer()
+        first_cache = SimpleNamespace(
+            cache_id=1,
+            cache_desc=CacheDesc(4, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+        )
+        first_job = TransferCacheJob(
+            TransferCacheParameters(first_cache, [config]),
+            synchronizer,
+            lambda *_: int(LLMStatusCode.LLM_SUCCESS),
+        )
+        first_job.init()
+        first_job.transfer_layers()
+
+        self.assertIsNone(config.src_layer_range)
+
+        second_cache = SimpleNamespace(
+            cache_id=2,
+            cache_desc=CacheDesc(6, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+        )
+        second_job = TransferCacheJob(
+            TransferCacheParameters(second_cache, [config]),
+            synchronizer,
+            lambda *_: int(LLMStatusCode.LLM_SUCCESS),
+        )
+        with self.assertRaises(LLMException):
+            second_job.init()
+
+        self.assertIsNone(config.src_layer_range)
+
     def test_transfer_config_equal_dst_range_keeps_src_offset_addressing(self):
         recorded = []
 
