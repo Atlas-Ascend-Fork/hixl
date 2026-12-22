@@ -733,7 +733,7 @@ class TransferConfig:
         check_layer_range("src_layer_range", src_layer_range)
         self._check_src_batch_index(src_batch_index)
         self._dst_cluster_id = dst_cluster_id
-        self._dst_addrs = dst_addrs
+        self._dst_addrs = list(dst_addrs)
         self._src_layer_range = src_layer_range
         self._src_batch_index = src_batch_index
         self._dst_layer_range = None
@@ -756,7 +756,7 @@ class TransferConfig:
 
     @property
     def dst_addrs(self) -> List[int]:
-        return self._dst_addrs
+        return list(self._dst_addrs)
 
     @property
     def src_layer_range(self) -> Optional[range]:
@@ -774,7 +774,7 @@ class TransferConfig:
     @dst_addrs.setter
     def dst_addrs(self, dst_addrs: List[int]) -> None:
         self._check_dst_addrs(dst_addrs)
-        self._dst_addrs = dst_addrs
+        self._dst_addrs = list(dst_addrs)
 
     @src_layer_range.setter
     def src_layer_range(self, layer_range: Optional[range]) -> None:

@@ -124,6 +124,38 @@ class TransferLayerRangeUt(unittest.TestCase):
         self.assertIn("range(0, 2)", str(ctx.exception))
         self.assertIn("range(0, 1)", str(ctx.exception))
 
+    def test_transfer_config_address_lists_cannot_bypass_validation(self):
+        initial_addrs = [10, 11]
+        config = TransferConfig(1, initial_addrs, range(0, 1))
+        initial_addrs[0] = -1
+        returned_addrs = config.dst_addrs
+        returned_addrs[1] = -2
+        self.assertEqual(config.dst_addrs, [10, 11])
+
+        replacement_addrs = [20, 21]
+        config.dst_addrs = replacement_addrs
+        replacement_addrs[0] = -3
+        self.assertEqual(config.dst_addrs, [20, 21])
+        with self.assertRaises((TypeError, ValueError)):
+            config.dst_addrs = [30, -4]
+        self.assertEqual(config.dst_addrs, [20, 21])
+
+        src_cache = SimpleNamespace(
+            cache_id=1,
+            cache_desc=CacheDesc(2, [1, 2], DataType.DT_INT8, Placement.DEVICE),
+        )
+        recorded = []
+        job = TransferCacheJob(
+            TransferCacheParameters(src_cache, [config]),
+            RecordingLayerSynchronizer(),
+            lambda _task_id, transfer, _block_config: (
+                recorded.append(transfer[3]) or int(LLMStatusCode.LLM_SUCCESS)
+            ),
+        )
+        job.init()
+        self.assertEqual(job.transfer_layer(0, 0, config), LLMStatusCode.LLM_SUCCESS)
+        self.assertEqual(recorded, [[20, 21]])
+
     def test_transfer_config_src_setter_rejects_unequal_dst_layer_range(self):
         config = TransferConfig(1, [1, 2, 3, 4])
         config.dst_layer_range = range(0, 1)
