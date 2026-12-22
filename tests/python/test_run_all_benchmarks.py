@@ -58,7 +58,7 @@ def test_single_device_kv_only_reaches_kv_runner(monkeypatch):
     monkeypatch.setattr(
         run_all_benchmarks, "run_kv_benchmarks", lambda spec: received.append(spec) or 1
     )
-    monkeypatch.setattr(run_all_benchmarks, "render_perf_report", lambda *_args: None)
+    monkeypatch.setattr(run_all_benchmarks, "render_perf_report", lambda *_args: 0)
     assert run_all_benchmarks.main() == 0
     assert received[0].devices == [0]
 

@@ -421,10 +421,10 @@ def run_comm_suite(args: argparse.Namespace, platform_id: str, devs: list[int]) 
     return comm_ok, comm_total
 
 
-def render_perf_report(platform_id: str, comm_ok: int, output_path: Path | None) -> None:
+def render_perf_report(platform_id: str, comm_ok: int, output_path: Path | None) -> int:
     comm_csv_dir = BENCHMARKS_DIR / 'comm_benchmark' / 'output'
     if comm_ok <= 0 or not list(comm_csv_dir.glob('comm_result_*.csv')):
-        return
+        return 0
     log.info('\n[INFO] Generating perf.md from CSVs...')
     render_cmd = [
         sys.executable,
@@ -436,7 +436,8 @@ def render_perf_report(platform_id: str, comm_ok: int, output_path: Path | None)
         render_cmd.append(f'--output={output_path}')
     ret = subprocess.run(render_cmd, check=False)
     if ret.returncode != 0:
-        log.warning('[WARN] render_perf_md.py failed')
+        log.error('[ERROR] render_perf_md.py failed with return code %s', ret.returncode)
+    return ret.returncode
 
 
 def benchmark_exit_code(comm_ok: int, kv_ok: int, comm_requested: bool, kv_requested: bool) -> int:
@@ -480,7 +481,9 @@ def main() -> int:
     if exit_code != 0:
         log.warning('[WARN] No successful benchmarks, skipping perf.md generation')
         return exit_code
-    render_perf_report(platform_id, comm_ok, args.output)
+    report_returncode = render_perf_report(platform_id, comm_ok, args.output)
+    if report_returncode != 0:
+        return report_returncode
     log.info('\n[DONE]')
     return 0
 
