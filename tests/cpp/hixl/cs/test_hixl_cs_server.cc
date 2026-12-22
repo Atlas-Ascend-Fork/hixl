@@ -9,6 +9,7 @@
  */
 
 #include <vector>
+#include <mutex>
 #include <cerrno>
 #include <cstdlib>
 #include <thread>
@@ -871,6 +872,72 @@ TEST_F(HixlCSTest, CreateServerWithHccsDeviceEndpointSkipsNotifyAddressResolve) 
   EXPECT_EQ(slots[0].notify_len, 0U);
 
   EXPECT_EQ(HixlCSServerDestroy(server_handle), SUCCESS);
+}
+
+TEST_F(HixlCSTest, ChannelIndicesAreSharedAcrossServerLifetimes) {
+  uint64_t previous = 0U;
+  bool have_previous = false;
+  for (uint32_t lifetime = 0U; lifetime < 2U; ++lifetime) {
+    HixlServerConfig config{};
+    HixlServerHandle handle = nullptr;
+    HixlServerDesc desc{};
+    desc.server_ip = "127.0.0.1";
+    desc.server_port = kPort;  // Reuse this fixture's reserved port after server destruction.
+    desc.endpoint_list = default_eps.data();
+    desc.endpoint_list_num = default_eps.size();
+    ASSERT_EQ(HixlCSServerCreate(&desc, &config, &handle), SUCCESS);
+    HIXL_MAKE_GUARD(server_cleanup, [&] { (void)HixlCSServerDestroy(handle); });
+    ASSERT_EQ(HixlCSServerListen(handle, kBackLog), SUCCESS);
+    int32_t fd = -1;
+    ASSERT_EQ(test::Connect("127.0.0.1", kPort, fd, 1), SUCCESS);
+    HIXL_MAKE_GUARD(connection_cleanup, [&] { (void)close(fd); });
+    for (uint32_t request = 0U; request < 2U; ++request) {
+      SendMatchEndpointReq(fd);
+      MatchEndpointResp response{};
+      GetMatchEndpointResp(fd, response);
+      if (have_previous) {
+        EXPECT_EQ(response.channel_index, previous + 1U);
+      }
+      previous = response.channel_index;
+      have_previous = true;
+    }
+  }
+}
+
+TEST_F(HixlCSTest, ChannelNameUsesActualControlListenPort) {
+  HixlServerConfig config{};
+  config.global_resource_config = R"({"comm_resource_config.listen_port":65535})";
+  HixlServerDesc desc{};
+  desc.server_ip = "127.0.0.1";
+  desc.server_port = 0U;
+  desc.endpoint_list = default_eps.data();
+  desc.endpoint_list_num = default_eps.size();
+  HixlServerHandle handle = nullptr;
+  ASSERT_EQ(HixlCSServerCreate(&desc, &config, &handle), SUCCESS);
+  HIXL_MAKE_GUARD(server_cleanup, [&] { (void)HixlCSServerDestroy(handle); });
+  auto *server = static_cast<HixlCSServer *>(handle);
+  EXPECT_EQ(server->listener_connection_->GetListenPort(), 0U);
+  ASSERT_EQ(HixlCSServerListen(handle, kBackLog), SUCCESS);
+  ASSERT_NE(server->port_, 0U);
+  EXPECT_EQ(server->port_, server->listener_connection_->GetListenPort());
+  int32_t fd = -1;
+  ASSERT_EQ(test::Connect("127.0.0.1", server->port_, fd, 1), SUCCESS);
+  HIXL_MAKE_GUARD(connection_cleanup, [&] { (void)close(fd); });
+  SendMatchEndpointReq(fd);
+  MatchEndpointResp response{};
+  GetMatchEndpointResp(fd, response);
+  EXPECT_EQ(response.port, kConfiguredListenPort);
+  SendCreateChannelReq(fd, response.dst_ep_handle, response.channel_index);
+  CreateChannelResp created{};
+  GetCreateChannelResp(fd, created);
+  HcommChannelDesc channel{};
+  ASSERT_TRUE(GetLastChannelCreateDesc(&channel));
+  ASSERT_NE(channel.channelName, nullptr);
+  const std::string name = channel.channelName;
+  const std::string suffix = "_" + std::to_string(kConfiguredListenPort) + "_" + std::to_string(server->port_) + "_" +
+                             std::to_string(response.channel_index);
+  ASSERT_GE(name.size(), suffix.size());
+  EXPECT_EQ(name.substr(name.size() - suffix.size()), suffix);
 }
 
 TEST_F(HixlCSTest, TestHixlCSClient2Server) {

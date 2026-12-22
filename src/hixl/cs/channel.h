@@ -46,6 +46,7 @@ struct ChannelDesc {
   uint32_t max_transfer_count_per_batch{kDefaultMaxTransferCountPerBatch};
   bool configurable_transfer_supported{false};
   uint64_t remote_endpoint_handle{0UL};
+  uint32_t hixl_server_port{0U};  // Actual HIXL control listen port shared by both channel roles.
 };
 
 // Per-connection context handed to a Channel at Initialize time. It carries only the shared resources

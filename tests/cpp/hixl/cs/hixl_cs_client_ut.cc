@@ -1725,6 +1725,13 @@ TEST_F(HixlCSClientUT, ConnectQosUnsetWhenNotConfigured) {
   HcommChannelDesc ch_desc{};
   ASSERT_TRUE(GetLastChannelCreateDesc(&ch_desc));
   EXPECT_EQ(ch_desc.qos, 0xFFFFFFFFU);
+  ASSERT_NE(ch_desc.channelName, nullptr);
+  const std::string channel_name = ch_desc.channelName;
+  const std::string suffix =
+      "_" + std::to_string(ch_desc.port) + "_" + std::to_string(port_) + "_" + std::to_string(req.channel_index);
+  ASSERT_GE(channel_name.size(), suffix.size());
+  EXPECT_EQ(channel_name.substr(channel_name.size() - suffix.size()), suffix);
+  EXPECT_LE(channel_name.size(), HCOMM_CHANNEL_NAME_MAX_LEN);
   ASSERT_EQ(client.Destroy(), SUCCESS);
 }
 

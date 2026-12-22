@@ -537,6 +537,7 @@ Status HixlCSClient::ExchangeEndpointAndCreateChannel(uint32_t timeout_ms) {
                            global_config_.MaxTransferCountPerBatch(),
                            configurable_transfer_supported_,
                            remote_endpoint_handle_};
+  channel_desc.hixl_server_port = server_port_;
   HIXL_CHK_STATUS_RET(client_channel_->Connect(channel_desc, timeout_ms, connection_),
                       "[HixlClient] channel Connect failed. Dst[id:0x%x]", remote_endpoint_.commAddr.id);
   HIXL_LOGI("[HixlClient] Connect: remote endpoint handle = %" PRIu64, remote_endpoint_handle_);

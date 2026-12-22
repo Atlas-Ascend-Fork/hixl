@@ -9,6 +9,12 @@
  */
 
 #include <memory>
+#include <limits>
+#include <string>
+
+#include "securec.h"
+#include "hccl_stub.h"
+#include "common/scope_guard.h"
 
 #include "gtest/gtest.h"
 #include "cs/channel_factory.h"
@@ -131,4 +137,52 @@ TEST(ChannelFactoryUt, RejectsUnsupportedDeviceProtocol) {
 }
 
 }  // namespace
+TEST(ChannelNameUt, HixlControlPortSeparatesRestartedChannels) {
+  auto client_desc = MakeEndpoint(ENDPOINT_LOC_TYPE_HOST, COMM_PROTOCOL_ROCE);
+  auto server_desc = client_desc;
+  client_desc.commAddr.type = COMM_ADDR_TYPE_IP_V6;
+  server_desc.commAddr.type = COMM_ADDR_TYPE_IP_V6;
+  ASSERT_EQ(memset_s(&client_desc.commAddr.addr6, sizeof(client_desc.commAddr.addr6), 0xFF,
+                     sizeof(client_desc.commAddr.addr6)),
+            EOK);
+  ASSERT_EQ(memset_s(&server_desc.commAddr.addr6, sizeof(server_desc.commAddr.addr6), 0xEE,
+                     sizeof(server_desc.commAddr.addr6)),
+            EOK);
+  auto client = Endpoint::Create(client_desc);
+  auto server = Endpoint::Create(server_desc);
+  ASSERT_NE(client, nullptr);
+  ASSERT_NE(server, nullptr);
+  ASSERT_EQ(client->Initialize(), SUCCESS);
+  HIXL_MAKE_GUARD(client_cleanup, [&] { (void)client->Finalize(); });
+  ASSERT_EQ(server->Initialize(), SUCCESS);
+  HIXL_MAKE_GUARD(server_cleanup, [&] { (void)server->Finalize(); });
+  client->SetPort(65535U);
+  server->SetPort(65535U);
+  ChannelDesc desc{};
+  desc.remote_endpoint = server_desc;
+  desc.channel_index = 0U;
+  desc.hixl_server_port = 26000U;
+  ChannelHandle handle = 0U;
+  ASSERT_EQ(client->CreateChannel(desc, handle, 1000U), SUCCESS);
+  HcommChannelDesc recorded{};
+  ASSERT_TRUE(GetLastChannelCreateDesc(&recorded));
+  ASSERT_NE(recorded.channelName, nullptr);
+  const std::string before = recorded.channelName;
+  EXPECT_LE(before.size(), HCOMM_CHANNEL_NAME_MAX_LEN);
+  desc.remote_endpoint = client_desc;
+  desc.channel_type = ChannelType::kServer;
+  ASSERT_EQ(server->CreateChannel(desc, handle, 1000U), SUCCESS);
+  ASSERT_TRUE(GetLastChannelCreateDesc(&recorded));
+  EXPECT_EQ(before, recorded.channelName);
+  desc.hixl_server_port = 26001U;
+  ASSERT_EQ(server->CreateChannel(desc, handle, 1000U), SUCCESS);
+  ASSERT_TRUE(GetLastChannelCreateDesc(&recorded));
+  EXPECT_NE(before, recorded.channelName);
+  desc.hixl_server_port = 65535U;
+  desc.channel_index = std::numeric_limits<uint64_t>::max() - 1U;
+  ASSERT_EQ(server->CreateChannel(desc, handle, 1000U), SUCCESS);
+  ASSERT_TRUE(GetLastChannelCreateDesc(&recorded));
+  EXPECT_LE(std::string(recorded.channelName).size(), HCOMM_CHANNEL_NAME_MAX_LEN);
+}
+
 }  // namespace hixl
