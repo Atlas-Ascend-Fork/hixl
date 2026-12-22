@@ -155,6 +155,7 @@ class LlmConfig(object):
         return self.gen_options()
 
     def gen_options(self):
+        self._options.clear()
         if self.ge_options:
             self._options.update(self.ge_options)
         if self.device_id is not None:

@@ -49,6 +49,19 @@ class TestLlmConfig(unittest.TestCase):
         self.assertEqual(options["ge.exec.deviceId"], "0;1")
         self.assertEqual(options["ge.session_device_id"], "0")
 
+    def test_gen_options_discards_values_removed_from_config(self):
+        self.config.listen_ip_info = "127.0.0.1:1234"
+        self.config.ge_options = {"custom.option": "old"}
+        previous_options = self.config.gen_options()
+
+        self.config.listen_ip_info = ""
+        self.config.ge_options = {}
+        options = self.config.gen_options()
+
+        self.assertIs(options, previous_options)
+        self.assertNotIn("llm.listenIpInfo", options)
+        self.assertNotIn("custom.option", options)
+
     def test_device_id_setter_with_list(self):
         self.config.device_id = [0, 1, 2]
         self.assertEqual(self.config.device_id, [0, 1, 2])
