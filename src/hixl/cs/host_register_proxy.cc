@@ -107,8 +107,8 @@ Status HostRegisterProxy::Unregister(void *host_addr) {
     return SUCCESS;
   }
   auto &mem_info = it->second;
-  mem_info.ref_cnt--;
-  if (mem_info.ref_cnt > 0) {
+  if (mem_info.ref_cnt > 1) {
+    mem_info.ref_cnt--;
     HIXL_LOGI("Host mem has reference, no need call aclrtHostUnregister. host_addr=%p, ref_cnt=%d.", host_addr,
               mem_info.ref_cnt);
     return SUCCESS;

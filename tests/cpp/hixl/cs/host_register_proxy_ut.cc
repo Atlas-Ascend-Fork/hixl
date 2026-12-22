@@ -13,6 +13,7 @@
 #include <memory>
 #include <thread>
 #include <vector>
+#include "ascendcl_stub.h"
 #include "cs/host_register_proxy.h"
 #include "hixl/hixl_types.h"
 
@@ -348,6 +349,60 @@ TEST_F(HostRegisterProxyTest, ConcurrentQueryWhileEntryIsErased) {
 
   // 每次注册都由同一线程注销，用例结束后表项应已删除
   void *retrieved_dev_addr = nullptr;
+  EXPECT_NE(HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, retrieved_dev_addr), SUCCESS);
+}
+
+TEST_F(HostRegisterProxyTest, UnregisterFailurePreservesRefCount) {
+  class FailingHostUnregisterStub : public llm::AclRuntimeStub {
+   public:
+    aclError aclrtHostUnregister(void *ptr) override {
+      ++unregister_calls;
+      if (fail_unregister) {
+        return ACL_ERROR_RT_INTERNAL_ERROR;
+      }
+      return llm::AclRuntimeStub::aclrtHostUnregister(ptr);
+    }
+
+    bool fail_unregister{true};
+    uint32_t unregister_calls{0U};
+  };
+  struct ResetStub {
+    ~ResetStub() {
+      llm::AclRuntimeStub::Reset();
+    }
+  };
+
+  auto stub = std::make_shared<FailingHostUnregisterStub>();
+  llm::AclRuntimeStub::SetInstance(stub);
+  ResetStub reset_guard;
+
+  const int32_t dev_phy_id = GetUniqueDevPhyId();
+  int32_t test_data = 42;
+  void *host_addr = &test_data;
+  void *device_addr = nullptr;
+  ASSERT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, device_addr), SUCCESS);
+  ASSERT_NE(device_addr, nullptr);
+
+  // Repeated failed unregisters must not underflow ref_cnt while the mapping stays registered.
+  EXPECT_NE(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+  EXPECT_NE(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+  EXPECT_EQ(stub->unregister_calls, 2U);
+
+  void *device_addr2 = nullptr;
+  ASSERT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, device_addr2), SUCCESS);
+  EXPECT_EQ(device_addr2, device_addr);
+
+  stub->fail_unregister = false;
+  // First unregister drops ref_cnt from 2 to 1 and keeps the mapping active.
+  ASSERT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+  EXPECT_EQ(stub->unregister_calls, 2U);
+  void *retrieved_dev_addr = nullptr;
+  EXPECT_EQ(HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, retrieved_dev_addr), SUCCESS);
+  EXPECT_EQ(retrieved_dev_addr, device_addr);
+
+  // Second unregister releases the final reference and removes the mapping.
+  ASSERT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+  EXPECT_EQ(stub->unregister_calls, 3U);
   EXPECT_NE(HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, retrieved_dev_addr), SUCCESS);
 }
 
