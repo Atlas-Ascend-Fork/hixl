@@ -81,6 +81,9 @@ class HixlCSServer {
   static Status Serialize(const T &msg, std::string &msg_str);
   Status RegisterMsgProcessors();
   Status MatchEndpointMsg(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) const;
+  ChannelDesc BuildServerChannelDesc(const CreateChannelReq &req, const EndpointPtr &endpoint) const;
+  Status PrepareChannelCreation(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len, EndpointPtr &ep,
+                                ChannelDesc &channel_desc, uint32_t &timeout_ms);
   Status CreateChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
   Status HandleChannelHandshake(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
   TrackChannelResult TrackChannelIfConnected(const CtrlMsgPluginPtr &connection, const EndpointPtr &endpoint,

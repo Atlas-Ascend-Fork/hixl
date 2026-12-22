@@ -60,13 +60,14 @@ void InitQueueDepth(const EndpointDesc &endpoint, const ChannelDesc &channel_des
 Status BuildChannelName(const EndpointDesc &endpoint, const ChannelDesc &channel_desc, uint32_t port,
                         std::string &channel_name) {
   // channelName作为两端channel业务匹配标识，两端需一致：
-  // client_ep + server_ep + server_port + server_channel_index(进程级自增)
+  // client_ep + server_ep + HCOMM listen port + HIXL control port + process-wide channel index
   const EndpointDesc &client_ep =
       (channel_desc.channel_type == ChannelType::kClient) ? endpoint : channel_desc.remote_endpoint;
   const EndpointDesc &server_ep =
       (channel_desc.channel_type == ChannelType::kClient) ? channel_desc.remote_endpoint : endpoint;
   channel_name = FormatCommAddr(client_ep.commAddr) + "_" + FormatCommAddr(server_ep.commAddr) + "_" +
-                 std::to_string(port) + "_" + std::to_string(channel_desc.channel_index);
+                 std::to_string(port) + "_" + std::to_string(channel_desc.hixl_server_port) + "_" +
+                 std::to_string(channel_desc.channel_index);
   HIXL_CHK_BOOL_RET_STATUS(channel_name.length() <= HCOMM_CHANNEL_NAME_MAX_LEN, PARAM_INVALID,
                            "[channel] channelName length=%zu exceeds max=%u, channelName=%s", channel_name.length(),
                            HCOMM_CHANNEL_NAME_MAX_LEN, channel_name.c_str());

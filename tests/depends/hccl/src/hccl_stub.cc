@@ -56,6 +56,7 @@ static uint32_t g_mem_unimport_call_count = 0U;  // HcommMemUnimport发起次数
 static uint32_t g_mem_reg_fail_on_call = 0U;     // 第N次调用注入失败, 0表示不注入
 static int32_t g_mem_reg_fail_ret = 0;           // 注入失败时返回的错误码
 static HcommChannelDesc g_last_channel_desc{};
+static std::string g_last_channel_name;
 static bool g_has_last_channel_desc = false;
 
 static bool ConsumeChannelStatusPending() {
@@ -180,6 +181,8 @@ HcommResult HcommChannelCreate(EndpointHandle endPointHandle, CommEngine engine,
   (void)engine;
   if (channelDescs != nullptr && channelNum > 0U) {
     g_last_channel_desc = channelDescs[0];
+    g_last_channel_name = channelDescs[0].channelName == nullptr ? "" : channelDescs[0].channelName;
+    g_last_channel_desc.channelName = g_last_channel_name.c_str();
     g_has_last_channel_desc = true;
     const HcommChannelDesc &desc = channelDescs[0];
     if (desc.remoteEndpoint.protocol == COMM_PROTOCOL_ROCE) {
@@ -460,6 +463,7 @@ uint32_t GetMemUnregCallCount() {
 
 void ResetChannelCreateRecord() {
   g_last_channel_desc = {};
+  g_last_channel_name.clear();
   g_has_last_channel_desc = false;
 }
 

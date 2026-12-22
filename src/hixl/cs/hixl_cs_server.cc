@@ -11,6 +11,7 @@
 #include "cs/hixl_cs_server.h"
 #include "common/tls/tls_manager.h"
 #include <algorithm>
+#include <cerrno>
 #include <atomic>
 #include <cinttypes>
 #include <memory>
@@ -38,7 +39,7 @@ constexpr uint32_t kDefaultTransferPoolSize = 128U;  // 与 HixlCSClient 侧设�
 constexpr int32_t kMaxEventsNum = 128;               // epoll_wait并发处理事件数量，减少epoll系统调用
 constexpr int32_t kEpollWaitTimeInMillis = 100;      // epoll_wait等待超时时间
 constexpr uint32_t kMsPerSecond = 1000U;
-// server端进程级channel索引计数器，用于两端构建一致的channelName
+// Server-side process-wide index, shared by all server instances.
 std::atomic<uint64_t> g_next_server_channel_index{0UL};
 
 bool IsUbEndpoint(CommProtocol protocol) {
@@ -595,13 +596,24 @@ Status HixlCSServer::MatchEndpointMsg(const CtrlMsgPluginPtr &connection, const 
   return SUCCESS;
 }
 
-Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {
-  HIXL_DISMISSABLE_GUARD(failed, ([connection, this]() {
-                           CreateChannelResp resp{};
-                           resp.result = FAILED;
-                           HIXL_LOGI("SendCreateChannelResp start");
-                           HIXL_CHK_STATUS(SendCreateChannelResp(connection, resp));
-                         }));
+ChannelDesc HixlCSServer::BuildServerChannelDesc(const CreateChannelReq &req, const EndpointPtr &endpoint) const {
+  ChannelDesc channel_desc{};
+  channel_desc.remote_endpoint = req.src;
+  channel_desc.tc = req.tc;
+  channel_desc.sl = req.sl;
+  channel_desc.retry_cnt = req.retry_cnt;
+  channel_desc.retry_interval = req.retry_interval;
+  channel_desc.channel_type = ChannelType::kServer;
+  channel_desc.channel_index = req.channel_index;
+  channel_desc.hixl_server_port = port_;
+  channel_desc.qos = req.qos;
+  channel_desc.configurable_transfer_supported =
+      endpoint->Capabilities().supports_configurable_transfer || configurable_transfer_supported_;
+  return channel_desc;
+}
+
+Status HixlCSServer::PrepareChannelCreation(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len,
+                                            EndpointPtr &ep, ChannelDesc &channel_desc, uint32_t &timeout_ms) {
   HIXL_CHECK_NOTNULL(msg);
   HIXL_CHK_BOOL_RET_STATUS(msg_len == sizeof(CreateChannelReq), PARAM_INVALID,
                            "invalid msg len:%lu of create channel, must = %zu", msg_len, sizeof(CreateChannelReq));
@@ -612,27 +624,16 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
   HIXL_CHK_BOOL_RET_STATUS(req.timeout_ms <= static_cast<uint32_t>(INT32_MAX), PARAM_INVALID,
                            "invalid req timeout_ms:%u of create channel, max supported:%d ms", req.timeout_ms,
                            INT32_MAX);
-  uint32_t effective_timeout_ms = req.timeout_ms;
-  if (effective_timeout_ms > kMaxCreateChannelTimeoutMs) {
-    HIXL_LOGW("CreateChannel req timeout_ms:%u exceeds server cap:%u ms, clamping.", effective_timeout_ms,
+  timeout_ms = req.timeout_ms;
+  if (timeout_ms > kMaxCreateChannelTimeoutMs) {
+    HIXL_LOGW("CreateChannel req timeout_ms:%u exceeds server cap:%u ms, clamping.", timeout_ms,
               kMaxCreateChannelTimeoutMs);
-    effective_timeout_ms = kMaxCreateChannelTimeoutMs;
+    timeout_ms = kMaxCreateChannelTimeoutMs;
   }
   EndpointHandle handle = reinterpret_cast<EndpointHandle>(static_cast<uintptr_t>(req.dst_ep_handle));
-  auto ep = endpoint_store_.GetEndpoint(handle);
+  ep = endpoint_store_.GetEndpoint(handle);
   HIXL_CHECK_NOTNULL(ep);
-  ChannelHandle channel_handle = 0UL;
-  ChannelDesc channel_desc{};
-  channel_desc.remote_endpoint = req.src;
-  channel_desc.tc = req.tc;
-  channel_desc.sl = req.sl;
-  channel_desc.retry_cnt = req.retry_cnt;
-  channel_desc.retry_interval = req.retry_interval;
-  channel_desc.channel_type = ChannelType::kServer;
-  channel_desc.channel_index = req.channel_index;
-  channel_desc.qos = req.qos;
-  channel_desc.configurable_transfer_supported =
-      ep->Capabilities().supports_configurable_transfer || configurable_transfer_supported_;
+  channel_desc = BuildServerChannelDesc(req, ep);
   const bool uses_handshake = ep->Capabilities().uses_channel_handshake;
   {
     std::lock_guard<std::mutex> lock(chn_mutex_);
@@ -651,6 +652,21 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
     }
     creating_channels_.insert(connection);
   }
+  return SUCCESS;
+}
+
+Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {
+  HIXL_DISMISSABLE_GUARD(failed, ([connection, this]() {
+                           CreateChannelResp resp{};
+                           resp.result = FAILED;
+                           HIXL_LOGI("SendCreateChannelResp start");
+                           HIXL_CHK_STATUS(SendCreateChannelResp(connection, resp));
+                         }));
+  EndpointPtr ep;
+  ChannelDesc channel_desc{};
+  uint32_t timeout_ms = 0U;
+  HIXL_CHK_STATUS_RET(PrepareChannelCreation(connection, msg, msg_len, ep, channel_desc, timeout_ms));
+  const bool uses_handshake = ep->Capabilities().uses_channel_handshake;
   ScopeGuard creating_guard([this, &connection]() {
     std::lock_guard<std::mutex> lock(chn_mutex_);
     creating_channels_.erase(connection);
@@ -667,11 +683,10 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
                          }));
   auto ctx_guard = GetContextGuard();
   (void)ctx_guard;
-  HIXL_CHK_STATUS_RET(ep->CreateChannel(channel_desc, channel_handle, effective_timeout_ms),
-                      "Failed to create channel");
+  ChannelHandle channel_handle = 0UL;
+  HIXL_CHK_STATUS_RET(ep->CreateChannel(channel_desc, channel_handle, timeout_ms), "Failed to create channel");
   const TrackChannelResult tracked = TrackChannelIfConnected(connection, ep, channel_handle);
   if (tracked != TrackChannelResult::kTracked) {
-    // 仅在 client 已断开时跳过错误回包；若活跃连接因重复或超限被拒，保留 failed guard 向对端回错。
     if (tracked == TrackChannelResult::kDisconnected) {
       HIXL_DISMISS_GUARD(failed);
     }
@@ -687,7 +702,7 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
   CreateChannelResp resp{};
   resp.result = SUCCESS;
   HIXL_CHK_STATUS_RET(SendCreateChannelResp(connection, resp), "Failed to send create channel resp");
-  HIXL_LOGI("CreateChannel success, channel_index=%" PRIu64, req.channel_index);
+  HIXL_LOGI("CreateChannel success, channel_index=%" PRIu64, channel_desc.channel_index);
   return SUCCESS;
 }
 
@@ -962,9 +977,11 @@ Status HixlCSServer::Listen(uint32_t backlog) {
   HIXL_CHK_STATUS_RET(listener_connection_->Listen(ip_, port_, backlog), "Failed to listen on %s:%u", ip_.c_str(),
                       port_);
   HIXL_DISMISSABLE_GUARD(close_connection, ([this]() { (void)listener_connection_->Close(); }));
+  port_ = listener_connection_->GetListenPort();
+  HIXL_CHK_BOOL_RET_STATUS(port_ != 0U, FAILED, "Invalid actual HIXL control listen port:%u, valid_range=[1, 65535]",
+                           port_);
   HIXL_CHK_STATUS_RET(listener_connection_->AddToEpoll(epoll_fd_), "Failed to register listener with epoll");
   HIXL_DISMISS_GUARD(close_connection);
-  port_ = listener_connection_->GetListenPort();
   HIXL_EVENT("[HixlServer] start to listen on %s:%u", ip_.c_str(), port_);
   listener_running_ = true;
   listener_ = std::thread([this]() {
