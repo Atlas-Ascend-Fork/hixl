@@ -780,6 +780,8 @@ void TransferPool::AbortSlotByIndexLocked(uint32_t slot_index, uint64_t launched
                slot_index, launched, dev_dispatched);
   }
   DestroySlotContextForAbortLocked(slot);
+  // aclrtCreateContext makes the rebuilt slot current. Restore the caller's context even if reinitialization fails.
+  const hixl::TemporaryRtContext restore_caller(nullptr);
   Status ret = ReinitSlotAfterAbortLocked(slot, slot_index);
   if (ret == SUCCESS) {
     ReturnSlotToFreeListLocked(slot_index);
