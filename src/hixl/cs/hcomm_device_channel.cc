@@ -266,11 +266,15 @@ Status HcommDeviceChannel::ReleaseDevCompleteHandle(DeviceCompleteHandle *handle
     auto *shared_pool = TransferPool::GetInstance(slot_ref->device_id);
     stream_stopped = (shared_pool != nullptr) && (shared_pool->AbortSlotStream(*slot_ref) == SUCCESS);
   }
-  ReleaseSharedSlotRef(slot_ref);
-
+  // Release the kernel args and the completion flag while slot_ctx is still alive: both switch to slot_ctx
+  // (via SlotContextGuard) to free host memory / temporary buffers. ReleaseSharedSlotRef must stay last
+  // because, on the last handle reference of a failed transfer, it aborts the slot and destroys slot_ctx
+  // (aclrtDestroyContext); releasing the args/flag after that would switch to a destroyed context.
   ReleaseKernelArgs(kernel_args, device_id, slot_index, stream_stopped, slot_ctx);
 
   ReleaseCompletionFlag(handle, stream_stopped, slot_ctx);
+
+  ReleaseSharedSlotRef(slot_ref);
 
   handle->magic = 0U;
   delete handle;
