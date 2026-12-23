@@ -81,6 +81,9 @@ class BufferTransferService {
   static std::vector<uintptr_t> GenerateBufferReq(BufferReq &buffer_req, uintptr_t addr, uintptr_t remote_addr,
                                                   uintptr_t dev_buffer_addr, uint64_t count);
   Status CheckReqFinishStatus(uint64_t timeout, uint64_t req_id);
+  void TrackReqBuffer(uint64_t req_id, void *dev_buffer);
+  void RecordBufferContext(uint64_t req_id, void *dev_buffer, const ChannelPtr &channel, const BufferReq &buffer_req);
+  void CancelTrackedBuffer(uint64_t req_id, void *dev_buffer);
 
   Status PushSecondStepReq(const ChannelPtr &channel, BufferReq &buffer_req);
 

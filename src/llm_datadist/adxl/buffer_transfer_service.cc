@@ -143,6 +143,8 @@ Status BufferTransferService::Transfer(const ChannelPtr &channel, TransferType t
   ADXL_CHK_BOOL_RET_STATUS(time_cost < timeout, TIMEOUT, "Transfer timeout.");
   left_timeout = timeout - time_cost;
   ADXL_CHK_STATUS_RET(CheckReqFinishStatus(left_timeout, req_id), "Transfer failed.");
+  ADXL_CHK_STATUS_RET(ret, "DoTransferTask failed, channel_id:%s, transfer_type:%s, req_id:%lu.",
+                      channel->GetChannelId().c_str(), TransferTypeToString(type).c_str(), req_id);
   LLMLOGI("Success to transfer with buffer type:%s, channel id:%s.", TransferTypeToString(type).c_str(),
           channel->GetChannelId().c_str());
   time_cost = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
@@ -204,15 +206,38 @@ Status BufferTransferService::CheckReqFinishStatus(uint64_t timeout, uint64_t re
   return SUCCESS;
 }
 
+void BufferTransferService::TrackReqBuffer(uint64_t req_id, void *dev_buffer) {
+  std::lock_guard<std::mutex> lock(req_id_mutex_);
+  req_id_buffers_[req_id].emplace(dev_buffer);
+}
+
+void BufferTransferService::RecordBufferContext(uint64_t req_id, void *dev_buffer, const ChannelPtr &channel,
+                                                const BufferReq &buffer_req) {
+  std::lock_guard<std::mutex> lock(req_id_mutex_);
+  req_buffer_contexts_[{req_id, dev_buffer}] = BufferReqContext{channel, buffer_req.transfer_type, buffer_req.src_addrs,
+                                                                buffer_req.buffer_lens, buffer_req.total_buffer_len};
+}
+
+void BufferTransferService::CancelTrackedBuffer(uint64_t req_id, void *dev_buffer) {
+  std::lock_guard<std::mutex> lock(req_id_mutex_);
+  bool was_tracked = false;
+  auto it = req_id_buffers_.find(req_id);
+  if (it != req_id_buffers_.end()) {
+    was_tracked = it->second.erase(dev_buffer) > 0U;
+  }
+  req_buffer_contexts_.erase({req_id, dev_buffer});
+  if (was_tracked) {
+    ReleaseBuffer(dev_buffer);
+  }
+}
+
 Status BufferTransferService::FlushBatch(const ChannelPtr &channel, const std::vector<TransferOpDesc> &op_descs,
                                          uint64_t timeout, uint64_t req_id, TransferType type) {
   auto start = std::chrono::steady_clock::now();
-  void *dev_buffer;
+  void *dev_buffer = nullptr;
   ADXL_CHK_STATUS_RET(TryGetBuffer(dev_buffer, timeout), "Failed to get buffer.");
-  {
-    std::lock_guard<std::mutex> lock(req_id_mutex_);
-    req_id_buffers_[req_id].emplace(dev_buffer);
-  }
+  TrackReqBuffer(req_id, dev_buffer);
+  LLM_DISMISSABLE_GUARD(buffer_guard, ([this, req_id, dev_buffer]() { CancelTrackedBuffer(req_id, dev_buffer); }));
   auto buffer_addr = llm::PtrToValue(dev_buffer);
 
   BufferReq buffer_req{};
@@ -251,12 +276,9 @@ Status BufferTransferService::FlushBatch(const ChannelPtr &channel, const std::v
     time_cost = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
     StatisticManager::GetInstance().UpdateClientCopyCost(channel->GetStatisticChannelId(), time_cost);
   }
-  {
-    std::lock_guard<std::mutex> lock(req_id_mutex_);
-    req_buffer_contexts_[{req_id, dev_buffer}] =
-        BufferReqContext{channel, type, buffer_req.src_addrs, buffer_req.buffer_lens, buffer_req.total_buffer_len};
-  }
+  RecordBufferContext(req_id, dev_buffer, channel, buffer_req);
   ADXL_CHK_STATUS_RET(SendBufferReq(channel, buffer_req, timeout, start), "Send req failed.");
+  LLM_DISMISS_GUARD(buffer_guard);
   return SUCCESS;
 }
 
@@ -268,12 +290,10 @@ Status BufferTransferService::TransferLargeData(const ChannelPtr &channel, const
   auto remote_addr = op_desc.remote_addr;
   auto left_timeout = timeout;
   while (left_size > 0) {
-    void *dev_buffer;
+    void *dev_buffer = nullptr;
     ADXL_CHK_STATUS_RET(TryGetBuffer(dev_buffer, left_timeout), "Failed to get buffer.");
-    {
-      std::lock_guard<std::mutex> lock(req_id_mutex_);
-      req_id_buffers_[req_id].emplace(dev_buffer);
-    }
+    TrackReqBuffer(req_id, dev_buffer);
+    LLM_DISMISSABLE_GUARD(buffer_guard, ([this, req_id, dev_buffer]() { CancelTrackedBuffer(req_id, dev_buffer); }));
     auto count = std::min(buffer_size_, left_size);
     auto dev_buffer_addr = llm::PtrToValue(dev_buffer);
     BufferReq buffer_req{type,  req_id,          0,    {addr}, dev_buffer_addr, {dev_buffer_addr}, {count},
@@ -295,12 +315,9 @@ Status BufferTransferService::TransferLargeData(const ChannelPtr &channel, const
       StatisticManager::GetInstance().UpdateClientCopyCost(channel->GetStatisticChannelId(), time_cost);
       buffer_req.src_addrs = {};
     }
-    {
-      std::lock_guard<std::mutex> lock(req_id_mutex_);
-      req_buffer_contexts_[{req_id, dev_buffer}] =
-          BufferReqContext{channel, type, buffer_req.src_addrs, buffer_req.buffer_lens, buffer_req.total_buffer_len};
-    }
+    RecordBufferContext(req_id, dev_buffer, channel, buffer_req);
     ADXL_CHK_STATUS_RET(SendBufferReq(channel, buffer_req, timeout, start), "Send req failed.");
+    LLM_DISMISS_GUARD(buffer_guard);
     left_size -= count;
     addr += count;
     remote_addr += count;

@@ -9,7 +9,12 @@
  */
 
 #include <gtest/gtest.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -21,6 +26,7 @@
 
 #include "adxl/comm_channel.h"
 #include "depends/ascendcl/src/ascendcl_stub.h"
+#include "depends/ctrl_msg_test_helper.h"
 
 namespace adxl {
 namespace {
@@ -485,5 +491,181 @@ TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsMismatchedChannelAndTr
   EXPECT_EQ(service_->HandleBufferResp(channel_a, resp), SUCCESS);
   EXPECT_EQ(service_->req_id_buffers_[88U].count(fake_buf), 0U);
   EXPECT_EQ(service_->req_buffer_contexts_.count({88U, fake_buf}), 0U);
+}
+
+TEST_F(BufferTransferServiceUTest, TransferReturnsSendFailureWithoutWaitingTimeout) {
+  void *fake_buf = reinterpret_cast<void *>(0x5000);
+  service_->buff_addr_idles_.resize(1U);
+  service_->buff_addr_idles_[0U][fake_buf] = true;
+
+  auto channel = CreateChannel();
+  const std::vector<TransferOpDesc> op_descs = {{0x1000U, 0x2000U, 64U}};
+  const Status ret = service_->Transfer(channel, TransferType::kReadRH2H, op_descs, 1000);
+
+  EXPECT_EQ(ret, FAILED);
+  EXPECT_TRUE(service_->buff_addr_idles_[0U][fake_buf]);
+  EXPECT_TRUE(service_->req_id_buffers_.empty());
+  EXPECT_TRUE(service_->req_buffer_contexts_.empty());
+}
+
+TEST_F(BufferTransferServiceUTest, TransferLargeDataReturnsCopyFailureWithoutWaitingTimeout) {
+  class FailingBatchRuntime : public llm::AclRuntimeStub {
+   public:
+    aclError aclrtMemcpyBatch(void **dsts, size_t *dest_max, void **srcs, size_t *sizes, size_t num_batches,
+                              aclrtMemcpyBatchAttr *attrs, size_t *attrs_indexes, size_t num_attrs,
+                              size_t *fail_index) override {
+      (void)dsts;
+      (void)dest_max;
+      (void)srcs;
+      (void)sizes;
+      (void)num_batches;
+      (void)attrs;
+      (void)attrs_indexes;
+      (void)num_attrs;
+      if (fail_index != nullptr) {
+        *fail_index = 0U;
+      }
+      return ACL_ERROR_RT_INTERNAL_ERROR;
+    }
+  };
+
+  auto failing_runtime = std::make_shared<FailingBatchRuntime>();
+  ScopedRuntimeMockForBuffer runtime_guard(failing_runtime);
+
+  void *fake_buf = reinterpret_cast<void *>(0x6000);
+  service_->buff_addr_idles_.resize(1U);
+  service_->buff_addr_idles_[0U][fake_buf] = true;
+
+  auto channel = CreateChannel();
+  const std::vector<TransferOpDesc> op_descs = {{0x1000U, 0x2000U, 2048U}};
+  const Status ret = service_->Transfer(channel, TransferType::kWriteH2RH, op_descs, 1000);
+
+  EXPECT_EQ(ret, FAILED);
+  EXPECT_TRUE(service_->buff_addr_idles_[0U][fake_buf]);
+  EXPECT_TRUE(service_->req_id_buffers_.empty());
+  EXPECT_TRUE(service_->req_buffer_contexts_.empty());
+}
+
+TEST_F(BufferTransferServiceUTest, CancelTrackedBufferSkipsReleaseWhenAlreadyCompleted) {
+  void *fake_buf = reinterpret_cast<void *>(0x7000);
+  service_->buff_addr_idles_.resize(1U);
+  service_->buff_addr_idles_[0U][fake_buf] = false;
+  service_->req_id_buffers_[99U] = {};
+
+  service_->CancelTrackedBuffer(99U, fake_buf);
+  EXPECT_FALSE(service_->buff_addr_idles_[0U][fake_buf]);
+}
+
+namespace {
+class FailSecondCopyRuntime : public llm::AclRuntimeStub {
+ public:
+  aclError aclrtMemcpyBatch(void **dsts, size_t *dest_max, void **srcs, size_t *sizes, size_t num_batches,
+                            aclrtMemcpyBatchAttr *attrs, size_t *attrs_indexes, size_t num_attrs,
+                            size_t *fail_index) override {
+    (void)dsts;
+    (void)dest_max;
+    (void)srcs;
+    (void)sizes;
+    (void)num_batches;
+    (void)attrs;
+    (void)attrs_indexes;
+    (void)num_attrs;
+    if (call_count.fetch_add(1U, std::memory_order_acq_rel) == 0U) {
+      return ACL_SUCCESS;
+    }
+    if (fail_index != nullptr) {
+      *fail_index = 0U;
+    }
+    second_failed.store(true, std::memory_order_release);
+    return ACL_ERROR_RT_INTERNAL_ERROR;
+  }
+
+  std::atomic<uint32_t> call_count{0U};
+  std::atomic<bool> second_failed{false};
+};
+
+struct PartialBatchContext {
+  BufferTransferService *service;
+  ChannelPtr channel;
+  std::shared_ptr<FailSecondCopyRuntime> runtime;
+  uint64_t req_id;
+  void *buf1;
+  void *buf2;
+  std::atomic<bool> observed_sent_only{false};
+  std::atomic<Status> resp_status{FAILED};
+};
+
+void *WaitForSingleTrackedBuffer(PartialBatchContext &ctx) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (!ctx.runtime->second_failed.load(std::memory_order_acquire)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      continue;
+    }
+    std::lock_guard<std::mutex> req_lock(ctx.service->req_id_mutex_);
+    const auto it = ctx.service->req_id_buffers_.find(ctx.req_id);
+    if (it != ctx.service->req_id_buffers_.end() && it->second.size() == 1U) {
+      void *sent_buf = *it->second.begin();
+      void *unsent_buf = (sent_buf == ctx.buf1) ? ctx.buf2 : ctx.buf1;
+      std::lock_guard<std::mutex> idle_lock(ctx.service->buff_idle_mutex_);
+      const bool partial_ok =
+          ctx.service->buff_addr_idles_[0U][unsent_buf] && !ctx.service->buff_addr_idles_[0U][sent_buf];
+      ctx.observed_sent_only.store(partial_ok, std::memory_order_release);
+      return sent_buf;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return nullptr;
+}
+
+void CompleteSentBatch(PartialBatchContext &ctx) {
+  void *sent_buf = WaitForSingleTrackedBuffer(ctx);
+  if (sent_buf == nullptr) {
+    return;
+  }
+  BufferResp resp{};
+  resp.req_id = ctx.req_id;
+  resp.transfer_type = TransferType::kWriteH2RH;
+  resp.buffer_addr = reinterpret_cast<uintptr_t>(sent_buf);
+  ctx.resp_status.store(ctx.service->HandleBufferResp(ctx.channel, resp), std::memory_order_release);
+}
+}  // namespace
+
+TEST_F(BufferTransferServiceUTest, TransferWaitsSentBatchWhenSubsequentBatchFails) {
+  hixl::test::TlsOwner tls_owner;
+  ASSERT_EQ(tls_owner.Initialize(), hixl::SUCCESS);
+  std::array<int32_t, 2> fds{{-1, -1}};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds.data()), 0);
+  auto client_conn = hixl::CtrlMsgPluginTestAccess::Own(fds[0]);
+  auto peer_conn = hixl::CtrlMsgPluginTestAccess::Own(fds[1]);
+  ASSERT_NE(client_conn, nullptr);
+  ASSERT_NE(peer_conn, nullptr);
+
+  auto runtime = std::make_shared<FailSecondCopyRuntime>();
+  ScopedRuntimeMockForBuffer runtime_guard(runtime);
+
+  void *buf1 = reinterpret_cast<void *>(0x8000);
+  void *buf2 = reinterpret_cast<void *>(0x9000);
+  service_->buff_addr_idles_.resize(1U);
+  service_->buff_addr_idles_[0U][buf1] = true;
+  service_->buff_addr_idles_[0U][buf2] = true;
+
+  auto channel = CreateChannel();
+  ASSERT_EQ(channel->SetSocketNonBlocking(client_conn), SUCCESS);
+
+  PartialBatchContext ctx{service_.get(), channel, runtime, service_->next_req_id_.load(), buf1, buf2};
+  std::thread responder(CompleteSentBatch, std::ref(ctx));
+
+  const std::vector<TransferOpDesc> op_descs = {{0x1000U, 0x2000U, 1024U}, {0x3000U, 0x4000U, 1024U}};
+  const Status ret = service_->Transfer(channel, TransferType::kWriteH2RH, op_descs, 2000);
+  responder.join();
+
+  EXPECT_EQ(ret, FAILED);
+  EXPECT_TRUE(ctx.observed_sent_only.load(std::memory_order_acquire));
+  EXPECT_EQ(ctx.resp_status.load(std::memory_order_acquire), SUCCESS);
+  EXPECT_TRUE(service_->buff_addr_idles_[0U][buf1]);
+  EXPECT_TRUE(service_->buff_addr_idles_[0U][buf2]);
+  EXPECT_TRUE(service_->req_id_buffers_.empty());
+  EXPECT_TRUE(service_->req_buffer_contexts_.empty());
 }
 }  // namespace adxl
