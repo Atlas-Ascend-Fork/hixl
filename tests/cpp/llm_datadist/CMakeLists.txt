@@ -26,6 +26,7 @@ set(LLM_DATADIST_TEST_FILES
         transfer_request_validation_unittest.cc
         send_state_unittest.cc
         msg_handler_plugin_unittest.cc
+        llm_string_util_unittest.cc
         llm_datadist_v2_wrapper_unittest.cc
 )
 set(LLM_DATADIST_STUB_SRC_FILES

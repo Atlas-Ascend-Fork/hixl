@@ -12,6 +12,8 @@
 #define CANN_GRAPH_ENGINE_RUNTIME_LLM_DATADIST_V2_STRING_UTIL_H_
 
 #include <cctype>
+#include <cstddef>
+#include <stdexcept>
 #include <securec.h>
 
 #include <algorithm>
@@ -26,7 +28,9 @@ class GE_FUNC_VISIBILITY StringUtils {
  public:
   static std::string &Ltrim(std::string &s) {
 #if __cplusplus >= 201103L
-    (void)s.erase(s.begin(), std::find_if(s.begin(), s.end(), [](const int32_t c) { return std::isspace(c) == 0; }));
+    (void)s.erase(s.begin(), std::find_if(s.begin(), s.end(), [](const char c) {
+                    return std::isspace(static_cast<unsigned char>(c)) == 0;
+                  }));
 #else
     (void)s.erase(s.begin(), std::find_if(s.begin(), s.end(), std::not1(std::ptr_fun<int32_t, int32_t>(std::isspace))));
 #endif
@@ -34,7 +38,9 @@ class GE_FUNC_VISIBILITY StringUtils {
   }
   static std::string &Rtrim(std::string &s) {
 #if __cplusplus >= 201103L
-    (void)s.erase(std::find_if(s.rbegin(), s.rend(), [](const int32_t c) { return std::isspace(c) == 0; }).base(),
+    (void)s.erase(std::find_if(s.rbegin(), s.rend(),
+                               [](const char c) { return std::isspace(static_cast<unsigned char>(c)) == 0; })
+                      .base(),
                   s.end());
 #else
     (void)s.erase(std::find_if(s.rbegin(), s.rend(), std::not1(std::ptr_fun<int32_t, int32_t>(std::isspace))).base(),
@@ -177,16 +183,23 @@ class GE_FUNC_VISIBILITY StringUtils {
       return false;
     }
 
-    try {
-      (void)std::stoi(str);
-    } catch (...) {
+    const size_t start = ((str.at(0) == '-') || (str.at(0) == '+')) ? 1U : 0U;
+    if (start >= str.size()) {
       return false;
     }
 
-    for (size_t i = 1; i < str.size(); i++) {
-      if (isdigit(static_cast<int32_t>(str.at(i))) == 0) {
+    for (size_t i = start; i < str.size(); i++) {
+      if (std::isdigit(static_cast<unsigned char>(str.at(i))) == 0) {
         return false;
       }
+    }
+
+    try {
+      (void)std::stoi(str);
+    } catch (const std::invalid_argument &) {
+      return false;
+    } catch (const std::out_of_range &) {
+      return false;
     }
 
     return true;
