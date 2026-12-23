@@ -87,8 +87,8 @@ When using the HIXL run package released by vLLM-Ascend, the vLLM-Ascend matrix 
 
 | Item | Requirement | Notes |
 | --- | --- | --- |
-| HIXL repository version | 9.2.0 | Current `version.cmake`; other branches are governed by their own branches |
-| CANN for source build | >=9.1.0 | Current branch runtime/metadef/hcomm build dependencies; historical branches or documents may state >=9.0.0; the branch `version.cmake` prevails |
+| HIXL repository version | 9.3.0 | Current `version.cmake`; other branches are governed by their own branches |
+| CANN for source build | >=9.2.0 | Current branch runtime/metadef/hcomm build dependencies; historical branches or documents may state >=9.0.0; the branch `version.cmake` prevails |
 | CANN for running | >=8.5 | `version.cmake` runtime dependency; released run packages follow their matched versions |
 | HIXL CS / LocalCommRes 1.3 | HDK >=25.5.0 and toolkit >=9.1.0 | No link count limit |
 | Auto-generated LocalCommRes | LCNE >= UBM_2.0.0.B011; HDK >=25.1.RC1.B108 | Ascend 950PR&950DT UB scenarios; manual configuration bypasses auto-generation |

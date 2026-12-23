@@ -33,7 +33,7 @@ Also prepare a minimal reproduction case, such as `hixl_example_quickstart` or t
 ### Layer 1: Environment and Versions
 
 - Whether `source /usr/local/Ascend/cann/set_env.sh` was executed, or the environment of the actual installation path was loaded.
-- Whether the CANN version meets the HIXL requirements. Building requires CANN 9.1.0 or later (governed by the `version.cmake` of the corresponding branch); running requires 8.5 or later.
+- Whether the CANN version meets the HIXL requirements. Building requires CANN 9.2.0 or later (governed by the `version.cmake` of the corresponding branch); running requires 8.5 or later.
 - Whether the HIXL library, headers, and Python package come from the same version.
 - Whether devices are accessible inside the container, that is, whether `/dev/davinci*` is visible.
 - Whether `hccn_tool` is accessible inside the container, and whether `/etc/hccn.conf` is mapped.

@@ -33,7 +33,7 @@ HIXL 的问题大多可以按"环境 → 设备与网络 → 初始化 → 内�
 ### 第 1 层：环境和版本
 
 - 是否执行了 `source /usr/local/Ascend/cann/set_env.sh`，或加载了实际安装路径下的环境变量。
-- CANN 版本是否满足 HIXL 要求。构建依赖 CANN 9.1.0 及以上（以对应分支 `version.cmake` 为准），运行依赖 8.5 及以上。
+- CANN 版本是否满足 HIXL 要求。构建依赖 CANN 9.2.0 及以上（以对应分支 `version.cmake` 为准），运行依赖 8.5 及以上。
 - 使用的 HIXL 库、头文件、Python 包是否来自同一版本。
 - 容器内是否能访问设备，`/dev/davinci*` 是否可见。
 - 容器内是否能访问 `hccn_tool`，`/etc/hccn.conf` 是否已映射。

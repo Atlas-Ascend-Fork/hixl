@@ -87,8 +87,8 @@
 
 | 项目 | 要求 | 说明 |
 | --- | --- | --- |
-| HIXL 仓库版本 | 9.2.0 | 当前 `version.cmake`；不同分支以对应分支为准 |
-| 源码构建 CANN | >=9.1.0 | 当前分支 runtime/metadef/hcomm 构建依赖；历史分支或文档可能标注 >=9.0.0，以分支 `version.cmake` 为准 |
+| HIXL 仓库版本 | 9.3.0 | 当前 `version.cmake`；不同分支以对应分支为准 |
+| 源码构建 CANN | >=9.2.0 | 当前分支 runtime/metadef/hcomm 构建依赖；历史分支或文档可能标注 >=9.0.0，以分支 `version.cmake` 为准 |
 | 运行 CANN | >=8.5 | `version.cmake` 运行依赖；已发布 run 包按配套版本使用 |
 | HIXL CS / LocalCommRes 1.3 | HDK >=25.5.0 且 toolkit >=9.1.0 | 无链路上限 |
 | 自动生成 LocalCommRes | LCNE >= UBM_2.0.0.B011；HDK >=25.1.RC1.B108 | Ascend 950PR&950DT UB 场景；手工配置可绕过自动生成 |
