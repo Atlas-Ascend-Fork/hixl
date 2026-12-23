@@ -424,6 +424,29 @@ ge::Status LinkMsgHandler::RecvMsg(const hixl::CtrlMsgPluginPtr &connection, Lin
   return ge::SUCCESS;
 }
 
+ge::Status LinkMsgHandler::RecvConnectResponse(const hixl::CtrlMsgPluginPtr &connection,
+                                               LLMExchangeInfo &peer_exchange_info, int32_t timeout_ms) {
+  int32_t type = 0;
+  std::vector<char> body;
+  LLM_CHK_STATUS_RET(MsgHandlerPlugin::RecvMsg(connection, type, body, timeout_ms),
+                     "Failed to receive connect response, timeout:%d ms", timeout_ms);
+  if (static_cast<LinkMsgType>(type) == LinkMsgType::kConnect) {
+    return Deserialize(body, peer_exchange_info);
+  }
+
+  // Early rejection sends only kStatus, before the server discloses its exchange info.
+  LLM_CHK_BOOL_RET_STATUS(static_cast<LinkMsgType>(type) == LinkMsgType::kStatus, ge::FAILED,
+                          "Unexpected connect response type:%d, expected kConnect (%d) or kStatus (%d)", type,
+                          static_cast<int32_t>(LinkMsgType::kConnect), static_cast<int32_t>(LinkMsgType::kStatus));
+  LLMLinkStatus status{};
+  LLM_CHK_STATUS_RET(Deserialize(body, status), "Failed to deserialize connect rejection");
+  LLM_CHK_BOOL_RET_STATUS(status.error_code != ge::SUCCESS, ge::FAILED,
+                          "Received status code:%u without peer exchange info, expected a nonzero error code",
+                          status.error_code);
+  LLMLOGW("Peer rejected connect request before exchange, error code:%u", status.error_code);
+  return status.error_code;
+}
+
 ge::Status LinkMsgHandler::GetPeerCertFingerprint(const hixl::CtrlMsgPluginPtr &connection,
                                                   std::string &fingerprint) const {
   fingerprint.clear();
@@ -1074,8 +1097,7 @@ ge::Status LinkMsgHandler::LinkCluster(const ClusterInfo &cluster, int32_t timeo
 
   LLM_CHK_STATUS_RET(SendMsg(connection, LinkMsgType::kConnect, exchange_info), "Failed to send connect msg");
   LLMExchangeInfo peer_exchange_info = {};
-  LLM_CHK_STATUS_RET(RecvMsg(connection, LinkMsgType::kConnect, peer_exchange_info, timeout),
-                     "Failed to recv connect msg");
+  LLM_CHK_STATUS_RET_NOLOG(RecvConnectResponse(connection, peer_exchange_info, timeout));
 
   peer_exchange_info.comm_name =
       "llm_datadist_" + std::to_string(cluster_id_) + "_" + std::to_string(peer_exchange_info.cluster_id);

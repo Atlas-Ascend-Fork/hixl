@@ -476,6 +476,45 @@ TEST_P(MsgHandlerReadTimeoutTest, ReceivesNormalAndEmptyMessages) {
   }
 }
 
+TEST_P(MsgHandlerReadTimeoutTest, DuplicateLinkPreservesServerRejection) {
+  constexpr uint64_t kPeerId = 2002U;
+  llm::CommEntityManager entity_mgr;
+  const auto entity = AddIdleEntity(entity_mgr, kPeerId);
+  ASSERT_NE(entity, nullptr);
+  llm::LinkMsgHandler server(0U, 0, &entity_mgr, nullptr);
+  bool keep_connection = true;
+  ASSERT_EQ(server.ProcessConnectRequest(connection_, BuildConnectMsg(kPeerId, false), keep_connection),
+            ge::LLM_ALREADY_LINK);
+  EXPECT_FALSE(keep_connection);
+
+  llm::LLMExchangeInfo info{};
+  EXPECT_EQ(llm::LinkMsgHandler::RecvConnectResponse(peer_, info, kReadTimeoutMs), ge::LLM_ALREADY_LINK);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kPeerId), entity);
+}
+
+TEST_P(MsgHandlerReadTimeoutTest, ConnectResponseAcceptsExchangeInfo) {
+  const auto msg = BuildConnectMsg(2002U, false);
+  ASSERT_EQ(llm::MsgHandlerPlugin::SendMsg(connection_, static_cast<int32_t>(llm::LinkMsgType::kConnect),
+                                           std::string(msg.begin(), msg.end())),
+            ge::SUCCESS);
+  llm::LLMExchangeInfo info{};
+  ASSERT_EQ(llm::LinkMsgHandler::RecvConnectResponse(peer_, info, kReadTimeoutMs), ge::SUCCESS);
+  EXPECT_EQ(info.cluster_id, 2002U);
+  EXPECT_FALSE(info.force_link);
+}
+
+TEST_P(MsgHandlerReadTimeoutTest, ConnectResponseRejectsInvalidFirstMessage) {
+  const auto status_type = static_cast<int32_t>(llm::LinkMsgType::kStatus);
+  const auto success = nlohmann::json{{"error_code", ge::SUCCESS}, {"error_message", ""}}.dump();
+  llm::LLMExchangeInfo info{};
+  ASSERT_EQ(llm::MsgHandlerPlugin::SendMsg(connection_, status_type, success), ge::SUCCESS);
+  EXPECT_EQ(llm::LinkMsgHandler::RecvConnectResponse(peer_, info, kReadTimeoutMs), ge::FAILED);
+  ASSERT_EQ(llm::MsgHandlerPlugin::SendMsg(connection_, status_type, "{}"), ge::SUCCESS);
+  EXPECT_EQ(llm::LinkMsgHandler::RecvConnectResponse(peer_, info, kReadTimeoutMs), ge::LLM_PARAM_INVALID);
+  ASSERT_EQ(SendDisconnectMsg(connection_, 2002U), ge::SUCCESS);
+  EXPECT_EQ(llm::LinkMsgHandler::RecvConnectResponse(peer_, info, kReadTimeoutMs), ge::FAILED);
+}
+
 TEST_P(MsgHandlerReadTimeoutTest, LinkServerReceivesDelayedRequest) {
   llm::LinkMsgHandler handler(0, 0, nullptr, nullptr);
   std::thread sender([&]() {

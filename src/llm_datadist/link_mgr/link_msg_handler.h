@@ -81,6 +81,8 @@ class LinkMsgHandler {
   static ge::Status SendMsg(const hixl::CtrlMsgPluginPtr &connection, LinkMsgType msg_type, const T &msg);
   template <typename T>
   static ge::Status RecvMsg(const hixl::CtrlMsgPluginPtr &connection, LinkMsgType msg_type, T &msg, int32_t timeout_ms);
+  static ge::Status RecvConnectResponse(const hixl::CtrlMsgPluginPtr &connection, LLMExchangeInfo &peer_exchange_info,
+                                        int32_t timeout_ms);
   ge::Status ConnectedProcess(const hixl::CtrlMsgPluginPtr &connection, bool &keep_connection);
   ge::Status ExchangeInfoProcess(const LLMExchangeInfo &peer_exchange_info, int32_t timeout, bool force_link,
                                  const std::string &peer_cert_fingerprint, EntityMemInfoPtr &mem_info_ptr) const;
