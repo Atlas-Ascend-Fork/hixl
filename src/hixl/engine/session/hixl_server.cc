@@ -180,7 +180,6 @@ Status HixlServer::GetListenPort(uint32_t &port) const {
 }
 
 Status HixlServer::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_handle) {
-  HIXL_CHECK_NOTNULL(server_handle_);
   HIXL_CHK_BOOL_RET_STATUS(type == MemType::MEM_HOST || type == MemType::MEM_DEVICE, PARAM_INVALID,
                            "Invalid mem type:%d in RegisterMem, addr:0x%lx, len:%lu.", static_cast<int32_t>(type),
                            mem.addr, mem.len);
@@ -191,6 +190,7 @@ Status HixlServer::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_
   cur_info.mem_type = type;
   cur_info.local_only = mem.local_only;
   std::lock_guard<std::mutex> lk(mtx_);
+  HIXL_CHECK_NOTNULL(server_handle_);
 
   bool is_duplicate = false;
   MemHandle existing_handle = nullptr;
@@ -230,9 +230,9 @@ Status HixlServer::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_
 }
 
 Status HixlServer::DeregisterMem(MemHandle mem_handle) {
-  HIXL_CHECK_NOTNULL(server_handle_);
   // 判断mem_handle是否存在
   std::lock_guard<std::mutex> lk(mtx_);
+  HIXL_CHECK_NOTNULL(server_handle_);
   auto it = handle_to_addr_.find(mem_handle);
   if (it == handle_to_addr_.end()) {
     HIXL_LOGW("mem_handle:%p is not registered.", mem_handle);
@@ -249,22 +249,24 @@ Status HixlServer::DeregisterMem(MemHandle mem_handle) {
 }
 
 Status HixlServer::Finalize() {
+  std::lock_guard<std::mutex> lk(mtx_);
   if (server_handle_ == nullptr) {
     return SUCCESS;
   }
+  void *const server_handle = server_handle_;
   // 注销所有注册的内存
-  std::lock_guard<std::mutex> lk(mtx_);
   for (const auto &handle : handle_to_addr_) {
     if (!handle.second.local_only) {
-      Status ret = HixlCSServerUnregMem(server_handle_, handle.first);
+      Status ret = HixlCSServerUnregMem(server_handle, handle.first);
       if (ret != SUCCESS) {
         HIXL_LOGE(ret, "Failed to deregister mem, handle:%p.", handle.first);
       }
     }
   }
   handle_to_addr_.clear();
-  HIXL_CHK_STATUS_RET(HixlCSServerDestroy(server_handle_), "Failed to destroy hixl server.");
   server_handle_ = nullptr;
+  HIXL_CHK_STATUS_RET(HixlCSServerDestroy(server_handle), "Failed to destroy hixl server, server_handle:%p.",
+                      server_handle);
   return SUCCESS;
 }
 

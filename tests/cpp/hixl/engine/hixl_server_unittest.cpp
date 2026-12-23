@@ -10,12 +10,15 @@
 
 #include <gtest/gtest.h>
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include "depends/ctrl_msg_test_helper.h"
+#include "depends/hccl/src/hccl_stub.h"
+#include "hccl/hccl_types.h"
 
 #define private public
 #include "engine/session/hixl_server.h"
@@ -301,5 +304,22 @@ TEST_F(HixlServerTest, ProcessNotifyMsgRejectsTooLongMessageWithoutEnqueue) {
 
   close(fds[0]);
   close(fds[1]);
+}
+
+TEST_F(HixlServerTest, FinalizeClearsHandleWhenDestroyFails) {
+  ASSERT_EQ(server_.Initialize(ip_, 0, default_eps), SUCCESS);
+  MemHandle handle = nullptr;
+  ASSERT_EQ(server_.RegisterMem(mem_, MemType::MEM_DEVICE, handle), SUCCESS);
+  ASSERT_NE(handle, nullptr);
+
+  SetNextEndpointDestroyFailure(static_cast<int32_t>(HcclResult::HCCL_E_INTERNAL));
+  EXPECT_NE(server_.Finalize(), SUCCESS);
+  SetNextEndpointDestroyFailure(static_cast<int32_t>(HcclResult::HCCL_SUCCESS));
+
+  EXPECT_EQ(server_.server_handle_, nullptr);
+  EXPECT_EQ(server_.Finalize(), SUCCESS);
+  MemHandle next_handle = nullptr;
+  EXPECT_EQ(server_.RegisterMem(mem_, MemType::MEM_DEVICE, next_handle), PARAM_INVALID);
+  EXPECT_EQ(server_.DeregisterMem(handle), PARAM_INVALID);
 }
 }  // namespace hixl
