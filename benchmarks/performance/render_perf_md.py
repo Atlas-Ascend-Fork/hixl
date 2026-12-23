@@ -487,7 +487,7 @@ def render_charts(
     return embeds
 
 
-def main() -> None:
+def main() -> int:
     ap = argparse.ArgumentParser(description='Render perf.md from hixl_comm_bench CSV outputs')
     ap.add_argument('--csv-dir', type=Path, required=True, help='Directory containing comm_result_*.csv files')
     ap.add_argument(
@@ -503,7 +503,7 @@ def main() -> None:
     rows = load_csvs(args.csv_dir)
     if not rows:
         log.warning(f'[WARN] No CSV rows found in {args.csv_dir}')
-        return
+        return 1 if args.output is not None else 0
     platform = args.platform
     deployment = infer_deployment_from_rows(rows)
     if deployment == 'dual':
@@ -532,7 +532,8 @@ def main() -> None:
     log.info('  Bandwidth (GB/s, decimal)')
     log.info('')
     log.info(render_table_terminal(lookup, platform, deployment))
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

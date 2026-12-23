@@ -442,7 +442,10 @@ def run_comm_suite(args: argparse.Namespace, platform_id: str, devs: list[int]) 
 
 def render_perf_report(platform_id: str, comm_ok: int, output_path: Path | None) -> int:
     comm_csv_dir = BENCHMARKS_DIR / 'comm_benchmark' / 'output'
-    if comm_ok <= 0 or not list(comm_csv_dir.glob('comm_result_*.csv')):
+    if comm_ok <= 0 or not any(comm_csv_dir.glob('comm_result_*.csv')):
+        if output_path is not None:
+            log.error('[ERROR] Cannot generate %s without communication benchmark data', output_path)
+            return 1
         return 0
     log.info('\n[INFO] Generating perf.md from CSVs...')
     render_cmd = [
