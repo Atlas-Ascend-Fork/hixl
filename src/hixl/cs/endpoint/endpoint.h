@@ -143,10 +143,13 @@ class Endpoint {
   virtual HcclResult MemUnimport(const void *mem_desc, uint32_t desc_len) = 0;
 
  private:
+  Status UnregisterPendingHostMems();
+
   mutable std::mutex mutex_;
   EndpointDesc endpoint_{};
   EndpointHandle handle_ = nullptr;
   std::map<MemHandle, HixlMemDesc> reg_mems_;
+  std::map<MemHandle, void *> pending_host_unregs_;
   std::map<ChannelHandle, ChannelPtr> channels_;
   uint32_t port_ = 0;
   bool need_host_va_mapping_{false};

@@ -28,6 +28,7 @@
 #include "cs/endpoint/hcomm_endpoint.h"
 #include "cs/channel/hcomm_host_channel.h"
 #include "cs/hixl_cs_server.h"
+#include "cs/host_register_proxy.h"
 #include "engine/session/client_manager.h"
 #undef protected
 #undef private
@@ -229,6 +230,104 @@ TEST_F(ServerFlagOwnershipUt, InitializeFailureCleansDeviceFlagsBeforePoolContex
   EXPECT_FALSE(pool->IsInitialized());
   EXPECT_EQ(server.Finalize(), SUCCESS);
   EXPECT_EQ(GetMemUnregCallCount(), 1U);
+}
+
+class FailingHostUnregisterStub : public llm::AclRuntimeStub {
+ public:
+  aclError aclrtHostUnregister(void *ptr) override {
+    if (fail_unregister) {
+      return ACL_ERROR_RT_INTERNAL_ERROR;
+    }
+    return llm::AclRuntimeStub::aclrtHostUnregister(ptr);
+  }
+  bool fail_unregister{true};
+};
+
+TEST_F(ServerFlagOwnershipUt, DeregisterMemErasesHandleBeforeHostUnregisterFailure) {
+  auto stub = std::make_shared<FailingHostUnregisterStub>();
+  llm::AclRuntimeStub::SetInstance(stub);
+
+  constexpr int32_t kTestDevPhyId = 6;
+  EndpointDesc desc = MakeResourceEndpoint(true);
+  desc.loc.device.devPhyId = kTestDevPhyId;
+  HcommEndpoint endpoint(desc, true);
+  ASSERT_EQ(endpoint.Initialize(), SUCCESS);
+
+  uint64_t host_buf = 0U;
+  CommMem mem = {COMM_MEM_TYPE_HOST, &host_buf, sizeof(host_buf)};
+  MemHandle mem_handle = nullptr;
+  ASSERT_EQ(endpoint.RegisterMem("host_mem", mem, mem_handle), SUCCESS);
+  ASSERT_NE(mem_handle, nullptr);
+
+  EXPECT_NE(endpoint.DeregisterMem(mem_handle), SUCCESS);
+  EXPECT_EQ(GetMemUnregCallCount(), 1U);
+  HixlMemDesc mem_desc{};
+  EXPECT_EQ(endpoint.GetMemDesc(mem_handle, mem_desc), PARAM_INVALID);
+  EXPECT_NE(endpoint.DeregisterMem(mem_handle), SUCCESS);
+  EXPECT_EQ(GetMemUnregCallCount(), 1U);
+
+  stub->fail_unregister = false;
+  EXPECT_EQ(endpoint.DeregisterMem(mem_handle), SUCCESS);
+  EXPECT_EQ(GetMemUnregCallCount(), 1U);
+  void *retrieved_dev_addr = nullptr;
+  EXPECT_NE(HostRegisterProxy::GetRegisteredDeviceAddrByDev(kTestDevPhyId, &host_buf, retrieved_dev_addr), SUCCESS);
+  EXPECT_EQ(endpoint.Finalize(), SUCCESS);
+}
+
+TEST_F(ServerFlagOwnershipUt, FinalizePropagatesPendingHostUnregisterFailureAndRetriesCleanup) {
+  auto stub = std::make_shared<FailingHostUnregisterStub>();
+  llm::AclRuntimeStub::SetInstance(stub);
+
+  constexpr int32_t kTestDevPhyId = 7;
+  EndpointDesc desc = MakeResourceEndpoint(true);
+  desc.loc.device.devPhyId = kTestDevPhyId;
+  HcommEndpoint endpoint(desc, true);
+  ASSERT_EQ(endpoint.Initialize(), SUCCESS);
+
+  uint64_t host_buf = 0U;
+  CommMem mem = {COMM_MEM_TYPE_HOST, &host_buf, sizeof(host_buf)};
+  MemHandle mem_handle = nullptr;
+  ASSERT_EQ(endpoint.RegisterMem("host_mem", mem, mem_handle), SUCCESS);
+  ASSERT_NE(mem_handle, nullptr);
+
+  EXPECT_NE(endpoint.DeregisterMem(mem_handle), SUCCESS);
+  EXPECT_EQ(GetMemUnregCallCount(), 1U);
+  EXPECT_NE(endpoint.Finalize(), SUCCESS);
+  EXPECT_EQ(GetMemUnregCallCount(), 1U);
+
+  stub->fail_unregister = false;
+  EXPECT_EQ(endpoint.Finalize(), SUCCESS);
+  EXPECT_EQ(GetMemUnregCallCount(), 1U);
+  void *retrieved_dev_addr = nullptr;
+  EXPECT_NE(HostRegisterProxy::GetRegisteredDeviceAddrByDev(kTestDevPhyId, &host_buf, retrieved_dev_addr), SUCCESS);
+}
+
+TEST_F(ServerFlagOwnershipUt, FinalizeRetriesRegisteredHostMemAndPropagatesFailure) {
+  auto stub = std::make_shared<FailingHostUnregisterStub>();
+  llm::AclRuntimeStub::SetInstance(stub);
+
+  constexpr int32_t kTestDevPhyId = 8;
+  EndpointDesc desc = MakeResourceEndpoint(true);
+  desc.loc.device.devPhyId = kTestDevPhyId;
+  HcommEndpoint endpoint(desc, true);
+  ASSERT_EQ(endpoint.Initialize(), SUCCESS);
+
+  uint64_t host_buf = 0U;
+  CommMem mem = {COMM_MEM_TYPE_HOST, &host_buf, sizeof(host_buf)};
+  MemHandle mem_handle = nullptr;
+  ASSERT_EQ(endpoint.RegisterMem("host_mem", mem, mem_handle), SUCCESS);
+  ASSERT_NE(mem_handle, nullptr);
+
+  EXPECT_NE(endpoint.Finalize(), SUCCESS);
+  EXPECT_EQ(GetMemUnregCallCount(), 1U);
+  void *retrieved_dev_addr = nullptr;
+  EXPECT_EQ(HostRegisterProxy::GetRegisteredDeviceAddrByDev(kTestDevPhyId, &host_buf, retrieved_dev_addr), SUCCESS);
+  EXPECT_NE(retrieved_dev_addr, nullptr);
+
+  stub->fail_unregister = false;
+  EXPECT_EQ(endpoint.Finalize(), SUCCESS);
+  EXPECT_EQ(GetMemUnregCallCount(), 1U);
+  EXPECT_NE(HostRegisterProxy::GetRegisteredDeviceAddrByDev(kTestDevPhyId, &host_buf, retrieved_dev_addr), SUCCESS);
 }
 
 TEST(ClientMutexLifetimeUt, UnusedMutexExpiresAndItsEntryIsPruned) {
