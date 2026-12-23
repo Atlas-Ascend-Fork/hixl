@@ -10,9 +10,11 @@
 
 #include <numeric>
 #include <cstdio>
+#include <exception>
 #include <thread>
 #include <iostream>
 #include <fstream>
+#include <string>
 #include <string.h>
 #include <vector>
 #include "acl/acl.h"
@@ -251,6 +253,16 @@ int32_t Run(int32_t device_id, const char *local_engine, const char *remote_engi
   return TransferAndVerify(hixl_engine, va, local_engine, remote_engine, handle);
 }
 
+bool ParseInt(const std::string &text, int32_t &out) {
+  try {
+    size_t idx = 0;
+    out = std::stoi(text, &idx);
+    return idx == text.size();
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
 int main(int32_t argc, char **argv) {
   std::string device_id;
   std::string local_engine;
@@ -265,8 +277,12 @@ int main(int32_t argc, char **argv) {
     printf("[ERROR] expect 3 args(device_id, local_engine, remote_engine), but got %d\n", argc - 1);
     return -1;
   }
+  int32_t device = 0;
+  if (!ParseInt(device_id, device) || device < 0) {
+    printf("[ERROR] Invalid device_id: %s, expected a non-negative integer\n", device_id.c_str());
+    return -1;
+  }
   CHECK_ACL(aclInit(nullptr));
-  const int32_t device = std::stoi(device_id);
   CHECK_ACL(aclrtSetDevice(device));
   const int32_t ret = Run(device, local_engine.c_str(), remote_engine.c_str());
   CHECK_ACL(aclrtResetDevice(device));

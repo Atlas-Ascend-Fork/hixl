@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <chrono>
 #include <thread>
 #include <string>
@@ -86,23 +87,45 @@ int32_t VerifyProtocolSupport(const std::string &proto) {
   return -1;
 }
 
+bool ParseInt(const std::string &text, int32_t &out) {
+  try {
+    size_t idx = 0;
+    out = std::stoi(text, &idx);
+    return idx == text.size();
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
+int32_t ParseDevicePair(const std::string &device_str, int32_t &device_a, int32_t &device_b) {
+  const auto comma_pos = device_str.find(',');
+  if (comma_pos == std::string::npos || !ParseInt(device_str.substr(0, comma_pos), device_a) ||
+      !ParseInt(device_str.substr(comma_pos + 1), device_b)) {
+    printf("[ERROR] Invalid --device format, expected id1,id2, got: %s\n", device_str.c_str());
+    return -1;
+  }
+  if (device_a < 0 || device_b < 0) {
+    printf("[ERROR] Invalid --device format, device id must be non-negative, got %d,%d\n", device_a, device_b);
+    return -1;
+  }
+  return 0;
+}
+
 int32_t ParseArgs(int32_t argc, char **argv, int32_t &device_a, int32_t &device_b, std::vector<std::string> &protocols,
                   int32_t &version) {
   for (int32_t i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg.find("--device=") == 0) {
-      std::string device_str = arg.substr(9);
-      auto comma_pos = device_str.find(',');
-      if (comma_pos == std::string::npos) {
-        printf("[ERROR] Invalid --device format, expected id1,id2\n");
+      if (ParseDevicePair(arg.substr(9), device_a, device_b) != 0) {
         return -1;
       }
-      device_a = std::stoi(device_str.substr(0, comma_pos));
-      device_b = std::stoi(device_str.substr(comma_pos + 1));
     } else if (arg.find("--protocol=") == 0) {
       TokenizeProtocols(arg.substr(11), protocols);
     } else if (arg.find("--version=") == 0) {
-      version = std::stoi(arg.substr(10));
+      if (!ParseInt(arg.substr(10), version)) {
+        printf("[ERROR] Invalid --version format, expected 0 or 1, got: %s\n", arg.substr(10).c_str());
+        return -1;
+      }
     } else {
       printf("[ERROR] Unknown argument: %s\n", arg.c_str());
       printf("Usage: %s --protocol=<type>[,...] [--device=id1,id2] [--version=0|1]\n", argv[0]);
@@ -119,6 +142,11 @@ int32_t ParseArgs(int32_t argc, char **argv, int32_t &device_a, int32_t &device_
     if (VerifyProtocolSupport(proto) != 0) {
       return -1;
     }
+  }
+
+  if (version != kVersionLegacy && version != 1) {
+    printf("[ERROR] Invalid --version format, expected 0 or 1, got %d\n", version);
+    return -1;
   }
 
   const bool is_legacy = (version == kVersionLegacy);
@@ -140,7 +168,16 @@ int32_t BuildLegacyConfig(EngineCtx &ctx, const std::vector<std::string> &protoc
   printf("[INFO] %s using legacy flow (version=0)\n", ctx.name);
   std::string eng_name(ctx.name);
   const auto sep = eng_name.find(':');
-  const uint32_t listen_port = std::stoi(eng_name.substr(sep + 1));
+  int32_t port_value = 0;
+  if (sep == std::string::npos || !ParseInt(eng_name.substr(sep + 1), port_value)) {
+    printf("[ERROR] Invalid engine address format, expected ip:port, got: %s\n", eng_name.c_str());
+    return -1;
+  }
+  if (port_value < 0) {
+    printf("[ERROR] Invalid engine address port, expected a non-negative integer, got %d\n", port_value);
+    return -1;
+  }
+  const uint32_t listen_port = static_cast<uint32_t>(port_value);
   const std::string lcomm = "{\"version\": \"1.2\"}";
   options[OPTION_LOCAL_COMM_RES] = lcomm.c_str();
   const std::string res_cfg = "{\"comm_resource_config.listen_port\": " + std::to_string(listen_port) + "}";
@@ -171,7 +208,9 @@ int32_t InitEngine(EngineCtx &ctx, const std::vector<std::string> &protocols, in
   CHECK_ACL(aclrtSetDevice(ctx.device_id));
   std::map<AscendString, AscendString> options;
   if (version == kVersionLegacy) {
-    BuildLegacyConfig(ctx, protocols, options);
+    if (BuildLegacyConfig(ctx, protocols, options) != 0) {
+      return -1;
+    }
   } else {
     BuildV2Config(protocols, options);
   }

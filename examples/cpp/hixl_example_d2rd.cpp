@@ -114,30 +114,33 @@ static int32_t CheckVersionConstraint(int32_t version, const std::vector<std::st
   return 0;
 }
 
+int32_t ParseDevicePair(const std::string &device_str, int32_t &device_a, int32_t &device_b) {
+  const auto comma_pos = device_str.find(',');
+  if (comma_pos == std::string::npos || !ParseInt(device_str.substr(0, comma_pos), device_a) ||
+      !ParseInt(device_str.substr(comma_pos + 1), device_b)) {
+    printf("[ERROR] Invalid --device format, expected id1,id2, got: %s\n", device_str.c_str());
+    return -1;
+  }
+  if (device_a < 0 || device_b < 0) {
+    printf("[ERROR] Invalid --device format, device id must be non-negative, got %d,%d\n", device_a, device_b);
+    return -1;
+  }
+  return 0;
+}
+
 int32_t ParseArgs(int32_t argc, char **argv, int32_t &device_a, int32_t &device_b, std::vector<std::string> &protocols,
                   int32_t &version) {
   for (int32_t i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg.find("--device=") == 0) {
-      std::string val = arg.substr(9);
-      auto pos = val.find(',');
-      if (pos == std::string::npos) {
-        printf("[ERROR] Invalid --device format, expected id1,id2\n");
-        return -1;
-      }
-      if (!ParseInt(val.substr(0, pos), device_a) || !ParseInt(val.substr(pos + 1), device_b)) {
-        printf("[ERROR] Invalid --device format, expected id1,id2\n");
-        return -1;
-      }
-      if (device_a < 0 || device_b < 0) {
-        printf("[ERROR] Invalid --device format, device id must be non-negative\n");
+      if (ParseDevicePair(arg.substr(9), device_a, device_b) != 0) {
         return -1;
       }
     } else if (arg.find("--protocol=") == 0) {
       SplitProtocolString(arg.substr(11), protocols);
     } else if (arg.find("--version=") == 0) {
       if (!ParseInt(arg.substr(10), version)) {
-        printf("[ERROR] Invalid --version format\n");
+        printf("[ERROR] Invalid --version format, expected 0 or 1, got: %s\n", arg.substr(10).c_str());
         return -1;
       }
     } else {
@@ -172,7 +175,16 @@ int32_t ConfigLegacyOptions(EngineCtx &ctx, const std::vector<std::string> &prot
   printf("[INFO] %s using legacy flow (version=0)\n", ctx.name);
   std::string engine_name(ctx.name);
   const size_t colon_pos = engine_name.find(':');
-  const uint32_t port = std::stoi(engine_name.substr(colon_pos + 1));
+  int32_t port_value = 0;
+  if (colon_pos == std::string::npos || !ParseInt(engine_name.substr(colon_pos + 1), port_value)) {
+    printf("[ERROR] Invalid engine address format, expected ip:port, got: %s\n", engine_name.c_str());
+    return -1;
+  }
+  if (port_value < 0) {
+    printf("[ERROR] Invalid engine address port, expected a non-negative integer, got %d\n", port_value);
+    return -1;
+  }
+  const uint32_t port = static_cast<uint32_t>(port_value);
   const std::string comm_res = "{\"version\": \"1.2\"}";
   options[OPTION_LOCAL_COMM_RES] = comm_res.c_str();
   const std::string config = "{\"comm_resource_config.listen_port\": " + std::to_string(port) + "}";
@@ -201,7 +213,9 @@ int32_t InitEngine(EngineCtx &ctx, const std::vector<std::string> &protocols, in
   CHECK_ACL(aclrtSetDevice(ctx.device_id));
   std::map<AscendString, AscendString> options;
   if (version == kVersionLegacy) {
-    ConfigLegacyOptions(ctx, protocols, options);
+    if (ConfigLegacyOptions(ctx, protocols, options) != 0) {
+      return -1;
+    }
   } else {
     ConfigV2Options(protocols, options);
   }

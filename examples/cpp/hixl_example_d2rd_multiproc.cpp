@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -67,12 +68,40 @@ const char *GetRecentErrMsg() {
   return (err_msg == nullptr) ? "no error" : err_msg;
 }
 
+bool ParseInt(const std::string &text, int32_t &out) {
+  try {
+    size_t idx = 0;
+    out = std::stoi(text, &idx);
+    return idx == text.size();
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
 int32_t ParsePort(const std::string &engine) {
-  auto pos = engine.find(':');
+  const auto pos = engine.find(':');
   if (pos == std::string::npos) {
     return -1;
   }
-  return std::stoi(engine.substr(pos + 1));
+  int32_t port = 0;
+  if (!ParseInt(engine.substr(pos + 1), port) || port < 0) {
+    return -1;
+  }
+  return port;
+}
+
+int32_t CheckEngineAddress(const std::string &engine) {
+  const auto pos = engine.find(':');
+  int32_t port = 0;
+  if (pos == std::string::npos || !ParseInt(engine.substr(pos + 1), port)) {
+    printf("[ERROR] Invalid engine address format, expected ip:port, got: %s\n", engine.c_str());
+    return -1;
+  }
+  if (port < 0) {
+    printf("[ERROR] Invalid engine address port, expected a non-negative integer, got %d\n", port);
+    return -1;
+  }
+  return 0;
 }
 
 void ParseProtoCSV(const std::string &val, std::vector<std::string> &protocols) {
@@ -107,7 +136,16 @@ int32_t ParseSingleArg(const std::string &arg, std::string &role, int32_t &devic
   if (arg.find("--role=") == 0) {
     role = arg.substr(7);
   } else if (arg.find("--device=") == 0) {
-    device_id = std::stoi(arg.substr(9));
+    int32_t parsed_device = 0;
+    if (!ParseInt(arg.substr(9), parsed_device)) {
+      printf("[ERROR] Invalid --device format, expected a non-negative integer, got: %s\n", arg.substr(9).c_str());
+      return -1;
+    }
+    if (parsed_device < 0) {
+      printf("[ERROR] Invalid --device format, device id must be non-negative, got %d\n", parsed_device);
+      return -1;
+    }
+    device_id = parsed_device;
   } else if (arg.find("--local-engine=") == 0) {
     local_engine = arg.substr(15);
   } else if (arg.find("--remote-engine=") == 0) {
@@ -115,7 +153,10 @@ int32_t ParseSingleArg(const std::string &arg, std::string &role, int32_t &devic
   } else if (arg.find("--protocol=") == 0) {
     ParseProtoCSV(arg.substr(11), protocols);
   } else if (arg.find("--version=") == 0) {
-    version = std::stoi(arg.substr(10));
+    if (!ParseInt(arg.substr(10), version)) {
+      printf("[ERROR] Invalid --version format, expected 0 or 1, got: %s\n", arg.substr(10).c_str());
+      return -1;
+    }
   } else {
     printf("[ERROR] Unknown argument: %s\n", arg.c_str());
     printf(
@@ -144,13 +185,16 @@ int32_t ValidateArgs(const std::string &role, const std::vector<std::string> &pr
       return -1;
     }
   }
+  if (version != kVersionLegacy && version != 1) {
+    printf("[ERROR] Invalid --version format, expected 0 or 1, got %d\n", version);
+    return -1;
+  }
   if (version == kVersionLegacy &&
       (protocols.size() != 1 || (protocols[0] != "roce:device" && protocols[0] != "hccs:device"))) {
     printf("[ERROR] version 0 only supports roce:device and hccs:device\n");
     return -1;
   }
-  if (ParsePort(ctx.local_engine) < 0 || ParsePort(ctx.remote_engine) < 0) {
-    printf("[ERROR] Invalid engine address format, expected ip:port\n");
+  if (CheckEngineAddress(ctx.local_engine) != 0 || CheckEngineAddress(ctx.remote_engine) != 0) {
     return -1;
   }
   return 0;
