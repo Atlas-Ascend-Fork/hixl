@@ -2123,6 +2123,53 @@ void InstallContextRecorder(ContextRecordingAclRuntimeStub &acl, aclrtContext ca
   acl.set_calls_.clear();
 }
 
+// Creating a context makes it current on the calling thread. Destroying the current context clears it.
+// The default ACL stub only allocates and frees the handles, so it cannot expose a leaked slot context.
+class SlotRebuildAclStub : public ContextRecordingAclRuntimeStub {
+ public:
+  MOCK_METHOD(aclError, aclrtSynchronizeStreamWithTimeout, (aclrtStream, int32_t), (override));
+
+  aclError aclrtCreateContext(aclrtContext *context, int32_t device_id) override {
+    const aclError ret = llm::AclRuntimeStub::aclrtCreateContext(context, device_id);
+    if (ret != ACL_SUCCESS) {
+      return ret;
+    }
+    ++created_;
+    return aclrtSetCurrentContext(*context);
+  }
+
+  aclError aclrtDestroyContext(aclrtContext context) override {
+    aclrtContext current = nullptr;
+    (void)aclrtGetCurrentContext(&current);
+    if (current == context) {
+      (void)aclrtSetCurrentContext(nullptr);
+    }
+    return llm::AclRuntimeStub::aclrtDestroyContext(context);
+  }
+
+  uint32_t created_{0U};
+};
+
+TEST_P(HixlCSClientProtocolDeviceFixture, SyncTimeoutRestoresCallerContextAfterSlotRebuild) {
+  auto desc = SetupBatchTransfer(false);
+  const aclrtContext caller_ctx = reinterpret_cast<aclrtContext>(0x1234U);
+  SlotRebuildAclStub acl;
+  ScopedAclStub uninstall(&acl);
+  InstallContextRecorder(acl, caller_ctx);
+  EXPECT_CALL(acl, aclrtSynchronizeStreamWithTimeout(testing::_, testing::_))
+      .WillOnce(testing::Return(ACL_ERROR_RT_STREAM_SYNC_TIMEOUT))
+      .WillRepeatedly(testing::Return(ACL_SUCCESS));
+
+  ASSERT_EQ(cli_.BatchPutSync(&desc, 1U, 1U), TIMEOUT);
+  ASSERT_EQ(acl.created_, 1U);
+  aclrtContext current = nullptr;
+  ASSERT_EQ(aclrtGetCurrentContext(&current), ACL_SUCCESS);
+  EXPECT_EQ(current, caller_ctx);
+  ASSERT_EQ(cli_.Destroy(), SUCCESS);
+  ASSERT_EQ(aclrtGetCurrentContext(&current), ACL_SUCCESS);
+  EXPECT_EQ(current, caller_ctx);
+}
+
 // An asynchronous transfer switches to the context of its slot once and back to the context of the caller, and to
 // nothing else: the CS client does not switch to the context of the TransferPool around the transfer interfaces.
 TEST_F(HixlCSClientDeviceFixture, AsyncTransferSwitchesOnlyToTheSlotContext) {
