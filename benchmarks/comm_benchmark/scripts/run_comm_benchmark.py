@@ -660,10 +660,17 @@ def benchmark_group_for_run(args) -> str:
     return 'single'
 
 
+def _parse_host_roce_ips(host_roce_ip: str | None) -> list[str]:
+    if host_roce_ip is None:
+        return []
+    ips = [ip.strip() for ip in host_roce_ip.split(',')]
+    if any(not ip for ip in ips):
+        raise ValueError('must be a comma-separated list without empty entries')
+    return ips
+
+
 def _get_host_roce_ip_for_lane(host_roce_ip: str | None, lane_index: int) -> str | None:
-    if not host_roce_ip:
-        return None
-    ips = [ip.strip() for ip in host_roce_ip.split(',') if ip.strip()]
+    ips = _parse_host_roce_ips(host_roce_ip)
     if not ips:
         return None
     if lane_index < len(ips):
@@ -827,6 +834,29 @@ def build_peer_initiator_launcher_cmd(
 def start_process(cmd):
     log.info('[INFO] %s', ' '.join(cmd))
     return subprocess.Popen(cmd)
+
+
+def _terminate_and_reap_processes(procs):
+    running = [proc for proc in procs if proc.poll() is None]
+    for proc in running:
+        try:
+            proc.terminate()
+        except OSError as exc:
+            log.warning(f'[WARN] failed to terminate benchmark process: {exc}')
+    for proc in running:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError as exc:
+                log.warning(f'[WARN] failed to kill benchmark process: {exc}')
+            try:
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                log.warning(f'[WARN] failed to reap benchmark process: {exc}')
+        except OSError as exc:
+            log.warning(f'[WARN] failed to reap benchmark process: {exc}')
 
 
 def list_result_csvs(output_dir):
@@ -1127,11 +1157,15 @@ def _run_dual_target_step(ctx: DualTargetContext, transport: str, bench_type: st
             procs.append(start_process(target_cmd))
         time.sleep(2)
         for proc in procs:
-            if proc.poll() is not None:
+            if proc.poll() is not None and proc.returncode != 0:
                 log.error(f'[ERROR] Target exited early with code {proc.returncode}')
+                _terminate_and_reap_processes(procs)
                 return proc.returncode
         log.info('[DUAL] Waiting for remote initiator to connect and finish...')
         return max((proc.wait() for proc in procs), key=abs)
+    except BaseException:
+        _terminate_and_reap_processes(procs)
+        raise
     finally:
         args.transport = saved_transport
 
@@ -1222,6 +1256,9 @@ def _run_dual_initiator_step(ctx: DualInitiatorContext, transport: str, bench_ty
             )
             procs.append(start_process(initiator_cmd))
         return max((proc.wait() for proc in procs), key=abs)
+    except BaseException:
+        _terminate_and_reap_processes(procs)
+        raise
     finally:
         args.transport = saved_transport
 
@@ -1384,34 +1421,38 @@ def _run_single_direction(args, bench_bin: str, devices: list[int], bench_type: 
     args.peer_wait_s = peer_wait_s
     target_endpoints = [endpoint(args.host, args.base_hixl_port + i) for i in range(target_count)]
     procs = []
-    for (idx, target) in enumerate(target_endpoints):
-        procs.append(
-            start_process(
-                _single_target_cmd(
-                    SingleTargetCommandSpec(args, bench_bin, bench_type, devices[idx], target, lane_index=idx)
-                )
-            )
-        )
-    time.sleep(2)
-    for idx in range(initiator_count):
-        remotes = initiator_peer_args(args.pattern, idx, target_endpoints)
-        local_port = args.base_hixl_port + target_count + idx
-        procs.append(
-            start_process(
-                _single_initiator_cmd(
-                    SingleInitiatorCommandSpec(
-                        args,
-                        bench_bin,
-                        bench_type,
-                        devices[target_count + idx],
-                        local_port,
-                        remotes,
-                        lane_index=target_count + idx,
+    try:
+        for (idx, target) in enumerate(target_endpoints):
+            procs.append(
+                start_process(
+                    _single_target_cmd(
+                        SingleTargetCommandSpec(args, bench_bin, bench_type, devices[idx], target, lane_index=idx)
                     )
                 )
             )
-        )
-    return max((proc.wait() for proc in procs), key=abs)
+        time.sleep(2)
+        for idx in range(initiator_count):
+            remotes = initiator_peer_args(args.pattern, idx, target_endpoints)
+            local_port = args.base_hixl_port + target_count + idx
+            procs.append(
+                start_process(
+                    _single_initiator_cmd(
+                        SingleInitiatorCommandSpec(
+                            args,
+                            bench_bin,
+                            bench_type,
+                            devices[target_count + idx],
+                            local_port,
+                            remotes,
+                            lane_index=target_count + idx,
+                        )
+                    )
+                )
+            )
+        return max((proc.wait() for proc in procs), key=abs)
+    except BaseException:
+        _terminate_and_reap_processes(procs)
+        raise
 
 
 def _launch_single(args, bench_bin: str, devices: list[int], bench_types: list[str]):
@@ -1499,6 +1540,12 @@ def _launch_by_role(spec: LaunchDispatchSpec):
 
 
 def launch(args):
+    try:
+        _parse_host_roce_ips(args.host_roce_ip)
+    except ValueError as exc:
+        log.error(f'[ERROR] Invalid --host_roce_ip {args.host_roce_ip!r}: {exc}')
+        return -1
+
     if args.device_ids is None:
         args.device_ids = resolve_default_device_ids(args.role)
     try:

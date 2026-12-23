@@ -141,8 +141,13 @@ class BenchmarkExitStatusTest(unittest.TestCase):
                 stack.enter_context(
                     patch.object(KV.subprocess, "Popen", side_effect=processes)
                 )
+                combined_result = (
+                    Path("kv_result_all.csv")
+                    if all(proc.wait.return_value == 0 for proc in processes)
+                    else None
+                )
                 stack.enter_context(
-                    patch.object(KV, "combine_results", return_value=None)
+                    patch.object(KV, "combine_results", return_value=combined_result)
                 )
                 plots = stack.enter_context(patch.object(KV, "generate_plots"))
                 result = KV.main()

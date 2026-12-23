@@ -30,6 +30,16 @@ import platform_detect  # noqa: E402
 
 
 class KvBenchmarkProcessCountTest(unittest.TestCase):
+    @staticmethod
+    def _write_rank_results(args, *_args):
+        output = Path(args.output_dir)
+        for rank in range(args.num_processes):
+            (output / f"kv_result_rank{rank}.csv").write_text(
+                f"rank,model,total_bytes\n{rank},deepseek-r1,1024\n",
+                encoding="utf-8",
+            )
+        return 0
+
     def test_unknown_platform_noninteractive_fails_before_output_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
             result_file = Path(tmp) / "kv_result_rank0.csv"
@@ -153,7 +163,11 @@ class KvBenchmarkProcessCountTest(unittest.TestCase):
                     *extra,
                 ]
                 with patch.object(sys, "argv", argv):
-                    with patch.object(KV, "_run_kv_processes", return_value=0) as run:
+                    with patch.object(
+                        KV,
+                        "_run_kv_processes",
+                        side_effect=self._write_rank_results,
+                    ) as run:
                         self.assertEqual(KV.main(), 0)
                 args, _binary, devices, *_rest = run.call_args.args
                 self.assertEqual(args.num_processes, len(expected_devices))

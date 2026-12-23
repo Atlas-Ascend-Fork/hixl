@@ -254,17 +254,35 @@ def prepare_output_dir(output_dir: str):
 
 def combine_results(output_dir: str, num_processes: int) -> Path | None:
     out_dir = Path(output_dir)
+    rank_csvs = [out_dir / f"kv_result_rank{rank}.csv" for rank in range(num_processes)]
+    missing_csvs = [csv_path.name for csv_path in rank_csvs if not csv_path.is_file()]
+    if missing_csvs:
+        log.error(
+            "[ERROR] missing KV benchmark result CSV for rank(s): %s",
+            ", ".join(missing_csvs),
+        )
+        return None
+
     rows = []
     fieldnames = None
-    for rank in range(num_processes):
-        csv_path = out_dir / f"kv_result_rank{rank}.csv"
-        if not csv_path.exists():
-            continue
-        with csv_path.open(newline="", encoding="utf-8") as csv_file:
-            reader = csv.DictReader(csv_file)
-            if fieldnames is None:
-                fieldnames = reader.fieldnames
-            rows.extend(reader)
+    for csv_path in rank_csvs:
+        try:
+            with csv_path.open(newline="", encoding="utf-8") as csv_file:
+                reader = csv.DictReader(csv_file)
+                if fieldnames is None:
+                    fieldnames = reader.fieldnames
+                rank_rows = list(reader)
+        except (OSError, UnicodeError, csv.Error) as exc:
+            log.error(
+                "[ERROR] failed to read KV benchmark result CSV %s: %s", csv_path, exc
+            )
+            return None
+        if not rank_rows:
+            log.error(
+                "[ERROR] KV benchmark result CSV contains no data rows: %s", csv_path
+            )
+            return None
+        rows.extend(rank_rows)
     if not rows or fieldnames is None:
         return None
     combined = out_dir / "kv_result_all.csv"
@@ -470,6 +488,11 @@ def main():
     combined = combine_results(args.output_dir, args.num_processes)
     if combined is not None:
         log.info(f"[INFO] wrote {combined}")
+    elif ret == 0:
+        log.error(
+            "[ERROR] KV benchmark processes succeeded but no complete rank results were produced"
+        )
+        ret = 1
     if ret == 0:
         generate_plots(args)
     return ret

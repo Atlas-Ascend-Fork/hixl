@@ -19,6 +19,8 @@ Each rank calls `batch_put_from` once to publish a batch of blocks, so PUT bandw
 
 PUT latency is a single measurement of the publish operation during warmup. GET latency is averaged over `num_iters` reads. The repeated GET iterations do not resample PUT.
 
+If any rank returns an unexpected number of GET results or a non-positive result, that block size is skipped on all ranks. Other valid block sizes remain in the summary, and the program exits with a non-zero status.
+
 ### 2. one_to_many (One-to-Many Transfer)
 
 - Rank 0 puts data to all other ranks.

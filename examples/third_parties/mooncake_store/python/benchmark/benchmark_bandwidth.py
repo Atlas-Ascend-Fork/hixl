@@ -15,6 +15,7 @@ import sys
 import time
 import logging
 import torch
+import torch.distributed as dist
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)
@@ -38,6 +39,7 @@ class BandwidthBenchmark(MooncakeSampleBase):
         super().__init__(args, config)
         self.registered_addrs = []
         self.global_iter_counter = 0
+        self._get_failure = None
 
     def run(self):
         self._log_startup_info()
@@ -51,15 +53,31 @@ class BandwidthBenchmark(MooncakeSampleBase):
         self.store = self.init_mooncake_store()
         self._prepare_buffers(max_block_size_kb)
         addr, remote_addr = self._register_all_buffers()
-        self.barrier()
 
         results = {}
-        for block_size in self.args.block_sizes:
-            results[block_size] = self._run_benchmark(block_size, addr, remote_addr)
+        failed_block_sizes = []
+        try:
+            self.barrier()
+            for block_size in self.args.block_sizes:
+                block_result = self._run_benchmark(block_size, addr, remote_addr)
+                if block_result is None:
+                    failed_block_sizes.append(block_size)
+                else:
+                    results[block_size] = block_result
+        finally:
+            try:
+                self._unregister_all_buffers()
+            finally:
+                self._cleanup()
 
-        self._unregister_all_buffers()
-        self._cleanup()
         self._print_summary(results)
+        if failed_block_sizes:
+            logging.error(
+                "GET failed for block sizes (KB) %s; returning a non-zero status",
+                failed_block_sizes,
+            )
+            return 1
+        return 0
 
     def _log_startup_info(self):
         logging.info("Starting bandwidth benchmark")
@@ -142,6 +160,8 @@ class BandwidthBenchmark(MooncakeSampleBase):
         self._log_benchmark_config(block_size_kb)
 
         metrics = self._run_one_put_multiple_gets(block_size_kb, addr, remote_addr)
+        if metrics is None:
+            return None
 
         return self._compute_bandwidth(block_size_kb, metrics)
 
@@ -156,12 +176,15 @@ class BandwidthBenchmark(MooncakeSampleBase):
 
     def _run_one_put_multiple_gets(self, block_size_kb, addr, remote_addr):
         iter_id = self._get_next_iter_id()
+        self._get_failure = None
 
         logging.info("Performing warmup iteration...")
         put_time = self._timed_put_operation(block_size_kb, addr, remote_addr, iter_id)
         self.barrier()
         self._timed_get_operation(block_size_kb, addr, remote_addr, iter_id)
         self.barrier()
+        if self._get_failed_on_any_rank(block_size_kb):
+            return None
         logging.info("Warmup completed")
 
         get_times = []
@@ -171,6 +194,8 @@ class BandwidthBenchmark(MooncakeSampleBase):
             )
             get_times.append(get_time)
 
+        if self._get_failed_on_any_rank(block_size_kb):
+            return None
         return {"put_time": put_time, "get_times": get_times}
 
     def _get_next_iter_id(self):
@@ -248,9 +273,14 @@ class BandwidthBenchmark(MooncakeSampleBase):
         total_time = 0
         for get_keys, remote_addrs, sizes in prepared_data:
             start = time.time()
-            results = self.store.batch_get_into(get_keys, remote_addrs, sizes)
+            try:
+                results = self.store.batch_get_into(get_keys, remote_addrs, sizes)
+                self._validate_results(get_keys, results)
+            except Exception as exc:
+                self._record_get_failure(
+                    f"batch_get_into failed for {len(get_keys)} blocks: {exc}"
+                )
             total_time += time.time() - start
-            self._validate_results(get_keys, results)
         return total_time
 
     def _timed_put(self, block_size_kb, addr, remote_addr, iter_id):
@@ -276,11 +306,14 @@ class BandwidthBenchmark(MooncakeSampleBase):
         sizes = [block_size_kb * 1024] * self.args.num_blocks
 
         start = time.time()
-        results = self.store.batch_get_into(get_keys, remote_addrs, sizes)
-        end = time.time()
-
-        self._validate_results(get_keys, results)
-        return end - start
+        try:
+            results = self.store.batch_get_into(get_keys, remote_addrs, sizes)
+            self._validate_results(get_keys, results)
+        except Exception as exc:
+            self._record_get_failure(
+                f"batch_get_into failed for {len(get_keys)} blocks: {exc}"
+            )
+        return time.time() - start
 
     def _generate_keys(self, rank, iter_id, num_blocks):
         return [f"block_{rank}_{iter_id}_{i}" for i in range(num_blocks)]
@@ -290,13 +323,44 @@ class BandwidthBenchmark(MooncakeSampleBase):
         return [base_addr + i * block_size for i in range(num_blocks)]
 
     def _validate_results(self, keys, results):
+        if len(results) != len(keys):
+            self._record_get_failure(
+                f"batch_get_into returned {len(results)} results for {len(keys)} blocks"
+            )
+            return
+
         failed = [(k, r) for k, r in zip(keys, results) if r <= 0]
         if failed:
-            logging.warning(f"Failed to retrieve {len(failed)} blocks")
-            for key, ret in failed[:5]:
-                logging.warning(f"  Key: {key}, Return code: {ret}")
-            if len(failed) > 5:
-                logging.warning(f"  ... and {len(failed) - 5} more")
+            details = ", ".join(f"{key} (result: {ret})" for key, ret in failed[:5])
+            remaining = len(failed) - 5
+            if remaining > 0:
+                details += f", and {remaining} more"
+            self._record_get_failure(
+                f"Failed to retrieve {len(failed)} of {len(keys)} blocks: {details}"
+            )
+
+    def _record_get_failure(self, message):
+        if self._get_failure is None:
+            self._get_failure = message
+
+    def _get_failed_on_any_rank(self, block_size_kb):
+        if self.config.distributed:
+            failure = torch.tensor(
+                int(self._get_failure is not None), dtype=torch.int32
+            )
+            dist.all_reduce(failure, op=dist.ReduceOp.MAX)
+            has_failure = bool(failure.item())
+        else:
+            has_failure = self._get_failure is not None
+
+        if has_failure:
+            details = self._get_failure or "another rank reported a GET failure"
+            logging.error(
+                "GET failed for block size %s KB; skipping it: %s",
+                block_size_kb,
+                details,
+            )
+        return has_failure
 
     def _cleanup(self):
         self.barrier()
@@ -310,6 +374,9 @@ class BandwidthBenchmark(MooncakeSampleBase):
         gc.collect()
 
     def _print_summary(self, results):
+        if not results:
+            logging.error("No valid benchmark results")
+
         logging.info(f"\n{'=' * 80}")
         logging.info("SUMMARY - Bandwidth Results")
         logging.info(f"Mode: {self.args.transfer_mode}")
@@ -366,8 +433,8 @@ def main():
 
     runner = BandwidthBenchmark(args, config)
     runner.init_process_group()
-    runner.run()
+    return runner.run()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

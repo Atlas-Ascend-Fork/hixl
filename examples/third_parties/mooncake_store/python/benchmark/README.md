@@ -19,6 +19,8 @@
 
 PUT 耗时取预热阶段唯一一次发布操作的测量值，GET 耗时取 `num_iters` 次读取的平均值。PUT 不参与 GET 的重复迭代统计。
 
+如果任一 rank 的 GET 返回数量不符或返回非正值，该 block 大小会在所有 rank 上跳过；其余有效 block 大小仍会显示在汇总中，程序最终以非零状态退出。
+
 ### 2. one_to_many（一对多传输）
 
 - rank 0 向其他所有 rank put 数据
