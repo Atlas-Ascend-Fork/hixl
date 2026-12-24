@@ -80,13 +80,13 @@ ge::Status CommEntityManager::DestroyEntity(uint64_t peer_cluster_id) {
   return ret;
 }
 
-EntityPtr CommEntityManager::GetEntityByRemoteClusterId(const uint64_t remote_cluster_id) {
+EntityPtr CommEntityManager::FindActiveEntityByRemoteClusterId(uint64_t remote_cluster_id) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  const auto &it = cluster_id_to_entity_id_.find(remote_cluster_id);
+  const auto it = cluster_id_to_entity_id_.find(remote_cluster_id);
   if (it == cluster_id_to_entity_id_.cend()) {
     return nullptr;
   }
-  auto entity_id = it->second;
+  const auto entity_id = it->second;
   const auto entity_iter = entity_map_.find(entity_id);
   if (entity_iter == entity_map_.cend()) {
     LLMLOGW("Entity map not found, remote cluster id = %lu, entity id = %lu", remote_cluster_id, entity_id);
@@ -97,8 +97,16 @@ EntityPtr CommEntityManager::GetEntityByRemoteClusterId(const uint64_t remote_cl
     LLMLOGW("Entity is null, remote cluster id = %lu, entity id = %lu", remote_cluster_id, entity_id);
     return nullptr;
   }
-  // destroy or memory not prepared
-  if (entity->GetCurState() == FsmState::FSM_DESTROYED_STATE || entity->GetCurState() == FsmState::FSM_INIT_STATE) {
+  if (entity->GetCurState() == FsmState::FSM_DESTROYED_STATE) {
+    return nullptr;
+  }
+  return entity;
+}
+
+EntityPtr CommEntityManager::GetEntityByRemoteClusterId(const uint64_t remote_cluster_id) {
+  auto entity = FindActiveEntityByRemoteClusterId(remote_cluster_id);
+  // memory not prepared
+  if (entity == nullptr || entity->GetCurState() == FsmState::FSM_INIT_STATE) {
     return nullptr;
   }
   return entity;
@@ -206,16 +214,17 @@ void CommEntityManager::HandleCacheRequest() {
   }
 }
 
-ge::Status CommEntityManager::Initialize(bool start_service) {
+ge::Status CommEntityManager::Initialize(bool start_service, TransferEngine *transfer_engine) {
   start_service_ = start_service;
+  transfer_engine_ = transfer_engine;
   if (!start_service) {
     LLMLOGI("No need to start FSM thread");
     return ge::SUCCESS;
   }
   LLM_CHK_ACL_RET(aclrtGetCurrentContext(&aclrt_context_));
   cache_engine_thread_ = std::thread(&CommEntityManager::HandleCacheRequest, this);
-  LLM_CHK_STATUS_RET(host_reg_pool_.Initialize(), "Failed to init host reg buffer pool");
-  LLM_CHK_STATUS_RET(device_reg_pool_.Initialize(), "Failed to init device reg buffer pool");
+  LLM_CHK_STATUS_RET(host_reg_pool_.Initialize(transfer_engine_), "Failed to init host reg buffer pool");
+  LLM_CHK_STATUS_RET(device_reg_pool_.Initialize(transfer_engine_), "Failed to init device reg buffer pool");
   return ge::SUCCESS;
 }
 

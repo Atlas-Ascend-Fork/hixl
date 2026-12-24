@@ -12,9 +12,11 @@
 #define CANN_GRAPH_ENGINE_RUNTIME_LLM_DATADIST_V2_MSG_HANDLER_PLUGIN_H_
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,7 +26,7 @@
 #include "common/llm_thread_pool.h"
 
 namespace llm {
-constexpr int32_t kServerReadTimeoutMs = 60000;
+constexpr int32_t kServerReadTimeoutMs = 10000;
 
 enum class MsgFrameStatus { kNeedMore, kReady, kFatal };
 
@@ -45,11 +47,17 @@ class MsgHandlerPlugin {
 
  private:
   void ListenClose();
+  bool WaitForInflightSlot();
+  bool TryAcquireInflightSlot();
+  void ReleaseInflightSlot();
   ge::Status DoConnectedProcess(const hixl::CtrlMsgPluginPtr &connection);
   ge::Status DoAccept();
 
   hixl::CtrlMsgPluginPtr listener_connection_;
   std::atomic<bool> listener_running_{false};
+  std::mutex inflight_mutex_;
+  std::condition_variable inflight_cv_;
+  std::atomic<uint32_t> inflight_connections_{0U};
   std::thread listener_;
   std::unique_ptr<LLMThreadPool> thread_pool_ = nullptr;
   ConnectedProcess connected_process_;

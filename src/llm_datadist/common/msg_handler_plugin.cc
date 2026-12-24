@@ -22,10 +22,12 @@
 
 namespace llm {
 namespace {
-constexpr int32_t kListenBacklog = 128;
+constexpr int32_t kListenBacklog = 1024;
+constexpr uint32_t kMaxInflightConnections = 128U;
 constexpr int64_t kDefaultSleepTime = 1;
 constexpr uint32_t kMagicNumber = 0xA4B3C2D1;
 constexpr int32_t kAcceptPollTimeoutMs = 1000;
+constexpr int32_t kInflightWaitMs = 100;
 
 ge::Status ToGeStatus(hixl::Status status, ge::Status default_err) {
   if (status == hixl::SUCCESS) {
@@ -87,10 +89,53 @@ ge::Status MsgHandlerPlugin::DoConnectedProcess(const hixl::CtrlMsgPluginPtr &co
   return ge::SUCCESS;
 }
 
+bool MsgHandlerPlugin::WaitForInflightSlot() {
+  if (inflight_connections_.load(std::memory_order_acquire) < kMaxInflightConnections) {
+    return listener_running_.load(std::memory_order_acquire);
+  }
+  std::unique_lock<std::mutex> lock(inflight_mutex_);
+  (void)inflight_cv_.wait_for(lock, std::chrono::milliseconds(kInflightWaitMs), [this]() {
+    return !listener_running_.load(std::memory_order_acquire) ||
+           inflight_connections_.load(std::memory_order_acquire) < kMaxInflightConnections;
+  });
+  return listener_running_.load(std::memory_order_acquire) &&
+         inflight_connections_.load(std::memory_order_acquire) < kMaxInflightConnections;
+}
+
+bool MsgHandlerPlugin::TryAcquireInflightSlot() {
+  uint32_t current = inflight_connections_.load(std::memory_order_relaxed);
+  while (current < kMaxInflightConnections) {
+    if (inflight_connections_.compare_exchange_weak(current, current + 1U, std::memory_order_acq_rel,
+                                                    std::memory_order_relaxed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void MsgHandlerPlugin::ReleaseInflightSlot() {
+  std::unique_lock<std::mutex> lock(inflight_mutex_);
+  uint32_t current = inflight_connections_.load(std::memory_order_relaxed);
+  while (current > 0U) {
+    if (inflight_connections_.compare_exchange_weak(current, current - 1U, std::memory_order_acq_rel,
+                                                    std::memory_order_relaxed)) {
+      break;
+    }
+  }
+  lock.unlock();
+  inflight_cv_.notify_one();
+}
+
 ge::Status MsgHandlerPlugin::DoAccept() {
   if (!listener_running_) {
     return ge::SUCCESS;
   }
+  // Pause accept before pulling sockets from the kernel listen backlog when at capacity so pending peers
+  // stay queued cleanly in the kernel instead of being accepted and closed.
+  if (!TryAcquireInflightSlot()) {
+    return ge::SUCCESS;
+  }
+  LLM_DISMISSABLE_GUARD(release_slot, ([this]() { ReleaseInflightSlot(); }));
   hixl::CtrlMsgPluginPtr connection;
   const auto status = listener_connection_->Accept(connection);
   LLM_CHK_BOOL_RET_STATUS(status == hixl::SUCCESS, ge::FAILED, "Failed to accept, hixl_status:%u", status);
@@ -98,8 +143,12 @@ ge::Status MsgHandlerPlugin::DoAccept() {
     return ge::SUCCESS;
   }
   LLM_DISMISSABLE_GUARD(close_connection, ([connection]() { (void)connection->Close(); }));
-  auto task = thread_pool_->commit([this, connection]() { (void)DoConnectedProcess(connection); });
+  auto task = thread_pool_->commit([this, connection]() {
+    LLM_MAKE_GUARD(release_task_slot, ([this]() { ReleaseInflightSlot(); }));
+    (void)DoConnectedProcess(connection);
+  });
   LLM_CHK_BOOL_RET_STATUS(task.valid(), ge::FAILED, "Failed to submit connection task");
+  LLM_DISMISS_GUARD(release_slot);
   LLM_DISMISS_GUARD(close_connection);
   return ge::SUCCESS;
 }
@@ -114,9 +163,13 @@ ge::Status MsgHandlerPlugin::StartDaemon(const std::string &ip, uint32_t listen_
   constexpr uint32_t kThreadPoolSize = 16U;
   thread_pool_ = MakeUnique<LLMThreadPool>("ge_llm_mhp", kThreadPoolSize);
   LLM_CHECK_NOTNULL(thread_pool_);
+  inflight_connections_.store(0U, std::memory_order_release);
   listener_running_ = true;
   listener_ = std::thread([this]() {
     while (listener_running_) {
+      if (!WaitForInflightSlot()) {
+        continue;
+      }
       struct pollfd pfd = {};
       pfd.fd = listener_connection_->Fd();
       pfd.events = POLLIN;
@@ -246,15 +299,19 @@ MsgHandlerPlugin::~MsgHandlerPlugin() {
 }
 
 void MsgHandlerPlugin::Finalize() {
-  if (listener_running_) {
-    listener_running_ = false;
+  {
+    std::lock_guard<std::mutex> lock(inflight_mutex_);
+    listener_running_.store(false, std::memory_order_release);
   }
+  inflight_cv_.notify_all();
   ListenClose();
   if (listener_.joinable()) {
     listener_.join();
   }
   if (thread_pool_ != nullptr) {
     thread_pool_->Destroy();
+    thread_pool_.reset();
   }
+  inflight_connections_.store(0U, std::memory_order_release);
 }
 }  // namespace llm

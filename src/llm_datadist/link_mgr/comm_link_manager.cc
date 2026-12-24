@@ -216,7 +216,8 @@ ge::Status CommLinkManager::CreateClustersEntity(PrepareMemArg &req, std::map<ui
       // create comm entity
       EntityPtr entity = MakeShared<CommEntity>(req.comm_id, iter.first, iter.second, cluster_id_, local_rank_id);
       LLM_CHECK_NOTNULL(entity);
-      LLM_CHK_STATUS_RET(entity->Initialize(remote_cache_accessible_), "Failed to init entity");
+      LLM_CHK_STATUS_RET(entity->Initialize(remote_cache_accessible_, comm_entity_manager_->GetTransferEngine()),
+                         "Failed to init entity");
       LLMLOGI("Success to create comm entity:%s", entity->GetDesc().c_str());
       auto mem_info_ptr = MakeUnique<EntityMemInfo>(remote_cache_accessible_, comm_entity_manager_->GetHostRegPool(),
                                                     comm_entity_manager_->GetDeviceRegPool());

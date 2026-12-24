@@ -214,4 +214,47 @@ TEST_F(CommMemManagerTest, RegisterCacheMem_InvalidAddr) {
   const CacheDesc cache_desc = MakeRemoteAccessibleCacheDesc();
   EXPECT_EQ(comm_mem_manager_.RegisterCacheMem(kCacheId1, cache_desc, {0U}, kTensorSize), ge::LLM_PARAM_INVALID);
 }
+
+TEST(GlobalMemManagerTest, FinalizeSingleEnginePreservesSurvivingEngineAndHandles) {
+  auto &mgr = GlobalMemManager::GetInstance();
+  mgr.Finalize();
+
+  MockTransferEngine engine1;
+  MockTransferEngine engine2;
+  ASSERT_EQ(mgr.Initialize(&engine1), ge::SUCCESS);
+  void *handle1 = nullptr;
+  ASSERT_EQ(mgr.RegisterMem(reinterpret_cast<void *>(0x1000), 64U, COMM_MEM_TYPE_DEVICE, handle1, &engine1),
+            ge::SUCCESS);
+
+  ASSERT_EQ(mgr.Initialize(&engine2), ge::SUCCESS);
+  void *handle2 = nullptr;
+  ASSERT_EQ(mgr.RegisterMem(reinterpret_cast<void *>(0x2000), 64U, COMM_MEM_TYPE_DEVICE, handle2, &engine2),
+            ge::SUCCESS);
+
+  // While both engines are alive, engine1 registering after engine2 must still bind to engine1, not engine2.
+  void *handle1_concurrent = nullptr;
+  ASSERT_EQ(mgr.RegisterMem(reinterpret_cast<void *>(0x2500), 64U, COMM_MEM_TYPE_DEVICE, handle1_concurrent, &engine1),
+            ge::SUCCESS);
+  EXPECT_EQ(engine1.GetRegisterCount(), 2);
+  EXPECT_EQ(engine2.GetRegisterCount(), 1);
+
+  // Finalizing engine2 must not wipe engine1's handles or leave transfer_engine_ dangling.
+  ASSERT_EQ(mgr.UnregisterMem(handle2), ge::SUCCESS);
+  mgr.Finalize(&engine2);
+  EXPECT_EQ(engine2.GetUnregisterCount(), 1);
+
+  void *handle1_extra = nullptr;
+  ASSERT_EQ(mgr.RegisterMem(reinterpret_cast<void *>(0x3000), 64U, COMM_MEM_TYPE_DEVICE, handle1_extra), ge::SUCCESS);
+  EXPECT_EQ(engine1.GetRegisterCount(), 3);
+  ASSERT_EQ(mgr.UnregisterMem(handle1), ge::SUCCESS);
+  ASSERT_EQ(mgr.UnregisterMem(handle1_concurrent), ge::SUCCESS);
+  ASSERT_EQ(mgr.UnregisterMem(handle1_extra), ge::SUCCESS);
+  EXPECT_EQ(engine1.GetUnregisterCount(), 3);
+  EXPECT_EQ(engine2.GetUnregisterCount(), 1);
+
+  mgr.Finalize(&engine1);
+  void *after_all = nullptr;
+  EXPECT_EQ(mgr.RegisterMem(reinterpret_cast<void *>(0x4000), 64U, COMM_MEM_TYPE_DEVICE, after_all), ge::FAILED);
+  mgr.Finalize();
+}
 }  // namespace llm

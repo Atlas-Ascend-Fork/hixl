@@ -89,6 +89,28 @@ class CommChannel {
   bool IsPeerDisconnected() const {
     return peer_disconnected_.load(std::memory_order_acquire);
   }
+  bool TryAcquirePendingAck(size_t max_pending) {
+    size_t current = pending_ack_count_.load(std::memory_order_relaxed);
+    while (current < max_pending) {
+      if (pending_ack_count_.compare_exchange_weak(current, current + 1U, std::memory_order_acq_rel,
+                                                   std::memory_order_relaxed)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  void ReleasePendingAck() {
+    size_t current = pending_ack_count_.load(std::memory_order_relaxed);
+    while (current > 0U) {
+      if (pending_ack_count_.compare_exchange_weak(current, current - 1U, std::memory_order_acq_rel,
+                                                   std::memory_order_relaxed)) {
+        return;
+      }
+    }
+  }
+  size_t GetPendingAckCount() const {
+    return pending_ack_count_.load(std::memory_order_acquire);
+  }
   void SetPendingDisconnectReqId(uint64_t req_id) {
     pending_disconnect_req_id_.store(req_id, std::memory_order_release);
     has_pending_disconnect_.store(true, std::memory_order_release);
@@ -242,6 +264,7 @@ class CommChannel {
   // lock for push/fetch items from notify_messages_
   std::mutex notify_message_mutex_;
   std::vector<NotifyMsg> notify_messages_;
+  std::atomic<size_t> pending_ack_count_{0U};
 
   friend class ChannelManager;
   // Single link-level lock: serializes submit, sync, async poll, slot abort, and disconnect teardown so

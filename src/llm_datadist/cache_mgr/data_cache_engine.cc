@@ -229,9 +229,10 @@ ge::Status DataCacheEngine::Initialize(const std::map<ge::AscendString, ge::Asce
                      "Failed to parse option %s", kLlmOptionEnableRemoteCacheAccessible);
   LLM_CHK_STATUS_RET(cache_manager_->Initialize(access_remote_cache_));
   const auto &buffer_and_size = cache_manager_->GetCacheTableBufferAndSize();
+  TransferEngine *engine = (comm_mem_manager_ != nullptr) ? comm_mem_manager_->GetTransferEngine() : nullptr;
   LLM_CHK_STATUS_RET(
       GlobalMemManager::GetInstance().RegisterMem(buffer_and_size.first, buffer_and_size.second,
-                                                  CommMemType::COMM_MEM_TYPE_DEVICE, cache_table_handle_),
+                                                  CommMemType::COMM_MEM_TYPE_DEVICE, cache_table_handle_, engine),
       "Failed to register cache table addr");
   DecoderWaitTimeInfo wait_time_info{};
   LLM_CHK_STATUS_RET(LLMUtils::ParserWaitTimeInfo(options, wait_time_info), "failed to parse wait time info");
@@ -312,8 +313,9 @@ ge::Status DataCacheEngine::InitializeDeviceMemoryPool(const std::map<ge::Ascend
                           json_str.c_str());
   LLM_CHK_STATUS_RET(npu_mem_pool_->Initialize(npu_pool_memory_, npu_pool_size_),
                      "Failed to initialize memory pool, config = %s", json_str.c_str());
-  LLM_CHK_STATUS_RET(GlobalMemManager::GetInstance().RegisterMem(npu_pool_memory_, npu_pool_size_,
-                                                                 CommMemType::COMM_MEM_TYPE_DEVICE, npu_pool_handle_));
+  TransferEngine *engine = (comm_mem_manager_ != nullptr) ? comm_mem_manager_->GetTransferEngine() : nullptr;
+  LLM_CHK_STATUS_RET(GlobalMemManager::GetInstance().RegisterMem(
+      npu_pool_memory_, npu_pool_size_, CommMemType::COMM_MEM_TYPE_DEVICE, npu_pool_handle_, engine));
   cache_manager_->SetNpuMemPool(npu_mem_pool_.get());
   LLMLOGI("npu memory_size = %lu B, page_shift = %zu, page_size = %lu B", npu_pool_size_, page_shift,
           (1UL << page_shift));
@@ -339,8 +341,9 @@ ge::Status DataCacheEngine::InitializeHostMemoryPool(const std::map<ge::AscendSt
   LLM_CHK_ACL_RET(aclrtMallocHost(&host_pool_memory_, host_pool_size));
   LLM_CHK_STATUS_RET(host_mem_pool_->Initialize(host_pool_memory_, host_pool_size),
                      "Failed to initialize host memory pool, config = %s", json_str.c_str());
+  TransferEngine *engine = (comm_mem_manager_ != nullptr) ? comm_mem_manager_->GetTransferEngine() : nullptr;
   LLM_CHK_STATUS_RET(GlobalMemManager::GetInstance().RegisterMem(host_pool_memory_, host_pool_size, COMM_MEM_TYPE_HOST,
-                                                                 host_pool_handle_));
+                                                                 host_pool_handle_, engine));
   cache_manager_->SetHostMemPool(host_mem_pool_.get());
   LLMLOGI("host memory_size = %lu B, page_shift = %zu, page_size = %lu B", host_pool_size, page_shift,
           (1UL << page_shift));

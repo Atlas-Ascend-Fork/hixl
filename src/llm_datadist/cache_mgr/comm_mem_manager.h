@@ -31,14 +31,17 @@ class GlobalMemManager {
 
   ge::Status Initialize(TransferEngine *transfer_engine);
   void Finalize();
-  ge::Status RegisterMem(void *addr, uint64_t size, CommMemType type, void *&handle);
+  void Finalize(TransferEngine *transfer_engine);
+  ge::Status RegisterMem(void *addr, uint64_t size, CommMemType type, void *&handle,
+                         TransferEngine *transfer_engine = nullptr);
   ge::Status UnregisterMem(void *handle);
 
  private:
   GlobalMemManager() = default;
 
   std::mutex mutex_;
-  std::set<void *> handles_;
+  std::map<void *, TransferEngine *> handles_;
+  std::vector<TransferEngine *> engines_;
   TransferEngine *transfer_engine_ = nullptr;
 };
 
@@ -52,6 +55,9 @@ class CommMemManager {
   CommMemManager() = default;
   ~CommMemManager() = default;
   ge::Status Initialize(TransferEngine *transfer_engine);
+  TransferEngine *GetTransferEngine() const {
+    return transfer_engine_;
+  }
   void Finalize();
   ge::Status RegisterCacheMem(int64_t cache_id, const CacheDesc &cache_desc, const std::vector<uintptr_t> &addrs,
                               int64_t tensor_size);

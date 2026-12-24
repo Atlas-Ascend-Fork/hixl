@@ -25,11 +25,16 @@ class CommEntityManager {
  public:
   CommEntityManager() = default;
   ~CommEntityManager() = default;
-  ge::Status Initialize(bool start_service = true);
+  ge::Status Initialize(bool start_service = true, TransferEngine *transfer_engine = nullptr);
+  TransferEngine *GetTransferEngine() const {
+    return transfer_engine_;
+  }
   void Finalize();
   ge::Status AddEntity(uint64_t peer_cluster_id, EntityPtr entity_ptr);
   ge::Status DestroyEntity(uint64_t peer_cluster_id);
   EntityPtr GetEntityByRemoteClusterId(const uint64_t remote_cluster_id);
+  // Returns the mapped non-destroyed entity, including one still in FSM_INIT_STATE.
+  EntityPtr FindActiveEntityByRemoteClusterId(uint64_t remote_cluster_id) const;
   std::vector<EntityPtr> QueryEntityByCommId(uint64_t comm_id) const;
   void Dump() const;
   void DeleteEntities();
@@ -54,6 +59,7 @@ class CommEntityManager {
   std::unordered_map<uint64_t, EntityPtr> entity_map_{};
   std::map<uint64_t, uint64_t> cluster_id_to_entity_id_{};
   bool start_service_{false};
+  TransferEngine *transfer_engine_{nullptr};
   RegBufferPool host_reg_pool_{kMaxEntitySize, true};
   RegBufferPool device_reg_pool_{kMaxEntitySize, false};
 };

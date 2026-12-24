@@ -9,6 +9,7 @@
  */
 
 #include "comm_mem_manager.h"
+#include <algorithm>
 #include "common/def_types.h"
 #include "comm_adapter/comm_adapter.h"
 #include "common/llm_scope_guard.h"
@@ -21,23 +22,51 @@ GlobalMemManager &GlobalMemManager::GetInstance() {
 
 ge::Status GlobalMemManager::Initialize(TransferEngine *transfer_engine) {
   LLM_CHECK_NOTNULL(transfer_engine);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (std::find(engines_.begin(), engines_.end(), transfer_engine) == engines_.end()) {
+    engines_.push_back(transfer_engine);
+  }
   transfer_engine_ = transfer_engine;
   return ge::SUCCESS;
 }
 
-ge::Status GlobalMemManager::RegisterMem(void *addr, uint64_t size, CommMemType type, void *&handle) {
-  LLM_CHK_STATUS_RET(transfer_engine_->RegisterMem(addr, size, type, handle), "Failed to register mem");
+ge::Status GlobalMemManager::RegisterMem(void *addr, uint64_t size, CommMemType type, void *&handle,
+                                         TransferEngine *transfer_engine) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  TransferEngine *engine = (transfer_engine != nullptr) ? transfer_engine : transfer_engine_;
+  LLM_CHK_BOOL_RET_STATUS(engine != nullptr, ge::FAILED,
+                          "GlobalMemManager is not initialized, transfer_engine is null.");
+  LLM_CHK_STATUS_RET(engine->RegisterMem(addr, size, type, handle), "Failed to register mem");
   LLMLOGI("Register global mem success, addr:%p, size:%lu B, type:%s, handle:%p", addr, size,
           CommUtils::ConvertCommMemTypeToString(type).c_str(), handle);
 
-  std::lock_guard<std::mutex> lock(mutex_);
-  handles_.emplace(handle);
+  handles_[handle] = engine;
   return ge::SUCCESS;
 }
 
 void GlobalMemManager::Finalize() {
   std::lock_guard<std::mutex> lock(mutex_);
   handles_.clear();
+  engines_.clear();
+  transfer_engine_ = nullptr;
+}
+
+void GlobalMemManager::Finalize(TransferEngine *transfer_engine) {
+  if (transfer_engine == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  engines_.erase(std::remove(engines_.begin(), engines_.end(), transfer_engine), engines_.end());
+  for (auto it = handles_.begin(); it != handles_.end();) {
+    if (it->second == transfer_engine) {
+      it = handles_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (transfer_engine_ == transfer_engine) {
+    transfer_engine_ = engines_.empty() ? nullptr : engines_.back();
+  }
 }
 
 ge::Status GlobalMemManager::UnregisterMem(void *handle) {
@@ -47,8 +76,14 @@ ge::Status GlobalMemManager::UnregisterMem(void *handle) {
     LLMLOGW("Failed to find register cache mem, handle = %p", handle);
     return ge::SUCCESS;
   }
-  LLM_CHK_STATUS_RET(transfer_engine_->UnregisterMem(handle), "Failed to unregister mem");
-  handles_.erase(handle);
+  TransferEngine *engine = it->second;
+  if (engine == nullptr) {
+    handles_.erase(it);
+    LLMLOGE(ge::FAILED, "Transfer engine for global mem handle:%p is null.", handle);
+    return ge::FAILED;
+  }
+  LLM_CHK_STATUS_RET(engine->UnregisterMem(handle), "Failed to unregister mem");
+  handles_.erase(it);
   LLMLOGI("Unregister global mem handle success, handle:%p", handle);
   return ge::SUCCESS;
 }

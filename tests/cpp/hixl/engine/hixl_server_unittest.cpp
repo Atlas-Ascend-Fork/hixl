@@ -306,6 +306,39 @@ TEST_F(HixlServerTest, ProcessNotifyMsgRejectsTooLongMessageWithoutEnqueue) {
   close(fds[1]);
 }
 
+TEST_F(HixlServerTest, ProcessNotifyMsgRejectsDeeplyNestedJsonAndOversizedPayload) {
+  std::array<int32_t, 2> fds{{-1, -1}};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds.data()), 0);
+  EXPECT_EQ(server_.ProcessNotifyMsg(test::Connection(fds[0]), nullptr, 0U), PARAM_INVALID);
+
+  const std::string deep_short = std::string(17U, '[') + std::string(17U, ']');
+  EXPECT_EQ(server_.ProcessNotifyMsg(test::Connection(fds[0]), deep_short.c_str(), deep_short.size()), PARAM_INVALID);
+
+  // Within kMaxNotifyJsonLen (16KB) so it exercises ValidateJsonNestingDepth rather than length cap.
+  const std::string deep_mid = std::string(4096U, '[') + std::string(4096U, ']');
+  EXPECT_EQ(server_.ProcessNotifyMsg(test::Connection(fds[0]), deep_mid.c_str(), deep_mid.size()), PARAM_INVALID);
+
+  const std::string oversized(20000U, ' ');
+  EXPECT_EQ(server_.ProcessNotifyMsg(test::Connection(fds[0]), oversized.c_str(), oversized.size()), PARAM_INVALID);
+
+  std::vector<NotifyDesc> notifies;
+  EXPECT_EQ(server_.GetNotifies(notifies), SUCCESS);
+  EXPECT_TRUE(notifies.empty());
+
+  // Brackets and escaped quotes inside string values must NOT trip nesting depth check.
+  const std::string brackets_value(17U, '[');
+  const std::string valid_with_brackets =
+      "{\"name\":\"" + brackets_value + "\",\"notify_msg\":\"\\\"" + std::string(17U, '{') + "]\"}";
+  EXPECT_EQ(server_.ProcessNotifyMsg(test::Connection(fds[0]), valid_with_brackets.c_str(), valid_with_brackets.size()),
+            SUCCESS);
+  EXPECT_EQ(server_.GetNotifies(notifies), SUCCESS);
+  ASSERT_EQ(notifies.size(), 1U);
+  EXPECT_EQ(std::string(notifies[0].name.GetString()), brackets_value);
+
+  close(fds[0]);
+  close(fds[1]);
+}
+
 TEST_F(HixlServerTest, FinalizeClearsHandleWhenDestroyFails) {
   ASSERT_EQ(server_.Initialize(ip_, 0, default_eps), SUCCESS);
   MemHandle handle = nullptr;

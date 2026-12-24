@@ -126,12 +126,16 @@ ge::Status ValidateBlockSpans(const CacheEntry &cache_entry, const TransferCache
   return ge::SUCCESS;
 }
 
-// D2H 服务端本地范围：dst_buffer_size 的取值域，以及响应区之后 recv flag 区的容量。
+// D2H 服务端本地范围：dst_buffer_size/block_size/pull_size 的取值域，以及响应区之后 recv flag 区的容量。
 ge::Status ValidateD2hLocalBounds(const TransferCacheReq &request) {
   using namespace transfer_request_validation;
   LLM_CHK_BOOL_RET_STATUS(CheckD2hDstBufferSize(request.dst_buffer_size) == ge::SUCCESS, ge::LLM_PARAM_INVALID,
                           "dst_buffer_size:%lu is out of range [%lu, %u]", request.dst_buffer_size, kMinDstBufferSize,
                           UINT32_MAX);
+  LLM_CHK_BOOL_RET_STATUS(CheckD2hBlockSize(request.block_size) == ge::SUCCESS, ge::LLM_PARAM_INVALID,
+                          "d2h block_size:%lu B exceeds max:%u B", request.block_size, UINT32_MAX);
+  LLM_CHK_BOOL_RET_STATUS(CheckD2hPullSize(request.pull_size) == ge::SUCCESS, ge::LLM_PARAM_INVALID,
+                          "d2h pull_size:%lu B exceeds INT64_MAX B", request.pull_size);
   const uint64_t response_size = transfer_message_limits::CalcResponseSize(request.dst_addr_count);
   LLM_CHK_BOOL_RET_STATUS(
       CheckRecvFlagArea(request.dst_addr_count, response_size, transfer_message_limits::kMaxResponsePayloadSize,
@@ -365,7 +369,10 @@ ge::Status SendState::CheckParam(const CacheEntry &cache_entry, const TransferCa
     if (request.block_size > 0U) {
       if (request.dst_placement == static_cast<int32_t>(CachePlacement::HOST)) {
         // is d2h c2b
-        auto padded_size = (cache_entry.stride + request.block_size - 1U) / request.block_size * request.block_size;
+        const uint64_t block_count =
+            (cache_entry.stride / request.block_size) + ((cache_entry.stride % request.block_size != 0U) ? 1U : 0U);
+        const uint64_t padded_size =
+            (block_count > (UINT64_MAX / request.block_size)) ? UINT64_MAX : (block_count * request.block_size);
         LLM_CHK_BOOL_RET_STATUS(request.pull_size <= padded_size, ge::LLM_PARAM_INVALID,
                                 "pull_size(%lu) > padded_cache_stride(%lu), block_size = %lu, cache_stride = %lu",
                                 request.pull_size, padded_size, request.block_size, cache_entry.stride);

@@ -35,6 +35,43 @@ constexpr uint64_t kDefaultReqBufferSize = 112U * 1024U;
 constexpr uint64_t kDefaultRespBufferSize = 16U * 1024U;
 constexpr int32_t kMaxControlEpollEvents = 32;
 constexpr size_t kMaxControlRxBytes = sizeof(uint32_t) + sizeof(uint64_t) + (1ULL << 20);
+constexpr size_t kMaxControlJsonDepth = 16U;
+
+bool ValidateJsonNestingDepth(const char *data, size_t len, size_t max_depth, size_t &actual_depth) {
+  size_t depth = 0U;
+  actual_depth = 0U;
+  bool in_string = false;
+  bool escaped = false;
+  for (size_t i = 0U; i < len; ++i) {
+    const char ch = data[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (ch == '"') {
+      in_string = true;
+    } else if (ch == '{' || ch == '[') {
+      ++depth;
+      if (depth > actual_depth) {
+        actual_depth = depth;
+      }
+      if (depth > max_depth) {
+        return false;
+      }
+    } else if (ch == '}' || ch == ']') {
+      if (depth > 0U) {
+        --depth;
+      }
+    }
+  }
+  return true;
+}
 
 enum class ControlReadResult { kOpen, kPeerClosed, kIoError };
 
@@ -120,7 +157,7 @@ bool IsVersionOnlyCommRes(const std::string &comm_res) {
 // keep an empty fingerprint and are rejected under TLS peer verification instead of being destroyed blindly.
 ge::Status ValidateEntityOwnerByCert(CommEntityManager *mgr, uint64_t claimed_cluster_id,
                                      const std::string &requester_fingerprint) {
-  auto entity = mgr->GetEntityByRemoteClusterId(claimed_cluster_id);
+  auto entity = mgr->FindActiveEntityByRemoteClusterId(claimed_cluster_id);
   if (entity == nullptr) {
     return ge::SUCCESS;
   }
@@ -204,8 +241,16 @@ ge::Status LinkMsgHandler::Serialize(const T &msg, std::string &msg_str) {
 
 template <typename T>
 ge::Status LinkMsgHandler::Deserialize(const std::vector<char> &msg_str, T &msg) {
+  size_t len = msg_str.size();
+  while (len > 0U && msg_str[len - 1U] == '\0') {
+    --len;
+  }
+  size_t actual_depth = 0U;
+  LLM_CHK_BOOL_RET_STATUS(ValidateJsonNestingDepth(msg_str.data(), len, kMaxControlJsonDepth, actual_depth),
+                          ge::LLM_PARAM_INVALID, "Failed to load msg, json nesting depth:%zu exceeds max:%zu",
+                          actual_depth, kMaxControlJsonDepth);
   try {
-    auto j = nlohmann::json::parse(msg_str.data(), msg_str.data() + msg_str.size());
+    auto j = nlohmann::json::parse(msg_str.data(), msg_str.data() + len);
     msg = j.get<T>();
   } catch (const nlohmann::json::exception &e) {
     LLMLOGE(ge::LLM_PARAM_INVALID, "Failed to load msg, exception:%s", e.what());
@@ -305,7 +350,7 @@ ge::Status LinkMsgHandler::StartControlMonitor() {
     ctrl_epoll_fd_ = -1;
     return ge::FAILED;
   }
-  struct epoll_event ev {};
+  epoll_event ev{};
   ev.events = EPOLLIN;
   ev.data.fd = ctrl_wakeup_fd_;
   if (epoll_ctl(ctrl_epoll_fd_, EPOLL_CTL_ADD, ctrl_wakeup_fd_, &ev) != 0) {
@@ -490,7 +535,7 @@ ge::Status LinkMsgHandler::RegisterServerControlConnection(uint64_t remote_clust
         }
         server_connections_.erase(old_it);
       }
-      struct epoll_event ev {};
+      epoll_event ev{};
       ev.events = EPOLLIN | EPOLLERR | EPOLLHUP;
 #ifdef EPOLLRDHUP
       ev.events |= EPOLLRDHUP;
@@ -596,6 +641,54 @@ bool LinkMsgHandler::IsClientControlConnectionAlive(uint64_t remote_cluster_id) 
   return hixl::IsSocketPeerAlive(conn_it->second->Fd());
 }
 
+bool LinkMsgHandler::HasLiveControlConnection(uint64_t remote_cluster_id) const {
+  std::lock_guard<std::mutex> lock(ctrl_conn_mutex_);
+  const auto srv_it = server_connections_.find(remote_cluster_id);
+  if (srv_it != server_connections_.end() && srv_it->second != nullptr && srv_it->second->IsUsable() &&
+      hixl::IsSocketPeerAlive(srv_it->second->Fd())) {
+    return true;
+  }
+  const auto key_it = client_cluster_to_peer_key_.find(remote_cluster_id);
+  if (key_it == client_cluster_to_peer_key_.end()) {
+    return false;
+  }
+  const auto conn_it = client_connections_.find(key_it->second);
+  if (conn_it == client_connections_.end() || conn_it->second == nullptr || !conn_it->second->IsUsable()) {
+    return false;
+  }
+  return hixl::IsSocketPeerAlive(conn_it->second->Fd());
+}
+
+bool LinkMsgHandler::TryBeginClientClusterLink(uint64_t remote_cluster_id) const {
+  std::lock_guard<std::mutex> lock(linking_clusters_mutex_);
+  return client_linking_clusters_.insert(remote_cluster_id).second;
+}
+
+void LinkMsgHandler::EndClientClusterLink(uint64_t remote_cluster_id) const {
+  std::lock_guard<std::mutex> lock(linking_clusters_mutex_);
+  client_linking_clusters_.erase(remote_cluster_id);
+}
+
+bool LinkMsgHandler::IsClientLinkingCluster(uint64_t remote_cluster_id) const {
+  std::lock_guard<std::mutex> lock(linking_clusters_mutex_);
+  return client_linking_clusters_.count(remote_cluster_id) != 0U;
+}
+
+bool LinkMsgHandler::TryBeginServerClusterLink(uint64_t remote_cluster_id) const {
+  std::lock_guard<std::mutex> lock(linking_clusters_mutex_);
+  return server_linking_clusters_.insert(remote_cluster_id).second;
+}
+
+void LinkMsgHandler::EndServerClusterLink(uint64_t remote_cluster_id) const {
+  std::lock_guard<std::mutex> lock(linking_clusters_mutex_);
+  server_linking_clusters_.erase(remote_cluster_id);
+}
+
+bool LinkMsgHandler::HasActiveEntity(uint64_t remote_cluster_id) const {
+  return (comm_entity_manager_ != nullptr) &&
+         (comm_entity_manager_->FindActiveEntityByRemoteClusterId(remote_cluster_id) != nullptr);
+}
+
 void LinkMsgHandler::HandleServerLongConnMessage(uint64_t bound_cluster_id, const hixl::CtrlMsgPluginPtr &connection,
                                                  int32_t msg_type, const std::vector<char> &msg, bool &keep_open) {
   keep_open = true;
@@ -694,7 +787,7 @@ void LinkMsgHandler::HandleServerControlEvent(int32_t fd, uint32_t events) {
     const auto srv_it = server_connections_.find(bound_cluster_id);
     if (ctrl_epoll_fd_ >= 0 && ctrl_monitor_running_.load(std::memory_order_acquire) &&
         srv_it != server_connections_.end() && srv_it->second == connection && connection->Fd() >= 0) {
-      struct epoll_event ev {};
+      epoll_event ev{};
       ev.events = EPOLLIN | EPOLLERR | EPOLLHUP;
 #ifdef EPOLLRDHUP
       ev.events |= EPOLLRDHUP;
@@ -716,7 +809,7 @@ void LinkMsgHandler::HandleServerControlEvent(int32_t fd, uint32_t events) {
 
 ge::Status LinkMsgHandler::ValidateConnectRequestOwner(const LLMExchangeInfo &peer_exchange_info,
                                                        const std::string &requester_fingerprint) const {
-  auto existing = comm_entity_manager_->GetEntityByRemoteClusterId(peer_exchange_info.cluster_id);
+  auto existing = comm_entity_manager_->FindActiveEntityByRemoteClusterId(peer_exchange_info.cluster_id);
   if (existing == nullptr) {
     return ge::SUCCESS;
   }
@@ -724,6 +817,12 @@ ge::Status LinkMsgHandler::ValidateConnectRequestOwner(const LLMExchangeInfo &pe
     LLMLOGW("Reject connect: link already exists without force_link, local cluster id:%lu, claimed cluster id:%lu.",
             cluster_id_, peer_exchange_info.cluster_id);
     return ge::LLM_ALREADY_LINK;
+  }
+  const FsmState state = existing->GetCurState();
+  if (state == FsmState::FSM_INIT_STATE) {
+    LLMLOGW("Reject connect: existing link for claimed cluster id:%lu is still initializing.",
+            peer_exchange_info.cluster_id);
+    return ge::LLM_PARAM_INVALID;
   }
   if (!requester_fingerprint.empty()) {
     const ge::Status ret =
@@ -736,14 +835,16 @@ ge::Status LinkMsgHandler::ValidateConnectRequestOwner(const LLMExchangeInfo &pe
   }
   // Without TLS, allow force_link replacement for errored/destroyed entities or after the peer's
   // control-plane TCP long connection has closed (crash-restart); reject hijacking a live peer.
-  const FsmState state = existing->GetCurState();
   if (state == FsmState::FSM_ERROR_STATE || state == FsmState::FSM_DESTROYED_STATE) {
     return ge::SUCCESS;
   }
-  if (IsServerControlConnectionAlive(peer_exchange_info.cluster_id) ||
-      IsClientControlConnectionAlive(peer_exchange_info.cluster_id)) {
-    LLMLOGW("Reject force_link connect: claimed cluster id:%lu still has an active control connection.",
-            peer_exchange_info.cluster_id);
+  const bool has_live_conn = HasLiveControlConnection(peer_exchange_info.cluster_id);
+  const bool is_client_linking = IsClientLinkingCluster(peer_exchange_info.cluster_id);
+  if (has_live_conn || is_client_linking) {
+    LLMLOGW(
+        "Reject force_link connect: claimed cluster id:%lu cannot be replaced, "
+        "has_live_control_connection:%d, is_client_linking:%d.",
+        peer_exchange_info.cluster_id, static_cast<int32_t>(has_live_conn), static_cast<int32_t>(is_client_linking));
     return ge::LLM_PARAM_INVALID;
   }
   return ge::SUCCESS;
@@ -764,6 +865,68 @@ ge::Status LinkMsgHandler::SendServerConnectExchangeInfo(const hixl::CtrlMsgPlug
   return SendMsg(connection, LinkMsgType::kConnect, exchange_info);
 }
 
+ge::Status LinkMsgHandler::CompleteServerConnect(const hixl::CtrlMsgPluginPtr &connection, uint64_t remote_cluster_id,
+                                                 bool &keep_connection, bool &status_sent) {
+  status_sent = false;
+  const ge::Status reg_ret = RegisterServerControlConnection(remote_cluster_id, connection);
+  if (reg_ret != ge::SUCCESS) {
+    (void)comm_entity_manager_->DestroyEntity(remote_cluster_id);
+    LLM_CHK_STATUS(reg_ret,
+                   "Failed to register server control connection, local cluster_id:%lu, remote cluster_id:%lu.",
+                   cluster_id_, remote_cluster_id);
+    return reg_ret;
+  }
+  LLMLinkStatus status{};
+  status.error_code = static_cast<uint32_t>(ge::SUCCESS);
+  const auto send_ret = LinkMsgHandler::SendMsg(connection, LinkMsgType::kStatus, status);
+  if (send_ret != ge::SUCCESS) {
+    DetachServerControlConnection(remote_cluster_id, connection);
+    (void)comm_entity_manager_->DestroyEntity(remote_cluster_id);
+    status_sent = true;
+    LLM_CHK_STATUS(send_ret, "Failed to send link success status, local cluster_id:%lu, remote cluster_id:%lu.",
+                   cluster_id_, remote_cluster_id);
+    return send_ret;
+  }
+  status_sent = true;
+  keep_connection = true;
+  return ge::SUCCESS;
+}
+
+ge::Status LinkMsgHandler::ParseConnectRequestHeader(const hixl::CtrlMsgPluginPtr &connection,
+                                                     const std::vector<char> &msg, LLMExchangeInfo &peer_exchange_info,
+                                                     std::string &requester_fingerprint) const {
+  const ge::Status ret = LinkMsgHandler::Deserialize(msg, peer_exchange_info);
+  LLM_CHK_STATUS_RET(ret, "Failed to deserialize connect msg");
+  if (peer_exchange_info.timeout < 0) {
+    LLMLOGW("Reject connect: invalid negative timeout:%d ms, must be >= 0 ms, from claimed cluster id:%lu.",
+            peer_exchange_info.timeout, peer_exchange_info.cluster_id);
+    return ge::LLM_PARAM_INVALID;
+  }
+  return GetPeerCertFingerprint(connection, requester_fingerprint);
+}
+
+ge::Status LinkMsgHandler::EstablishServerEntity(const hixl::CtrlMsgPluginPtr &connection,
+                                                 LLMExchangeInfo &peer_exchange_info,
+                                                 const std::string &requester_fingerprint,
+                                                 bool allow_self_coexist) const {
+  EntityMemInfoPtr mem_info_ptr = nullptr;
+  LLM_CHK_STATUS_RET(CreateEntityMemInfo(mem_info_ptr), "Failed to create entity mem info");
+  LLM_CHK_STATUS_RET(SendServerConnectExchangeInfo(connection, mem_info_ptr), "Failed to send connect msg");
+  LLMLOGI("Start to process link cluster, local cluster_id:%lu, remote cluster_id:%lu, timeout:%d ms.", cluster_id_,
+          peer_exchange_info.cluster_id, peer_exchange_info.timeout);
+  peer_exchange_info.comm_name =
+      "llm_datadist_" + std::to_string(peer_exchange_info.cluster_id) + "_" + std::to_string(cluster_id_);
+  const bool server_force_link = peer_exchange_info.force_link && !allow_self_coexist;
+  const ge::Status ret = ExchangeInfoProcess(peer_exchange_info, peer_exchange_info.timeout, server_force_link,
+                                             requester_fingerprint, mem_info_ptr, allow_self_coexist);
+  LLM_CHK_STATUS(ret, "Failed to process peer exchange info, timeout:%d ms", peer_exchange_info.timeout);
+  if (ret == ge::SUCCESS) {
+    LLMLOGI("Successfully processed link cluster, local cluster_id:%lu, remote cluster_id:%lu.", cluster_id_,
+            peer_exchange_info.cluster_id);
+  }
+  return ret;
+}
+
 ge::Status LinkMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection, const std::vector<char> &msg,
                                                  bool &keep_connection) {
   keep_connection = false;
@@ -775,60 +938,38 @@ ge::Status LinkMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &c
                         }));
 
   LLMExchangeInfo peer_exchange_info{};
-  ret = LinkMsgHandler::Deserialize(msg, peer_exchange_info);
-  LLM_CHK_STATUS_RET(ret, "Failed to deserialize connect msg");
   std::string requester_fingerprint;
-  ret = GetPeerCertFingerprint(connection, requester_fingerprint);
+  ret = ParseConnectRequestHeader(connection, msg, peer_exchange_info, requester_fingerprint);
   if (ret != ge::SUCCESS) {
     return ret;
   }
+  // Serialize link establishment per remote cluster id across validation, entity replacement, and
+  // control-connection registration so concurrent connects cannot race through ValidateConnectRequestOwner.
+  if (!TryBeginServerClusterLink(peer_exchange_info.cluster_id)) {
+    ret = ge::LLM_PARAM_INVALID;
+    LLMLOGW("Reject connect: link establishment already in progress for claimed cluster id:%lu.",
+            peer_exchange_info.cluster_id);
+    return ret;
+  }
+  const uint64_t linking_cluster_id = peer_exchange_info.cluster_id;
+  LLM_MAKE_GUARD(end_link, ([this, linking_cluster_id]() { EndServerClusterLink(linking_cluster_id); }));
   // Validate existing link ownership/liveness before allocating buffers or exposing local memory addresses.
+  const bool had_existing_entity = HasActiveEntity(peer_exchange_info.cluster_id);
   ret = ValidateConnectRequestOwner(peer_exchange_info, requester_fingerprint);
   if (ret != ge::SUCCESS) {
     return ret;
   }
-
-  EntityMemInfoPtr mem_info_ptr = nullptr;
-  ret = CreateEntityMemInfo(mem_info_ptr);
-  LLM_CHK_STATUS_RET(ret, "Failed to create entity mem info");
-  ret = SendServerConnectExchangeInfo(connection, mem_info_ptr);
-  LLM_CHK_STATUS_RET(ret, "Failed to send connect msg");
-
-  LLMLOGI("Start to process link cluster, local cluster_id:%lu, remote cluster_id:%lu, timeout:%d ms.", cluster_id_,
-          peer_exchange_info.cluster_id, peer_exchange_info.timeout);
-  peer_exchange_info.comm_name =
-      "llm_datadist_" + std::to_string(peer_exchange_info.cluster_id) + "_" + std::to_string(cluster_id_);
-  ret = ExchangeInfoProcess(peer_exchange_info, peer_exchange_info.timeout, peer_exchange_info.force_link,
-                            requester_fingerprint, mem_info_ptr);
-  if (ret == ge::SUCCESS) {
-    LLMLOGI("Success to process link cluster, local cluster_id:%lu, remote cluster_id:%lu.", cluster_id_,
-            peer_exchange_info.cluster_id);
-  }
-  LLM_CHK_STATUS(ret, "Failed to process peer exchange info, timeout:%d ms", peer_exchange_info.timeout);
+  const bool allow_self_coexist = (peer_exchange_info.cluster_id == cluster_id_) && !had_existing_entity;
+  ret = EstablishServerEntity(connection, peer_exchange_info, requester_fingerprint, allow_self_coexist);
   if (ret != ge::SUCCESS) {
     return ret;
   }
-  ret = RegisterServerControlConnection(peer_exchange_info.cluster_id, connection);
-  if (ret != ge::SUCCESS) {
-    (void)comm_entity_manager_->DestroyEntity(peer_exchange_info.cluster_id);
-    LLMLOGE(ret, "Failed to register server control connection, local cluster_id:%lu, remote cluster_id:%lu.",
-            cluster_id_, peer_exchange_info.cluster_id);
-    return ret;
-  }
-  LLMLinkStatus status{};
-  status.error_code = static_cast<uint32_t>(ge::SUCCESS);
-  const auto send_ret = LinkMsgHandler::SendMsg(connection, LinkMsgType::kStatus, status);
-  if (send_ret != ge::SUCCESS) {
-    DetachServerControlConnection(peer_exchange_info.cluster_id, connection);
-    (void)comm_entity_manager_->DestroyEntity(peer_exchange_info.cluster_id);
+  bool status_sent = false;
+  ret = CompleteServerConnect(connection, peer_exchange_info.cluster_id, keep_connection, status_sent);
+  if (status_sent) {
     LLM_DISMISS_GUARD(send_status);
-    LLMLOGE(send_ret, "Failed to send link success status, local cluster_id:%lu, remote cluster_id:%lu.", cluster_id_,
-            peer_exchange_info.cluster_id);
-    return send_ret;
   }
-  LLM_DISMISS_GUARD(send_status);
-  keep_connection = true;
-  return ge::SUCCESS;
+  return ret;
 }
 
 ge::Status LinkMsgHandler::ProcessDisconnectRequest(const hixl::CtrlMsgPluginPtr &connection,
@@ -898,9 +1039,32 @@ ge::Status LinkMsgHandler::GenerateRankInfo(const std::string &peer_comm_res, st
   return ge::SUCCESS;
 }
 
+ge::Status LinkMsgHandler::PrepareExistingEntityBeforeLink(const LLMExchangeInfo &peer_exchange_info, bool force_link,
+                                                           bool allow_coexist,
+                                                           const std::string &peer_cert_fingerprint) const {
+  auto existing = comm_entity_manager_->FindActiveEntityByRemoteClusterId(peer_exchange_info.cluster_id);
+  if (existing == nullptr) {
+    return ge::SUCCESS;
+  }
+  if (force_link) {
+    // Re-check ownership/liveness immediately before destroying so a concurrent AddEntity cannot be hijacked.
+    LLM_CHK_STATUS_RET(ValidateConnectRequestOwner(peer_exchange_info, peer_cert_fingerprint),
+                       "Existing entity cannot be replaced, peer cluster id:%lu.", peer_exchange_info.cluster_id);
+    LLM_CHK_STATUS_RET(comm_entity_manager_->DestroyEntity(peer_exchange_info.cluster_id),
+                       "Failed to destroy previous entity, peer cluster id:%lu.", peer_exchange_info.cluster_id);
+    return ge::SUCCESS;
+  }
+  if (allow_coexist) {
+    return ge::SUCCESS;
+  }
+  LLMLOGE(ge::LLM_ALREADY_LINK, "Link already exists, peer cluster id:%lu.", peer_exchange_info.cluster_id);
+  return ge::LLM_ALREADY_LINK;
+}
+
 ge::Status LinkMsgHandler::ExchangeInfoProcess(const LLMExchangeInfo &peer_exchange_info, int32_t timeout,
                                                bool force_link, const std::string &peer_cert_fingerprint,
-                                               EntityMemInfoPtr &mem_info_ptr) const {
+                                               EntityMemInfoPtr &mem_info_ptr, bool allow_coexist) const {
+  LLM_CHK_BOOL_RET_STATUS(timeout >= 0, ge::LLM_PARAM_INVALID, "Invalid timeout:%d ms, must be >= 0 ms.", timeout);
   LLM_CHK_BOOL_RET_STATUS(peer_exchange_info.cache_table_size <= kCacheAccessTableBufferSize, ge::LLM_PARAM_INVALID,
                           "Remote cache_table_size %lu exceeds max %lu.", peer_exchange_info.cache_table_size,
                           kCacheAccessTableBufferSize);
@@ -909,20 +1073,16 @@ ge::Status LinkMsgHandler::ExchangeInfoProcess(const LLMExchangeInfo &peer_excha
   std::string rank_table;
   LLM_CHK_STATUS_RET(GenerateRankInfo(peer_exchange_info.comm_res, rank_table, local_rank_id, peer_rank_id),
                      "Failed to generate rank info");
-  if (force_link) {
-    LLM_CHK_STATUS_RET(comm_entity_manager_->DestroyEntity(peer_exchange_info.cluster_id),
-                       "Failed to destroy previous entity, peer cluster id:%lu.", peer_exchange_info.cluster_id);
-  }
+  LLM_CHK_STATUS_RET_NOLOG(
+      PrepareExistingEntityBeforeLink(peer_exchange_info, force_link, allow_coexist, peer_cert_fingerprint));
 
-  auto entity = comm_entity_manager_->GetEntityByRemoteClusterId(peer_exchange_info.cluster_id);
-  LLM_CHK_BOOL_RET_STATUS(entity == nullptr, ge::LLM_ALREADY_LINK, "Link already exists, peer cluster id:%lu.",
-                          peer_exchange_info.cluster_id);
-
-  entity = MakeShared<CommEntity>(UINT64_MAX, peer_exchange_info.cluster_id, peer_rank_id, cluster_id_, local_rank_id);
+  auto entity =
+      MakeShared<CommEntity>(UINT64_MAX, peer_exchange_info.cluster_id, peer_rank_id, cluster_id_, local_rank_id);
   LLM_CHECK_NOTNULL(entity);
   // Record the peer certificate so later force_link requests claiming this cluster id can be authenticated.
   entity->SetPeerCertFingerprint(peer_cert_fingerprint);
-  LLM_CHK_STATUS_RET(entity->Initialize(remote_cache_accessible_), "Failed to init entity");
+  LLM_CHK_STATUS_RET(entity->Initialize(remote_cache_accessible_, comm_entity_manager_->GetTransferEngine()),
+                     "Failed to init entity");
   ScopeGuard entity_guard([entity]() { entity->Finalize(); });
   EntityCommInfo::CommParams comm_params{};
   comm_params.rank_id = local_rank_id;
@@ -931,8 +1091,8 @@ ge::Status LinkMsgHandler::ExchangeInfoProcess(const LLMExchangeInfo &peer_excha
       strcpy_s(comm_params.comm_config.hcclCommName, COMM_NAME_MAX_LENGTH, peer_exchange_info.comm_name.c_str()));
   comm_params.rank_table = rank_table;
   comm_params.mem_handles = mem_handles_callback_();
-  constexpr uint32_t kTimeInSec = 1000;
-  auto left_time = timeout % kTimeInSec == 0 ? 0 : 1;
+  constexpr int32_t kTimeInSec = 1000;
+  const int32_t left_time = (timeout % kTimeInSec == 0) ? 0 : 1;
   comm_params.timeout = timeout / kTimeInSec + left_time;
   auto comm_info_ptr = MakeShared<EntityCommInfo>(comm_params);
   LLM_CHECK_NOTNULL(comm_info_ptr);
@@ -983,7 +1143,8 @@ LLMExchangeInfo LinkMsgHandler::BuildExchangeInfo(const ClusterInfo &cluster, in
   exchange_info.cluster_id = cluster_id_;
   exchange_info.timeout = timeout;
   // The local comm does not exist; force the peer link if the peer comm exists.
-  exchange_info.force_link = comm_entity_manager_->GetEntityByRemoteClusterId(cluster.remote_cluster_id) == nullptr;
+  exchange_info.force_link =
+      comm_entity_manager_->FindActiveEntityByRemoteClusterId(cluster.remote_cluster_id) == nullptr;
   exchange_info.req_addr = PtrToValue(mem_info_ptr->req_);
   exchange_info.req_size = kDefaultReqBufferSize;
   exchange_info.resp_addr = PtrToValue(mem_info_ptr->resp_);
@@ -1066,15 +1227,10 @@ void LinkMsgHandler::CloseAllClientControlConnections() const {
   }
 }
 
-ge::Status LinkMsgHandler::LinkCluster(const ClusterInfo &cluster, int32_t timeout) {
-  LLM_CHK_BOOL_RET_STATUS(cluster.remote_ip_infos.size() == 1U, ge::LLM_PARAM_INVALID,
-                          "remote_ip_infos size != 1 is unsupported.");
-  std::string remote_ip_str;
-  LLM_CHK_STATUS_RET(LLMUtils::IntToIp(cluster.remote_ip_infos[0].ip, remote_ip_str), "Failed to convert remote ip.");
-  LLM_CHK_STATUS_RET(GenerateLocalCommRes(cluster), "Failed to generate local comm res");
-  auto connection = MakeShared<hixl::CtrlMsgPlugin>();
+ge::Status LinkMsgHandler::ConnectToPeer(const std::string &remote_ip_str, uint32_t remote_port, int32_t timeout,
+                                         hixl::CtrlMsgPluginPtr &connection) const {
+  connection = MakeShared<hixl::CtrlMsgPlugin>();
   LLM_CHECK_NOTNULL(connection);
-  uint32_t remote_port = static_cast<uint32_t>(cluster.remote_ip_infos[0].port);
   LLMLOGI("Start to link cluster, local cluster_id:%lu, remote info %s:%u, timeout:%d ms.", cluster_id_,
           remote_ip_str.c_str(), remote_port, timeout);
   const auto init_ret = connection->Initialize();
@@ -1089,33 +1245,93 @@ ge::Status LinkMsgHandler::LinkCluster(const ClusterInfo &cluster, int32_t timeo
                           "Call api:CtrlMsgPlugin::Connect failed, peer:%s:%u, timeout:%d ms, ret:%u",
                           remote_ip_str.c_str(), remote_port, timeout, connect_ret);
   LLMLOGI("connect to remote addr %s:%u success", remote_ip_str.c_str(), remote_port);
+  return ge::SUCCESS;
+}
+
+ge::Status LinkMsgHandler::ValidatePeerLinkResponse(const ClusterInfo &cluster,
+                                                    const hixl::CtrlMsgPluginPtr &connection,
+                                                    const std::string &remote_ip_str, uint32_t remote_port,
+                                                    const LLMExchangeInfo &peer_exchange_info, bool &linking_acquired,
+                                                    uint64_t &linking_cluster_id, std::string &peer_fingerprint) const {
+  if (cluster.remote_cluster_id != 0U) {
+    LLM_CHK_BOOL_RET_STATUS(peer_exchange_info.cluster_id == cluster.remote_cluster_id, ge::LLM_PARAM_INVALID,
+                            "Peer reported cluster_id:%lu mismatches expected remote_cluster_id:%lu, peer:%s:%u.",
+                            peer_exchange_info.cluster_id, cluster.remote_cluster_id, remote_ip_str.c_str(),
+                            remote_port);
+  } else {
+    LLM_CHK_BOOL_RET_STATUS(TryBeginClientClusterLink(peer_exchange_info.cluster_id), ge::LLM_PARAM_INVALID,
+                            "Link establishment already in progress for remote cluster id:%lu.",
+                            peer_exchange_info.cluster_id);
+    linking_cluster_id = peer_exchange_info.cluster_id;
+    linking_acquired = true;
+  }
+  LLM_CHK_STATUS_RET(GetPeerCertFingerprint(connection, peer_fingerprint),
+                     "Failed to get peer certificate fingerprint, peer:%s:%u", remote_ip_str.c_str(), remote_port);
+  return ge::SUCCESS;
+}
+
+ge::Status LinkMsgHandler::FinishClientLink(const hixl::CtrlMsgPluginPtr &connection, const std::string &remote_ip_str,
+                                            uint32_t remote_port, uint64_t remote_cluster_id, int32_t timeout,
+                                            ge::Status exchange_ret) const {
+  LLMLinkStatus status{};
+  LLM_CHK_STATUS_RET(RecvMsg(connection, LinkMsgType::kStatus, status, timeout), "Failed to recv status msg");
+  LLM_CHK_STATUS_RET(status.error_code, "Failed to check peer process ret status, error code[%u], err msg[%s]",
+                     status.error_code, status.error_message.c_str());
+  LLM_CHK_STATUS_RET(exchange_ret, "Failed to process peer exchange info, timeout:%d ms", timeout);
+  const std::string peer_key = remote_ip_str + ":" + std::to_string(remote_port);
+  StoreClientControlConnection(peer_key, remote_cluster_id, connection);
+  LLMLOGI("Link cluster success, local cluster_id:%lu, remote cluster_id:%lu, remote ip:%s, remote port:%u",
+          cluster_id_, remote_cluster_id, remote_ip_str.c_str(), remote_port);
+  return ge::SUCCESS;
+}
+
+ge::Status LinkMsgHandler::LinkCluster(const ClusterInfo &cluster, int32_t timeout) {
+  LLM_CHK_BOOL_RET_STATUS(timeout >= 0, ge::LLM_PARAM_INVALID, "Invalid link timeout:%d ms, must be >= 0 ms.", timeout);
+  LLM_CHK_BOOL_RET_STATUS(cluster.remote_ip_infos.size() == 1U, ge::LLM_PARAM_INVALID,
+                          "remote_ip_infos size:%zu is unsupported, expected:1.", cluster.remote_ip_infos.size());
+  bool linking_acquired = false;
+  uint64_t linking_cluster_id = 0U;
+  LLM_MAKE_GUARD(end_link, ([this, &linking_acquired, &linking_cluster_id]() {
+                   if (linking_acquired) {
+                     EndClientClusterLink(linking_cluster_id);
+                   }
+                 }));
+  if (cluster.remote_cluster_id != 0U) {
+    LLM_CHK_BOOL_RET_STATUS(TryBeginClientClusterLink(cluster.remote_cluster_id), ge::LLM_PARAM_INVALID,
+                            "Link establishment already in progress for remote cluster id:%lu.",
+                            cluster.remote_cluster_id);
+    linking_cluster_id = cluster.remote_cluster_id;
+    linking_acquired = true;
+  }
+  const bool had_self_entity = HasActiveEntity(cluster_id_);
+  std::string remote_ip_str;
+  LLM_CHK_STATUS_RET(LLMUtils::IntToIp(cluster.remote_ip_infos[0].ip, remote_ip_str), "Failed to convert remote ip.");
+  LLM_CHK_STATUS_RET(GenerateLocalCommRes(cluster), "Failed to generate local comm res");
+  const uint32_t remote_port = static_cast<uint32_t>(cluster.remote_ip_infos[0].port);
+  hixl::CtrlMsgPluginPtr connection;
+  LLM_CHK_STATUS_RET(ConnectToPeer(remote_ip_str, remote_port, timeout, connection), "Failed to connect to peer");
 
   LLM_DISMISSABLE_GUARD(close_connection, ([connection]() { (void)connection->Close(); }));
   EntityMemInfoPtr mem_info_ptr = nullptr;
   LLM_CHK_STATUS_RET(CreateEntityMemInfo(mem_info_ptr), "Failed to create entity mem info");
   const auto exchange_info = BuildExchangeInfo(cluster, timeout, mem_info_ptr);
-
   LLM_CHK_STATUS_RET(SendMsg(connection, LinkMsgType::kConnect, exchange_info), "Failed to send connect msg");
   LLMExchangeInfo peer_exchange_info = {};
   LLM_CHK_STATUS_RET_NOLOG(RecvConnectResponse(connection, peer_exchange_info, timeout));
-
+  std::string peer_fingerprint;
+  LLM_CHK_STATUS_RET_NOLOG(ValidatePeerLinkResponse(cluster, connection, remote_ip_str, remote_port, peer_exchange_info,
+                                                    linking_acquired, linking_cluster_id, peer_fingerprint));
   peer_exchange_info.comm_name =
       "llm_datadist_" + std::to_string(cluster_id_) + "_" + std::to_string(peer_exchange_info.cluster_id);
-  // exchange_info.force_link 在 BuildExchangeInfo 中计算，含义是"发送时本地没有该 peer 的 entity"，
-  // 用于请求对端替换其侧残留的旧 entity（是否接受由对端校验决定）。ExchangeInfoProcess 只在该标志
-  // 为 true 时先 DestroyEntity 再重建；本地已有 entity 且标志为 false 时返回 LLM_ALREADY_LINK，
-  // 即重复建链。该标志不表示"本地已有 entity"，不要据此把重复建链改成先销毁再重建。
-  auto ret = ExchangeInfoProcess(peer_exchange_info, timeout, exchange_info.force_link, "", mem_info_ptr);
-  LLMLinkStatus status{};
-  LLM_CHK_STATUS_RET(RecvMsg(connection, LinkMsgType::kStatus, status, timeout), "Failed to recv status msg");
-  LLM_CHK_STATUS_RET(status.error_code, "Failed to check peer process ret status, error code[%u], err msg[%s]",
-                     status.error_code, status.error_message.c_str());
-  LLM_CHK_STATUS_RET(ret, "Failed to process peer exchange info, timeout:%d ms", timeout);
-  const std::string peer_key = remote_ip_str + ":" + std::to_string(remote_port);
+  // Never destroy existing local entities on client side; coexist only on fresh bidirectional/self link.
+  const bool allow_coexist =
+      exchange_info.force_link &&
+      (cluster.remote_cluster_id != 0U || (peer_exchange_info.cluster_id == cluster_id_ && !had_self_entity));
+  const auto ret =
+      ExchangeInfoProcess(peer_exchange_info, timeout, false, peer_fingerprint, mem_info_ptr, allow_coexist);
+  LLM_CHK_STATUS_RET_NOLOG(
+      FinishClientLink(connection, remote_ip_str, remote_port, peer_exchange_info.cluster_id, timeout, ret));
   LLM_DISMISS_GUARD(close_connection);
-  StoreClientControlConnection(peer_key, peer_exchange_info.cluster_id, connection);
-  LLMLOGI("Link cluster success, local cluster_id:%lu, remote cluster_id:%lu, remote ip:%s, remote port:%u",
-          cluster_id_, peer_exchange_info.cluster_id, remote_ip_str.c_str(), remote_port);
   return ge::SUCCESS;
 }
 

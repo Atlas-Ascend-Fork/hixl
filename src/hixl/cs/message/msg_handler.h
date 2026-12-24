@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <queue>
 #include <mutex>
@@ -31,15 +32,37 @@ class MsgHandler {
   ~MsgHandler();
   Status Initialize();
   void Finalize();
+  // Unbounded internal control-plane submission (e.g. kDestroyChannelReq) so disconnect cleanup
+  // cannot be starved under network overload.
   void SubmitMsg(const CtrlMsgPluginPtr &connection, const CtrlMsgPtr &msg);
+  // Bounded submission for external peer messages: enforces per-connection in-flight count/bytes and global OOM cap.
+  Status TrySubmitMsg(const CtrlMsgPluginPtr &connection, const CtrlMsgPtr &msg);
   Status RegisterMsgProcessor(CtrlMsgType msg_type, MsgProcessor msg_processor);
 
  private:
+  struct QueuedMsg {
+    CtrlMsgPluginPtr connection;
+    CtrlMsgPtr msg;
+    size_t accounted_bytes{0U};
+    bool counted{false};
+  };
+
+  struct ConnInflightStats {
+    size_t count{0U};
+    size_t bytes{0U};
+  };
+
+  bool TryAcquireInflightQuotaLocked(const CtrlMsgPlugin *conn_key, size_t msg_bytes, const char *&reject_reason);
+  void ReleaseInflightQuotaLocked(const CtrlMsgPlugin *conn_key, size_t msg_bytes);
+  void ReleaseInflightQuota(const CtrlMsgPlugin *conn_key, size_t msg_bytes);
+  void DispatchQueuedMsg(QueuedMsg &&req);
   void HandleMsg();
   static Status HandleMsg(const CtrlMsgPluginPtr &connection, CtrlMsgPtr msg, MsgProcessor proc);
 
   std::mutex req_mutex_;
-  std::queue<std::pair<CtrlMsgPluginPtr, CtrlMsgPtr>> req_queue_;
+  std::queue<QueuedMsg> req_queue_;
+  std::unordered_map<const CtrlMsgPlugin *, ConnInflightStats> conn_inflight_;
+  size_t inflight_bytes_{0U};
   std::condition_variable req_cv_;
   std::mutex processors_mutex_;
   std::map<CtrlMsgType, MsgProcessor> processors_;

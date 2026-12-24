@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <queue>
+#include <set>
 #include <thread>
 #include <atomic>
 #include <condition_variable>
@@ -124,6 +125,15 @@ class ChannelMsgHandler {
   Status ConnectInfoProcess(const ChannelConnectInfo &peer_channel_info, int32_t timeout, bool is_client,
                             const std::string &peer_cert_fingerprint = "");
   Status ValidateExistingServerChannel(const std::string &channel_id, const std::string &peer_cert_fingerprint) const;
+  static void SendConnectRejectStatus(const hixl::CtrlMsgPluginPtr &connection, Status err_code, const char *err_msg);
+  Status ValidateConnectIdentityAndOwnership(const hixl::CtrlMsgPluginPtr &connection,
+                                             const ChannelConnectInfo &peer_connect_info,
+                                             std::string &peer_cert_fingerprint) const;
+  Status FinishServerConnect(const hixl::CtrlMsgPluginPtr &connection, const ChannelConnectInfo &peer_connect_info,
+                             const std::chrono::steady_clock::time_point &start, Status connect_ret,
+                             bool &keep_connection);
+  bool TryBeginServerChannelConnect(const std::string &channel_id);
+  void EndServerChannelConnect(const std::string &channel_id);
   Status DisconnectOverLongConnection(const ChannelPtr &channel, const std::string &remote_engine,
                                       int32_t timeout_in_millis);
   Status WaitLongConnectionDisconnect(const ChannelPtr &channel, const std::string &remote_engine,
@@ -209,6 +219,8 @@ class ChannelMsgHandler {
   HcclCommConfig comm_config_;
 
   SegmentTable *segment_table_ = nullptr;
+  std::mutex connecting_channels_mutex_;
+  std::set<std::string> connecting_server_channels_;
 };
 }  // namespace adxl
 

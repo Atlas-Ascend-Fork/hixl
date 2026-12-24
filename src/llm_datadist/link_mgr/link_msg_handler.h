@@ -14,6 +14,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -85,7 +86,10 @@ class LinkMsgHandler {
                                         int32_t timeout_ms);
   ge::Status ConnectedProcess(const hixl::CtrlMsgPluginPtr &connection, bool &keep_connection);
   ge::Status ExchangeInfoProcess(const LLMExchangeInfo &peer_exchange_info, int32_t timeout, bool force_link,
-                                 const std::string &peer_cert_fingerprint, EntityMemInfoPtr &mem_info_ptr) const;
+                                 const std::string &peer_cert_fingerprint, EntityMemInfoPtr &mem_info_ptr,
+                                 bool allow_coexist = false) const;
+  ge::Status PrepareExistingEntityBeforeLink(const LLMExchangeInfo &peer_exchange_info, bool force_link,
+                                             bool allow_coexist, const std::string &peer_cert_fingerprint) const;
   ge::Status ValidateConnectRequestOwner(const LLMExchangeInfo &peer_exchange_info,
                                          const std::string &requester_fingerprint) const;
   ge::Status SendServerConnectExchangeInfo(const hixl::CtrlMsgPluginPtr &connection,
@@ -100,6 +104,13 @@ class LinkMsgHandler {
   void DetachServerControlConnection(uint64_t remote_cluster_id, const hixl::CtrlMsgPluginPtr &connection);
   bool IsServerControlConnectionAlive(uint64_t remote_cluster_id) const;
   bool IsClientControlConnectionAlive(uint64_t remote_cluster_id) const;
+  bool HasLiveControlConnection(uint64_t remote_cluster_id) const;
+  bool TryBeginClientClusterLink(uint64_t remote_cluster_id) const;
+  void EndClientClusterLink(uint64_t remote_cluster_id) const;
+  bool IsClientLinkingCluster(uint64_t remote_cluster_id) const;
+  bool TryBeginServerClusterLink(uint64_t remote_cluster_id) const;
+  void EndServerClusterLink(uint64_t remote_cluster_id) const;
+  bool HasActiveEntity(uint64_t remote_cluster_id) const;
   void HandleServerControlEvent(int32_t fd, uint32_t events);
   void HandleServerLongConnMessage(uint64_t bound_cluster_id, const hixl::CtrlMsgPluginPtr &connection,
                                    int32_t msg_type, const std::vector<char> &msg, bool &keep_open);
@@ -114,6 +125,21 @@ class LinkMsgHandler {
   ge::Status ProcessDisconnectRequest(const hixl::CtrlMsgPluginPtr &connection, const std::vector<char> &msg) const;
   ge::Status ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection, const std::vector<char> &msg,
                                    bool &keep_connection);
+  ge::Status ParseConnectRequestHeader(const hixl::CtrlMsgPluginPtr &connection, const std::vector<char> &msg,
+                                       LLMExchangeInfo &peer_exchange_info, std::string &requester_fingerprint) const;
+  ge::Status EstablishServerEntity(const hixl::CtrlMsgPluginPtr &connection, LLMExchangeInfo &peer_exchange_info,
+                                   const std::string &requester_fingerprint, bool allow_self_coexist) const;
+  ge::Status CompleteServerConnect(const hixl::CtrlMsgPluginPtr &connection, uint64_t remote_cluster_id,
+                                   bool &keep_connection, bool &status_sent);
+  ge::Status ConnectToPeer(const std::string &remote_ip_str, uint32_t remote_port, int32_t timeout,
+                           hixl::CtrlMsgPluginPtr &connection) const;
+  ge::Status ValidatePeerLinkResponse(const ClusterInfo &cluster, const hixl::CtrlMsgPluginPtr &connection,
+                                      const std::string &remote_ip_str, uint32_t remote_port,
+                                      const LLMExchangeInfo &peer_exchange_info, bool &linking_acquired,
+                                      uint64_t &linking_cluster_id, std::string &peer_fingerprint) const;
+  ge::Status FinishClientLink(const hixl::CtrlMsgPluginPtr &connection, const std::string &remote_ip_str,
+                              uint32_t remote_port, uint64_t remote_cluster_id, int32_t timeout,
+                              ge::Status exchange_ret) const;
   // Reads the peer certificate fingerprint when TLS peer verification is enabled; returns SUCCESS with an
   // empty fingerprint when identity is not enforced. The error code and log fields live here so both daemon
   // entry points stay consistent.
@@ -158,6 +184,9 @@ class LinkMsgHandler {
   mutable std::map<int32_t, ServerControlSlot> fd_to_server_conn_;
   mutable std::map<std::string, hixl::CtrlMsgPluginPtr> client_connections_;
   mutable std::map<uint64_t, std::string> client_cluster_to_peer_key_;
+  mutable std::mutex linking_clusters_mutex_;
+  mutable std::set<uint64_t> client_linking_clusters_;
+  mutable std::set<uint64_t> server_linking_clusters_;
 };
 }  // namespace llm
 #endif  // CANN_GRAPH_ENGINE_RUNTIME_LLM_DATADIST_V2_LINK_MSG_HANDLER_H_

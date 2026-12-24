@@ -321,10 +321,10 @@ void AdxlInnerEngine::Finalize() {
   ClearTransferReqs();
   {
     hixl::TemporaryRtContext with_context(aclrt_context_);
+    channel_manager_.Finalize();
     if (buffer_transfer_service_ != nullptr) {
       buffer_transfer_service_->Finalize();
     }
-    channel_manager_.Finalize();
     msg_handler_.Finalize();
     if (slot_pool_ != nullptr) {
       slot_pool_->Finalize();

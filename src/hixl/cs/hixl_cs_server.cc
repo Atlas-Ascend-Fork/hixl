@@ -1010,13 +1010,27 @@ Status HixlCSServer::RegProc(CtrlMsgType msg_type, MsgProcessor proc) {
 Status HixlCSServer::ProClientMsg(const CtrlMsgPluginPtr &connection, std::shared_ptr<MsgReceiver> receiver) {
   std::vector<CtrlMsgPtr> msgs;
   const Status ret = receiver->IRecv(msgs);
+  size_t dropped_excess_count = 0U;
   for (const auto &msg : msgs) {
     if (msg->msg_type == CtrlMsgType::kDestroyChannelReq) {
       HIXL_LOGW("[HixlServer] reject internal destroy channel msg from network, connection:%s",
                 connection->Desc().c_str());
       return PARAM_INVALID;
     }
-    msg_handler_.SubmitMsg(connection, msg);
+    const Status submit_ret = msg_handler_.TrySubmitMsg(connection, msg);
+    if (submit_ret != SUCCESS) {
+      if (submit_ret == RESOURCE_EXHAUSTED) {
+        ++dropped_excess_count;
+        continue;
+      }
+      HIXL_LOGW("[HixlServer] drop client msg on submit failure, connection:%s, msg_type:%d, ret:%u",
+                connection->Desc().c_str(), static_cast<int32_t>(msg->msg_type), submit_ret);
+      return submit_ret;
+    }
+  }
+  if (dropped_excess_count > 0U) {
+    HIXL_LOGW("[HixlServer] dropped %zu excess client msg(s) in batch and kept channel alive, connection:%s",
+              dropped_excess_count, connection->Desc().c_str());
   }
   return ret;
 }
@@ -1075,12 +1089,6 @@ void HixlCSServer::CloseAllClients() {
 }
 
 void HixlCSServer::CleanupClient(const CtrlMsgPluginPtr &connection) {
-  auto msg = MakeShared<CtrlMsg>();
-  if (msg == nullptr) {
-    HIXL_LOGE(FAILED, "Failed to allocate disconnected client cleanup message");
-    return;
-  }
-  msg->msg_type = CtrlMsgType::kDestroyChannelReq;
   const int32_t fd = connection->Fd();
   {
     std::lock_guard<std::mutex> lock(client_mutex_);
@@ -1088,9 +1096,20 @@ void HixlCSServer::CleanupClient(const CtrlMsgPluginPtr &connection) {
     if (it == clients_.end() || it->second->Connection() != connection) {
       return;
     }
-    disconnected_clients_.insert(connection);
     clients_.erase(it);
+    disconnected_clients_.insert(connection);
   }
+  auto msg = MakeShared<CtrlMsg>();
+  if (msg == nullptr) {
+    {
+      std::lock_guard<std::mutex> lock(client_mutex_);
+      disconnected_clients_.erase(connection);
+    }
+    CloseClientSocket(connection);
+    HIXL_LOGE(FAILED, "Failed to allocate disconnected client cleanup message");
+    return;
+  }
+  msg->msg_type = CtrlMsgType::kDestroyChannelReq;
   (void)epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
   HIXL_CHK_STATUS(connection->ShutdownSocket(), "Failed to interrupt disconnected client, fd:%d", fd);
   msg_handler_.SubmitMsg(connection, msg);

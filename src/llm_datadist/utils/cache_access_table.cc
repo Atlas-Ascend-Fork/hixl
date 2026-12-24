@@ -121,7 +121,7 @@ ge::Status ParseCacheSummaries(const uint8_t *buffer, size_t buffer_size, const 
 }
 }  // namespace
 
-void *SharedDevBuffer::GetOrCreateBuffer(size_t size) {
+void *SharedDevBuffer::GetOrCreateBuffer(size_t size, TransferEngine *transfer_engine) {
   std::lock_guard<std::mutex> lk(mu_);
   if (buffer_ == nullptr) {
     LLM_ASSERT_RT_OK(aclrtMalloc(&buffer_, size, kMallocPolicyHbwHugeOnly));
@@ -130,7 +130,7 @@ void *SharedDevBuffer::GetOrCreateBuffer(size_t size) {
                             buffer_ = nullptr;
                           }));
     auto ret = GlobalMemManager::GetInstance().RegisterMem(buffer_, size, CommMemType::COMM_MEM_TYPE_DEVICE,
-                                                           mem_register_handle_);
+                                                           mem_register_handle_, transfer_engine);
     if (ret != ge::SUCCESS) {
       LLMLOGE(ge::FAILED, "Failed to register global mem, ret = %u", ret);
       return nullptr;
@@ -252,10 +252,10 @@ CacheAccessTable::~CacheAccessTable() {
   }
 }
 
-ge::Status CacheAccessTable::Initialize(bool remote_cache_accessible) {
+ge::Status CacheAccessTable::Initialize(bool remote_cache_accessible, TransferEngine *transfer_engine) {
   LLM_CHK_BOOL_RET_SPECIAL_STATUS(dev_buffer_ != nullptr, ge::SUCCESS, "Already initialized");
   buffer_size_ = remote_cache_accessible ? kCacheAccessTableBufferSize : sizeof(CacheTableHeader);
-  dev_buffer_ = shared_dev_buffer_.GetOrCreateBuffer(buffer_size_);
+  dev_buffer_ = shared_dev_buffer_.GetOrCreateBuffer(buffer_size_, transfer_engine);
   LLM_CHECK_NOTNULL(dev_buffer_);
   return ge::SUCCESS;
 }

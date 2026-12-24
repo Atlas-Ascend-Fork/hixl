@@ -1123,7 +1123,7 @@ TEST_F(HixlCSTest, TestHixlCSServerInvalidHeaderCleanup) {
   ASSERT_EQ(test::Connection(client_fd)->Send(&invalid_header, static_cast<uint64_t>(sizeof(invalid_header))), SUCCESS);
 
   EXPECT_TRUE(log_capture->WaitForAllPatternsCaptured(kCaptureLogTimeoutMs));
-  struct timeval timeout {};
+  timeval timeout{};
   timeout.tv_sec = 1;
   timeout.tv_usec = 0;
   ASSERT_EQ(setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
@@ -1148,7 +1148,7 @@ TEST_F(HixlCSTest, FinalizeClosesConnectedClientSockets) {
   EXPECT_EQ(server->Finalize(), SUCCESS);
   EXPECT_TRUE(server->clients_.empty());
 
-  struct timeval timeout {};
+  timeval timeout{};
   timeout.tv_sec = 1;
   timeout.tv_usec = 0;
   EXPECT_EQ(setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
@@ -1698,5 +1698,89 @@ TEST_F(HixlCSTest, ExportRemoteMemDescribesDeviceMemoryAndDuplicateHandles) {
   export_tag({second_handle, first_handle}, tag);
   EXPECT_EQ(tag, "second");
   ASSERT_EQ(HixlCSServerDestroy(server_handle), SUCCESS);
+}
+
+TEST_F(HixlCSTest, MsgHandlerEnforcesPerConnectionAndGlobalByteQuotasWhileAllowingInternalCleanup) {
+  MsgHandler handler;
+  handler.running_.store(true, std::memory_order_release);
+  auto other_conn = test::Connection(-1);
+  auto large_conn = test::Connection(-1);
+
+  auto ext_msg = MakeShared<CtrlMsg>();
+  ext_msg->msg_type = CtrlMsgType::kHeartBeat;
+  for (size_t i = 0U; i < 128U; ++i) {
+    EXPECT_EQ(handler.TrySubmitMsg(stub_connection_, ext_msg), SUCCESS);
+  }
+  // 129th in-flight message on the same connection is rejected, while another healthy connection is unaffected.
+  EXPECT_EQ(handler.TrySubmitMsg(stub_connection_, ext_msg), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(handler.TrySubmitMsg(other_conn, ext_msg), SUCCESS);
+
+  // Per-connection 64MB byte cap prevents one large-frame connection from exhausting the 512MB global budget.
+  {
+    std::lock_guard<std::mutex> lock(handler.req_mutex_);
+    handler.conn_inflight_[large_conn.get()] = {1U, 64U * 1024U * 1024U};
+  }
+  EXPECT_EQ(handler.TrySubmitMsg(large_conn, ext_msg), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(handler.TrySubmitMsg(other_conn, ext_msg), SUCCESS);
+
+  // Global 512MB byte ceiling rejects new external messages once saturated.
+  {
+    std::lock_guard<std::mutex> lock(handler.req_mutex_);
+    handler.inflight_bytes_ = 512U * 1024U * 1024U;
+  }
+  EXPECT_EQ(handler.TrySubmitMsg(other_conn, ext_msg), RESOURCE_EXHAUSTED);
+
+  // Internal disconnect cleanup remains unbounded even when per-conn and global byte caps are hit.
+  auto destroy_msg = MakeShared<CtrlMsg>();
+  destroy_msg->msg_type = CtrlMsgType::kDestroyChannelReq;
+  handler.SubmitMsg(stub_connection_, destroy_msg);
+  {
+    std::lock_guard<std::mutex> lock(handler.req_mutex_);
+    EXPECT_EQ(handler.req_queue_.size(), 131U);
+    EXPECT_FALSE(handler.req_queue_.back().counted);
+  }
+  handler.running_.store(false, std::memory_order_release);
+}
+
+TEST_F(HixlCSTest, ProClientMsgDropsExcessFramesWithoutDisconnectingAndPropagatesNonQuotaFailure) {
+  HixlCSServer server("127.0.0.1", 0U, GlobalConfig{});
+  server.msg_handler_.running_.store(true, std::memory_order_release);
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  auto connection = CtrlMsgPluginTestAccess::Own(fds[0]);
+  const int peer_fd = fds[1];
+  HIXL_MAKE_GUARD(close_peer, ([peer_fd]() { close(peer_fd); }));
+  auto receiver = std::make_shared<MsgReceiver>(connection);
+
+  auto send_heartbeat = [peer_fd]() {
+    CtrlMsgHeader header{};
+    header.magic = kMagicNumber;
+    header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType));
+    const CtrlMsgType type = CtrlMsgType::kHeartBeat;
+    ASSERT_EQ(send(peer_fd, &header, sizeof(header), 0), static_cast<ssize_t>(sizeof(header)));
+    ASSERT_EQ(send(peer_fd, &type, sizeof(type), 0), static_cast<ssize_t>(sizeof(type)));
+  };
+
+  // Saturate per-connection in-flight quota (128), then feed a coalesced batch of excess frames.
+  auto ext_msg = MakeShared<CtrlMsg>();
+  ext_msg->msg_type = CtrlMsgType::kHeartBeat;
+  for (size_t i = 0U; i < 128U; ++i) {
+    ASSERT_EQ(server.msg_handler_.TrySubmitMsg(connection, ext_msg), SUCCESS);
+  }
+  send_heartbeat();
+  send_heartbeat();
+  send_heartbeat();
+  EXPECT_EQ(server.ProClientMsg(connection, receiver), SUCCESS);
+  EXPECT_TRUE(connection->IsUsable());
+  EXPECT_GE(connection->Fd(), 0);
+  {
+    std::lock_guard<std::mutex> lock(server.msg_handler_.req_mutex_);
+    EXPECT_EQ(server.msg_handler_.req_queue_.size(), 128U);
+  }
+
+  // Non-RESOURCE_EXHAUSTED submit failure (handler stopped) must still propagate error.
+  server.msg_handler_.running_.store(false, std::memory_order_release);
+  send_heartbeat();
+  EXPECT_EQ(server.ProClientMsg(connection, receiver), FAILED);
 }
 }  // namespace hixl

@@ -9,8 +9,10 @@
  */
 
 #include "buffer_transfer_service.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <thread>
 #include <mutex>
 #include "adxl/adxl_checker.h"
@@ -30,6 +32,18 @@ constexpr uint64_t kBlockSize = 512 * 1024U;
 constexpr size_t kServerPoolIndex = 1U;
 constexpr size_t kMemcpyBatchLimit = 4096;
 constexpr size_t kMemcpyBatchMinTime = 100000;
+constexpr uint64_t kMaxBufferTimeoutUs =
+    static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) * static_cast<uint64_t>(kMillisToMicros);
+constexpr uint64_t kMaxSendRespTimeoutUs = 5000000U;
+constexpr size_t kMaxPendingBufferReqsPerChannel = 64U;
+constexpr size_t kMaxPendingBufferReqsGlobal = 65536U;
+constexpr size_t kMaxBufferSliceCount = 65536U;
+
+void NotifyUnderLock(std::mutex &mtx, std::condition_variable &cv) {
+  std::unique_lock<std::mutex> lock(mtx);
+  lock.unlock();
+  cv.notify_all();
+}
 
 bool IsReadTransferType(TransferType type) {
   return type == TransferType::kReadRH2H || type == TransferType::kReadRD2H || type == TransferType::kReadRH2D ||
@@ -82,23 +96,46 @@ Status BufferTransferService::Initialize() {
   return SUCCESS;
 }
 
-void BufferTransferService::Finalize() {
-  stop_signal_.store(true);
-  buffer_req_cv_.notify_all();
-  if (buffer_req_processor_.joinable()) {
-    buffer_req_processor_.join();
+void BufferTransferService::StopProcessorThreads() {
+  NotifyUnderLock(buff_idle_mutex_, buff_idle_cv_);
+  NotifyUnderLock(server_buff_idle_mutex_, server_buff_idle_cv_);
+  auto stop_worker = [](std::mutex &mtx, std::condition_variable &cv, std::thread &worker) {
+    NotifyUnderLock(mtx, cv);
+    if (worker.joinable()) {
+      worker.join();
+    }
+  };
+  stop_worker(buffer_req_mutex_, buffer_req_cv_, buffer_req_processor_);
+  stop_worker(buffer_resp_mutex_, buffer_resp_cv_, buffer_resp_processor_);
+  stop_worker(buffer_second_step_mutex_, buffer_second_step_cv_, buffer_second_step_processor_);
+  stop_worker(buffer_ctrl_msg_mutex_, ctrl_msg_cv_, ctrl_msg_processor_);
+}
+
+void BufferTransferService::DrainPendingQueuesAndFreePools() {
+  {
+    std::lock_guard<std::mutex> lock(buffer_req_mutex_);
+    decltype(buffer_req_queue_) empty;
+    buffer_req_queue_.swap(empty);
+    channel_pending_reqs_.clear();
   }
-  buffer_resp_cv_.notify_all();
-  if (buffer_resp_processor_.joinable()) {
-    buffer_resp_processor_.join();
+  {
+    std::lock_guard<std::mutex> lock(buffer_resp_mutex_);
+    decltype(buffer_resp_queue_) empty;
+    buffer_resp_queue_.swap(empty);
   }
-  buffer_second_step_cv_.notify_all();
-  if (buffer_second_step_processor_.joinable()) {
-    buffer_second_step_processor_.join();
+  {
+    std::lock_guard<std::mutex> lock(buffer_second_step_mutex_);
+    while (!buffer_second_step_queue_.empty()) {
+      ReleaseServerBuffer(llm::ValueToPtr(buffer_second_step_queue_.front().second.local_buffer_addr));
+      buffer_second_step_queue_.pop();
+    }
   }
-  ctrl_msg_cv_.notify_all();
-  if (ctrl_msg_processor_.joinable()) {
-    ctrl_msg_processor_.join();
+  {
+    std::lock_guard<std::mutex> lock(buffer_ctrl_msg_mutex_);
+    while (!buffer_ctrl_msg_queue_.empty()) {
+      ReleaseServerBuffer(llm::ValueToPtr(buffer_ctrl_msg_queue_.front().second.local_buffer_addr));
+      buffer_ctrl_msg_queue_.pop();
+    }
   }
   for (size_t i = 0; i < npu_mem_pools_.size(); ++i) {
     auto &npu_mem_pool = npu_mem_pools_[i];
@@ -106,12 +143,26 @@ void BufferTransferService::Finalize() {
       npu_mem_pool->Free(dev_buffer.first);
     }
   }
+  buff_addr_idles_.clear();
+}
+
+void BufferTransferService::Finalize() {
+  stop_signal_.store(true);
+  StopProcessorThreads();
+  DrainPendingQueuesAndFreePools();
 }
 
 Status BufferTransferService::CalcTimeoutUs(int32_t timeout_in_millis, uint64_t &timeout_us) {
-  ADXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must > 0", timeout_in_millis);
+  ADXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d ms must be > 0 ms.",
+                           timeout_in_millis);
   timeout_us = static_cast<uint64_t>(timeout_in_millis) * static_cast<uint64_t>(kMillisToMicros);
   return SUCCESS;
+}
+
+int32_t BufferTransferService::ClampTimeoutMs(uint64_t timeout_us) {
+  const uint64_t timeout_ms = timeout_us / static_cast<uint64_t>(kMillisToMicros);
+  return static_cast<int32_t>(
+      std::min<uint64_t>(timeout_ms, static_cast<uint64_t>(std::numeric_limits<int32_t>::max())));
 }
 
 Status BufferTransferService::Transfer(const ChannelPtr &channel, TransferType type,
@@ -124,14 +175,7 @@ Status BufferTransferService::Transfer(const ChannelPtr &channel, TransferType t
     std::lock_guard<std::mutex> lock(req_id_mutex_);
     req_id_buffers_.emplace(req_id, std::set<void *>());
   }
-  LLM_MAKE_GUARD(req_id_guard, ([this, &req_id]() {
-                   std::lock_guard<std::mutex> lock(req_id_mutex_);
-                   for (auto &buffer_addr : req_id_buffers_[req_id]) {
-                     req_buffer_contexts_.erase({req_id, buffer_addr});
-                     ReleaseBuffer(buffer_addr);
-                   }
-                   req_id_buffers_.erase(req_id);
-                 }));
+  LLM_MAKE_GUARD(req_id_guard, ([this, req_id]() { CleanupTransferReq(req_id); }));
   uint64_t time_cost =
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
   ADXL_CHK_BOOL_RET_STATUS(time_cost < timeout, TIMEOUT, "Transfer timeout.");
@@ -364,6 +408,7 @@ void BufferTransferService::ProcessBufferReqFirstStep() {
       }
       req = std::move(buffer_req_queue_.front());
       buffer_req_queue_.pop();
+      ReleasePendingChannelReqLocked(req.first.get());
     }
     auto &channel = req.first;
     auto &buffer_req = req.second;
@@ -431,6 +476,11 @@ Status BufferTransferService::HandleBufferD2D(const ChannelPtr &channel, BufferR
     void *dev_buffer = nullptr;
     ADXL_CHK_STATUS_RET(TryGetServerBuffer(dev_buffer, timeout));
     buffer_req.local_buffer_addr = llm::PtrToValue(dev_buffer);
+  } else {
+    ADXL_CHK_BOOL_RET_STATUS(IsOwnedActiveBuffer(llm::ValueToPtr(buffer_req.local_buffer_addr), kServerPoolIndex),
+                             PARAM_INVALID,
+                             "Invalid server relay HBM buffer addr:0x%lx for D2D read transfer, req_id:%lu.",
+                             static_cast<unsigned long>(buffer_req.local_buffer_addr), buffer_req.req_id);
   }
   uint64_t time_cost =
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
@@ -445,12 +495,12 @@ Status BufferTransferService::HandleBufferD2D(const ChannelPtr &channel, BufferR
   ADXL_CHK_BOOL_RET_STATUS(time_cost < timeout, TIMEOUT, "Transfer timeout.");
   left_time = timeout - time_cost;
   buffer_req.timeout = left_time;
-  LLM_DISMISS_GUARD(failed_guard);
   if (is_write) {
-    PushSecondStepReq(channel, buffer_req);
+    ADXL_CHK_STATUS_RET(PushSecondStepReq(channel, buffer_req), "Push second step req failed.");
   } else {
     PushCtrlMsg(channel, buffer_req);
   }
+  LLM_DISMISS_GUARD(failed_guard);
   return SUCCESS;
 }
 
@@ -459,12 +509,12 @@ Status BufferTransferService::D2DTransfer(const ChannelPtr &channel, TransferOp 
   // `timeout` is the remaining budget (μs) handed down by the caller; RunSyncOnSlot expects milliseconds.
   // The HcclBatch issue runs inside RunSyncOnSlot's lambda, so nothing is spent here before the sync —
   // convert the full budget.
-  auto timeout_in_millis = timeout / kMillisToMicros;
+  const int32_t timeout_in_millis = ClampTimeoutMs(timeout);
   ADXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, TIMEOUT, "Transfer timeout.");
   auto issue_fn = [&channel, transfer_op, &op_descs, timeout](aclrtStream stream) -> Status {
     return channel->TransferAsyncWithTimeout(transfer_op, op_descs, stream, timeout);
   };
-  ADXL_CHK_STATUS_RET(channel->RunSyncOnSlot(issue_fn, static_cast<int32_t>(timeout_in_millis)), "transfer failed.");
+  ADXL_CHK_STATUS_RET(channel->RunSyncOnSlot(issue_fn, timeout_in_millis), "transfer failed.");
   return SUCCESS;
 }
 
@@ -528,13 +578,24 @@ Status BufferTransferService::ValidatePeerBufferReq(const BufferReq &buffer_req)
   ADXL_CHK_BOOL_RET_STATUS(buffer_req.dst_addrs.size() == buffer_req.buffer_lens.size(), PARAM_INVALID,
                            "dst_addrs.size():%zu != buffer_lens.size():%zu.", buffer_req.dst_addrs.size(),
                            buffer_req.buffer_lens.size());
-  ADXL_CHK_BOOL_RET_STATUS(buffer_req.total_buffer_len <= buffer_size_, PARAM_INVALID,
-                           "Total buffer length:%lu is bigger than buffer size:%lu.", buffer_req.total_buffer_len,
-                           buffer_size_);
+  ADXL_CHK_BOOL_RET_STATUS(buffer_req.dst_addrs.size() <= kMaxBufferSliceCount, PARAM_INVALID,
+                           "dst_addrs.size():%zu exceeds max:%zu.", buffer_req.dst_addrs.size(), kMaxBufferSliceCount);
+  ADXL_CHK_BOOL_RET_STATUS(buffer_req.total_buffer_len > 0U && buffer_req.total_buffer_len <= buffer_size_,
+                           PARAM_INVALID, "Total buffer length:%lu B must be in (0, %lu B].",
+                           buffer_req.total_buffer_len, buffer_size_);
   uint64_t lens_sum = 0U;
   ADXL_CHK_STATUS_RET(SumBufferLens(buffer_req.buffer_lens, lens_sum), "Failed to sum buffer_lens.");
   ADXL_CHK_BOOL_RET_STATUS(lens_sum == buffer_req.total_buffer_len, PARAM_INVALID,
-                           "sum(buffer_lens):%lu != total_buffer_len:%lu.", lens_sum, buffer_req.total_buffer_len);
+                           "sum(buffer_lens):%lu B != total_buffer_len:%lu B.", lens_sum, buffer_req.total_buffer_len);
+  ADXL_CHK_BOOL_RET_STATUS(buffer_req.buffer_addr != 0U, PARAM_INVALID,
+                           "Invalid null remote relay buffer_addr with total_buffer_len:%lu B.",
+                           buffer_req.total_buffer_len);
+  uintptr_t remote_end = 0U;
+  ADXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(buffer_req.buffer_addr, buffer_req.total_buffer_len, remote_end),
+                           PARAM_INVALID,
+                           "remote relay buffer_addr:0x%lx range overflow with total_buffer_len:%lu B, max_addr:0x%lx.",
+                           static_cast<unsigned long>(buffer_req.buffer_addr), buffer_req.total_buffer_len,
+                           static_cast<unsigned long>(std::numeric_limits<uintptr_t>::max()));
   for (size_t i = 0U; i < buffer_req.dst_addrs.size(); ++i) {
     if (buffer_req.buffer_lens[i] == 0U) {
       continue;
@@ -545,6 +606,13 @@ Status BufferTransferService::ValidatePeerBufferReq(const BufferReq &buffer_req)
     ADXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(buffer_req.dst_addrs[i], buffer_req.buffer_lens[i], dst_end),
                              PARAM_INVALID, "dst_addr range overflow at index:%zu, len:%zu.", i,
                              buffer_req.buffer_lens[i]);
+    uintptr_t conflict_start = 0U;
+    uintptr_t conflict_end = 0U;
+    ADXL_CHK_BOOL_RET_STATUS(
+        !OverlapsLocalRelayPool(buffer_req.dst_addrs[i], buffer_req.buffer_lens[i], conflict_start, conflict_end),
+        PARAM_INVALID, "dst_addr:0x%lx len:%zu B at index:%zu overlaps local relay HBM pool [0x%lx, 0x%lx).",
+        static_cast<unsigned long>(buffer_req.dst_addrs[i]), buffer_req.buffer_lens[i], i,
+        static_cast<unsigned long>(conflict_start), static_cast<unsigned long>(conflict_end));
   }
   return SUCCESS;
 }
@@ -560,6 +628,11 @@ Status BufferTransferService::HandleBufferCopy(const ChannelPtr &channel, Buffer
                   type == TransferType::kReadRH2D || type == TransferType::kReadRD2D);
   ADXL_CHK_STATUS_RET(PrepareServerCopyBuffer(buffer_req, is_read, left_timeout, start),
                       "Failed to prepare server copy buffer.");
+  if (!is_read) {
+    ADXL_CHK_BOOL_RET_STATUS(IsOwnedActiveBuffer(llm::ValueToPtr(buffer_req.local_buffer_addr), kServerPoolIndex),
+                             PARAM_INVALID, "Invalid server relay HBM buffer addr:0x%lx for write copy, req_id:%lu.",
+                             static_cast<unsigned long>(buffer_req.local_buffer_addr), buffer_req.req_id);
+  }
   std::vector<uintptr_t> copy_buff_addrs;
   ADXL_CHK_STATUS_RET(BuildBufferSliceAddrs(buffer_req.local_buffer_addr, buffer_req.buffer_lens,
                                             buffer_req.dst_addrs.size(), buffer_size_, copy_buff_addrs),
@@ -570,13 +643,13 @@ Status BufferTransferService::HandleBufferCopy(const ChannelPtr &channel, Buffer
   LLMLOGI("Copy time cost:%lu us", time_cost);
   StatisticManager::GetInstance().UpdateServerCopyCost(channel->GetStatisticChannelId(), time_cost);
   ADXL_CHK_BOOL_RET_STATUS(time_cost < buffer_req.timeout, TIMEOUT, "Transfer timeout.");
-  LLM_DISMISS_GUARD(failed_guard);
   buffer_req.timeout -= time_cost;
   if (is_read) {
-    PushSecondStepReq(channel, buffer_req);
+    ADXL_CHK_STATUS_RET(PushSecondStepReq(channel, buffer_req), "Push second step req failed.");
   } else {
     PushCtrlMsg(channel, buffer_req);
   }
+  LLM_DISMISS_GUARD(failed_guard);
   return SUCCESS;
 }
 
@@ -652,7 +725,7 @@ Status BufferTransferService::ProcessCopyWithAsync(const ChannelPtr &channel, co
   auto start = std::chrono::steady_clock::now();
   // extra_info.second carries the copy budget in microseconds; RunSyncOnSlot expects milliseconds. The memcpy issue
   // runs inside RunSyncOnSlot's lambda, so nothing is spent here before the sync — convert the full budget directly.
-  auto timeout_in_millis = timeout / kMillisToMicros;
+  const int32_t timeout_in_millis = ClampTimeoutMs(timeout);
   ADXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, TIMEOUT, "Transfer timeout.");
   auto issue_fn = [&src_addrs, &dst_addrs, &sizes, memcpy_kind](aclrtStream stream) -> Status {
     for (size_t i = 0; i < src_addrs.size(); ++i) {
@@ -661,7 +734,7 @@ Status BufferTransferService::ProcessCopyWithAsync(const ChannelPtr &channel, co
     }
     return SUCCESS;
   };
-  ADXL_CHK_STATUS_RET(channel->RunSyncOnSlot(issue_fn, static_cast<int32_t>(timeout_in_millis)), "Async copy failed.");
+  ADXL_CHK_STATUS_RET(channel->RunSyncOnSlot(issue_fn, timeout_in_millis), "Async copy failed.");
   LLMLOGI("Async copy time cost:%lu us",
           std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
   return SUCCESS;
@@ -705,8 +778,8 @@ Status BufferTransferService::HandleCtrlMsg(const ChannelPtr &channel, const Buf
     uint64_t time_cost =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
     ADXL_CHK_BOOL_RET_STATUS(time_cost < buffer_req.timeout, TIMEOUT, "Transfer timeout.");
-    return ControlMsgHandler::SendMsg(connection, ControlMsgType::kBufferResp, buffer_resp,
-                                      buffer_req.timeout - time_cost);
+    const uint64_t send_timeout = std::min<uint64_t>(buffer_req.timeout - time_cost, kMaxSendRespTimeoutUs);
+    return ControlMsgHandler::SendMsg(connection, ControlMsgType::kBufferResp, buffer_resp, send_timeout);
   };
   ADXL_CHK_STATUS_RET(channel->SendControlMsg(func), "Send resp msg failed.");
   return SUCCESS;
@@ -724,6 +797,10 @@ void BufferTransferService::ProcessBufferResp() {
       }
       resp = std::move(buffer_resp_queue_.front());
       buffer_resp_queue_.pop();
+    }
+    if (resp.first == nullptr || resp.first->IsFinalized()) {
+      LLMLOGD("Skip buffer resp, channel is finalized, req_id:%lu.", resp.second.req_id);
+      continue;
     }
     HandleBufferResp(resp.first, resp.second);
   }
@@ -765,60 +842,163 @@ Status BufferTransferService::ProcessBufferReadCopyResp(const ChannelPtr &channe
   return SUCCESS;
 }
 
-Status BufferTransferService::HandleBufferResp(const ChannelPtr &channel, BufferResp &buffer_resp) {
-  std::lock_guard<std::mutex> req_id_lock(req_id_mutex_);
+void BufferTransferService::CleanupTransferReq(uint64_t req_id) {
+  std::unique_lock<std::mutex> lock(req_id_mutex_);
+  req_id_cv_.wait(lock, [this, req_id]() {
+    const auto it = req_id_buffers_.find(req_id);
+    if (it == req_id_buffers_.end()) {
+      return true;
+    }
+    for (void *buf : it->second) {
+      const auto ctx_it = req_buffer_contexts_.find({req_id, buf});
+      if (ctx_it != req_buffer_contexts_.end() && ctx_it->second.copy_in_progress) {
+        return false;
+      }
+    }
+    return true;
+  });
+  for (auto &buffer_addr : req_id_buffers_[req_id]) {
+    req_buffer_contexts_.erase({req_id, buffer_addr});
+    ReleaseBuffer(buffer_addr);
+  }
+  req_id_buffers_.erase(req_id);
+}
+
+Status BufferTransferService::ValidateAndPrepareRespLocked(const ChannelPtr &channel, BufferResp &buffer_resp,
+                                                           void *&ptr, bool &is_read_with_src) {
+  ptr = nullptr;
+  is_read_with_src = false;
   auto req_it = req_id_buffers_.find(buffer_resp.req_id);
   if (req_it == req_id_buffers_.end()) {
     LLMLOGI("Recv resp with unknown req id:%lu.", buffer_resp.req_id);
     return SUCCESS;
   }
 
-  auto ptr = llm::ValueToPtr(buffer_resp.buffer_addr);
+  ptr = llm::ValueToPtr(buffer_resp.buffer_addr);
   const auto &buf_set = req_it->second;
   ADXL_CHK_BOOL_RET_STATUS(buf_set.find(ptr) != buf_set.end(), PARAM_INVALID,
-                           "buffer_addr not found in tracked buffers for req_id:%lu.", buffer_resp.req_id);
+                           "buffer_addr:0x%lx not found in tracked buffers for req_id:%lu.",
+                           static_cast<unsigned long>(buffer_resp.buffer_addr), buffer_resp.req_id);
+  ADXL_CHK_BOOL_RET_STATUS(IsOwnedActiveBuffer(ptr, 0U), PARAM_INVALID,
+                           "buffer_addr:0x%lx is not an active client relay HBM buffer for req_id:%lu.",
+                           static_cast<unsigned long>(buffer_resp.buffer_addr), buffer_resp.req_id);
 
+  // Require an exact recorded context before accepting a response: a forged response arriving between
+  // TrackReqBuffer and RecordBufferContext must not bypass ownership/type validation or release an in-use buffer.
   const auto ctx_it = req_buffer_contexts_.find({buffer_resp.req_id, ptr});
-  if (ctx_it != req_buffer_contexts_.end()) {
-    const auto &ctx = ctx_it->second;
-    // Deliberately keep ptr in req_id_buffers_/req_buffer_contexts_ on mismatch: releasing early on a
-    // spoofed response would cause UAF while the real peer is still RDMA-writing and make
-    // CheckReqFinishStatus report a false SUCCESS. Transfer()'s req_id_guard reclaims on timeout/exit.
-    ADXL_CHK_BOOL_RET_STATUS(ctx.channel == channel, PARAM_INVALID,
-                             "Reject BufferResp from mismatched channel:%s for req_id:%lu.",
-                             channel->GetChannelId().c_str(), buffer_resp.req_id);
-    ADXL_CHK_BOOL_RET_STATUS(ctx.transfer_type == buffer_resp.transfer_type, PARAM_INVALID,
-                             "Reject BufferResp with mismatched transfer_type:%d for req_id:%lu.",
-                             static_cast<int32_t>(buffer_resp.transfer_type), buffer_resp.req_id);
-    if (IsReadTransferType(ctx.transfer_type)) {
-      buffer_resp.src_addrs = ctx.src_addrs;
-      buffer_resp.buffer_lens = ctx.buffer_lens;
-      buffer_resp.total_buffer_len = ctx.total_buffer_len;
-    }
+  ADXL_CHK_BOOL_RET_STATUS(ctx_it != req_buffer_contexts_.end(), PARAM_INVALID,
+                           "Reject BufferResp without recorded context for req_id:%lu, buffer_addr:0x%lx.",
+                           buffer_resp.req_id, static_cast<unsigned long>(buffer_resp.buffer_addr));
+  auto &ctx = ctx_it->second;
+  // Deliberately keep ptr in req_id_buffers_/req_buffer_contexts_ on mismatch: releasing early on a
+  // spoofed response would cause UAF while the real peer is still RDMA-writing and make
+  // CheckReqFinishStatus report a false SUCCESS. Transfer()'s req_id_guard reclaims on timeout/exit.
+  ADXL_CHK_BOOL_RET_STATUS(ctx.channel == channel, PARAM_INVALID,
+                           "Reject BufferResp from mismatched channel for req_id:%lu, expected:%s, actual:%s.",
+                           buffer_resp.req_id, ctx.channel != nullptr ? ctx.channel->GetChannelId().c_str() : "null",
+                           channel != nullptr ? channel->GetChannelId().c_str() : "null");
+  ADXL_CHK_BOOL_RET_STATUS(ctx.transfer_type == buffer_resp.transfer_type, PARAM_INVALID,
+                           "Reject BufferResp with mismatched transfer_type for req_id:%lu, expected:%d, actual:%d.",
+                           buffer_resp.req_id, static_cast<int32_t>(ctx.transfer_type),
+                           static_cast<int32_t>(buffer_resp.transfer_type));
+  if (IsReadTransferType(ctx.transfer_type)) {
+    buffer_resp.src_addrs = ctx.src_addrs;
+    buffer_resp.buffer_lens = ctx.buffer_lens;
+    buffer_resp.total_buffer_len = ctx.total_buffer_len;
   }
 
-  const bool is_read_with_src = IsReadTransferType(buffer_resp.transfer_type) && !buffer_resp.src_addrs.empty();
+  is_read_with_src = IsReadTransferType(buffer_resp.transfer_type) && !buffer_resp.src_addrs.empty();
   if (is_read_with_src) {
-    ADXL_CHK_STATUS_RET(ProcessBufferReadCopyResp(channel, buffer_resp), "Failed to process read buffer resp.");
+    ctx.copy_in_progress = true;
+    return SUCCESS;
   }
+  CompleteRespAfterCopyLocked(buffer_resp.req_id, ptr, SUCCESS);
+  return SUCCESS;
+}
 
+void BufferTransferService::CompleteRespAfterCopyLocked(uint64_t req_id, void *ptr, Status copy_ret) {
+  const auto ctx_it = req_buffer_contexts_.find({req_id, ptr});
+  if (copy_ret != SUCCESS) {
+    if (ctx_it != req_buffer_contexts_.end()) {
+      ctx_it->second.copy_in_progress = false;
+    }
+    req_id_cv_.notify_all();
+    return;
+  }
   if (ctx_it != req_buffer_contexts_.end()) {
     req_buffer_contexts_.erase(ctx_it);
   }
   ReleaseBuffer(ptr);
-  req_id_buffers_[buffer_resp.req_id].erase(ptr);
+  const auto req_it = req_id_buffers_.find(req_id);
+  if (req_it != req_id_buffers_.end()) {
+    req_it->second.erase(ptr);
+  }
   req_id_cv_.notify_all();
-  LLMLOGI("Recv resp, req id:%lu.", buffer_resp.req_id);
+  LLMLOGI("Recv resp, req id:%lu.", req_id);
+}
+
+Status BufferTransferService::HandleBufferResp(const ChannelPtr &channel, BufferResp &buffer_resp) {
+  void *ptr = nullptr;
+  bool is_read_with_src = false;
+  {
+    std::lock_guard<std::mutex> req_id_lock(req_id_mutex_);
+    ADXL_CHK_STATUS_RET(ValidateAndPrepareRespLocked(channel, buffer_resp, ptr, is_read_with_src),
+                        "Failed to validate buffer resp.");
+  }
+  if (!is_read_with_src) {
+    return SUCCESS;
+  }
+  // Execute cross-device copy outside req_id_mutex_ so ChannelManager's recv/cleanup path is never blocked
+  // on stream synchronization; copy_in_progress keeps ptr and user src_addrs pinned until completion.
+  Status copy_ret = FAILED;
+  LLM_MAKE_GUARD(complete_guard, ([this, req_id = buffer_resp.req_id, ptr, &copy_ret]() {
+                   std::lock_guard<std::mutex> req_id_lock(req_id_mutex_);
+                   CompleteRespAfterCopyLocked(req_id, ptr, copy_ret);
+                 }));
+  copy_ret = ProcessBufferReadCopyResp(channel, buffer_resp);
+  ADXL_CHK_STATUS_RET(copy_ret, "Failed to process read buffer resp.");
   return SUCCESS;
+}
+
+void BufferTransferService::ReleasePendingChannelReqLocked(const CommChannel *channel_key) {
+  if (channel_key == nullptr) {
+    return;
+  }
+  const auto it = channel_pending_reqs_.find(channel_key);
+  if (it == channel_pending_reqs_.end()) {
+    return;
+  }
+  if (it->second <= 1U) {
+    channel_pending_reqs_.erase(it);
+  } else {
+    --(it->second);
+  }
 }
 
 Status BufferTransferService::PushBufferReq(const ChannelPtr &channel, BufferReq &buffer_req) {
   ADXL_CHK_BOOL_RET_STATUS(buffer_req.timeout > kTimeoutLoss, TIMEOUT, "Time is not enough to push req.");
+  ADXL_CHK_BOOL_RET_STATUS(buffer_req.timeout <= kMaxBufferTimeoutUs, PARAM_INVALID,
+                           "BufferReq timeout:%lu us exceeds max:%lu us.", buffer_req.timeout, kMaxBufferTimeoutUs);
   {
     std::lock_guard<std::mutex> lock(buffer_req_mutex_);
+    ADXL_CHK_BOOL_RET_STATUS(!stop_signal_.load(), FAILED, "BufferTransferService is stopping.");
+    ADXL_CHK_BOOL_RET_STATUS(buffer_req_queue_.size() < kMaxPendingBufferReqsGlobal, RESOURCE_EXHAUSTED,
+                             "BufferReq global queue is full, size:%zu, max:%zu.", buffer_req_queue_.size(),
+                             kMaxPendingBufferReqsGlobal);
+    const CommChannel *channel_key = channel.get();
+    if (channel_key != nullptr) {
+      const auto it = channel_pending_reqs_.find(channel_key);
+      const size_t current_count = (it == channel_pending_reqs_.end()) ? 0U : it->second;
+      ADXL_CHK_BOOL_RET_STATUS(current_count < kMaxPendingBufferReqsPerChannel, RESOURCE_EXHAUSTED,
+                               "BufferReq per-channel queue is full for channel:%s, size:%zu, max:%zu.",
+                               channel->GetChannelId().c_str(), current_count, kMaxPendingBufferReqsPerChannel);
+    }
     buffer_req.recv_start_time = std::chrono::steady_clock::now();
     buffer_req.timeout = buffer_req.timeout - kTimeoutLoss;
     buffer_req_queue_.emplace(channel, buffer_req);
+    if (channel_key != nullptr) {
+      channel_pending_reqs_[channel_key] += 1U;
+    }
   }
   buffer_req_cv_.notify_one();
   return SUCCESS;
@@ -844,47 +1024,153 @@ void BufferTransferService::PushCtrlMsg(const ChannelPtr &channel, BufferReq &bu
   ctrl_msg_cv_.notify_one();
 }
 
+Status BufferTransferService::ValidateAndMarkRespQueued(const ChannelPtr &channel, const BufferResp &buffer_resp) {
+  std::lock_guard<std::mutex> req_id_lock(req_id_mutex_);
+  const auto req_it = req_id_buffers_.find(buffer_resp.req_id);
+  ADXL_CHK_BOOL_RET_STATUS(req_it != req_id_buffers_.end(), PARAM_INVALID, "Reject BufferResp for unknown req_id:%lu.",
+                           buffer_resp.req_id);
+  void *ptr = llm::ValueToPtr(buffer_resp.buffer_addr);
+  ADXL_CHK_BOOL_RET_STATUS(req_it->second.find(ptr) != req_it->second.end(), PARAM_INVALID,
+                           "Reject BufferResp with untracked buffer_addr:0x%lx for req_id:%lu.",
+                           static_cast<unsigned long>(buffer_resp.buffer_addr), buffer_resp.req_id);
+  ADXL_CHK_BOOL_RET_STATUS(IsOwnedActiveBuffer(ptr, 0U), PARAM_INVALID,
+                           "Reject BufferResp with unowned/idle client relay buffer addr:0x%lx for req_id:%lu.",
+                           static_cast<unsigned long>(buffer_resp.buffer_addr), buffer_resp.req_id);
+  const auto ctx_it = req_buffer_contexts_.find({buffer_resp.req_id, ptr});
+  ADXL_CHK_BOOL_RET_STATUS(ctx_it != req_buffer_contexts_.end(), PARAM_INVALID,
+                           "Reject BufferResp without recorded context for req_id:%lu, buffer_addr:0x%lx.",
+                           buffer_resp.req_id, static_cast<unsigned long>(buffer_resp.buffer_addr));
+  auto &ctx = ctx_it->second;
+  ADXL_CHK_BOOL_RET_STATUS(ctx.channel == channel, PARAM_INVALID,
+                           "Reject BufferResp with mismatched channel for req_id:%lu, expected:%s, actual:%s.",
+                           buffer_resp.req_id, ctx.channel != nullptr ? ctx.channel->GetChannelId().c_str() : "null",
+                           channel != nullptr ? channel->GetChannelId().c_str() : "null");
+  ADXL_CHK_BOOL_RET_STATUS(ctx.transfer_type == buffer_resp.transfer_type, PARAM_INVALID,
+                           "Reject BufferResp with mismatched transfer_type for req_id:%lu, expected:%d, actual:%d.",
+                           buffer_resp.req_id, static_cast<int32_t>(ctx.transfer_type),
+                           static_cast<int32_t>(buffer_resp.transfer_type));
+  ADXL_CHK_BOOL_RET_STATUS(!ctx.resp_queued, PARAM_INVALID,
+                           "Reject duplicate BufferResp for req_id:%lu, buffer_addr:0x%lx.", buffer_resp.req_id,
+                           static_cast<unsigned long>(buffer_resp.buffer_addr));
+  ctx.resp_queued = true;
+  return SUCCESS;
+}
+
+void BufferTransferService::ClearRespQueued(uint64_t req_id, void *buffer_ptr) {
+  std::lock_guard<std::mutex> req_id_lock(req_id_mutex_);
+  const auto ctx_it = req_buffer_contexts_.find({req_id, buffer_ptr});
+  if (ctx_it != req_buffer_contexts_.end()) {
+    ctx_it->second.resp_queued = false;
+  }
+}
+
 Status BufferTransferService::PushBufferResp(const ChannelPtr &channel, BufferResp &buffer_resp) {
   ADXL_CHK_BOOL_RET_STATUS(buffer_resp.timeout > kTimeoutLoss, TIMEOUT, "Time is not enough to push req.");
+  ADXL_CHK_BOOL_RET_STATUS(buffer_resp.timeout <= kMaxBufferTimeoutUs, PARAM_INVALID,
+                           "BufferResp timeout:%lu us exceeds max:%lu us.", buffer_resp.timeout, kMaxBufferTimeoutUs);
+  // Validate against active tracked client relay buffers before enqueuing: forged/duplicate responses are rejected
+  // at the gate, while legitimate responses are naturally bounded by local relay buffers and never silently dropped.
+  ADXL_CHK_STATUS_RET(ValidateAndMarkRespQueued(channel, buffer_resp), "Reject invalid BufferResp before enqueue.");
+  bool stopping = false;
   {
     std::lock_guard<std::mutex> lock(buffer_resp_mutex_);
-    buffer_resp.timeout = buffer_resp.timeout - kTimeoutLoss;
-    buffer_resp_queue_.emplace(channel, buffer_resp);
+    if (stop_signal_.load()) {
+      stopping = true;
+    } else {
+      buffer_resp.timeout = buffer_resp.timeout - kTimeoutLoss;
+      buffer_resp_queue_.emplace(channel, buffer_resp);
+    }
+  }
+  if (stopping) {
+    ClearRespQueued(buffer_resp.req_id, llm::ValueToPtr(buffer_resp.buffer_addr));
+    LLMLOGW("BufferTransferService is stopping, dropping BufferResp for req_id:%lu.", buffer_resp.req_id);
+    return FAILED;
   }
   buffer_resp_cv_.notify_one();
   return SUCCESS;
 }
 
-Status BufferTransferService::TryGetBuffer(void *&buffer_addr, uint64_t timeout, size_t pool_index) {
-  auto start = std::chrono::steady_clock::now();
-  while (true) {
-    {
-      auto &mutex = (pool_index == 0) ? buff_idle_mutex_ : server_buff_idle_mutex_;
-      std::lock_guard<std::mutex> lock(mutex);
-      for (auto &dev_buffer : buff_addr_idles_[pool_index]) {
-        if (dev_buffer.second) {
-          dev_buffer.second = false;
-          buffer_addr = dev_buffer.first;
-          return SUCCESS;
-        }
+bool BufferTransferService::IsOwnedActiveBuffer(void *buffer_addr, size_t pool_index) const {
+  if (buffer_addr == nullptr || pool_index >= buff_addr_idles_.size()) {
+    return false;
+  }
+  auto &mutex = (pool_index == 0U) ? buff_idle_mutex_ : server_buff_idle_mutex_;
+  std::lock_guard<std::mutex> lock(mutex);
+  const auto &pool = buff_addr_idles_[pool_index];
+  const auto it = pool.find(buffer_addr);
+  return it != pool.end() && !it->second;
+}
+
+bool BufferTransferService::OverlapsLocalRelayPool(uintptr_t start, size_t len, uintptr_t &conflict_start,
+                                                   uintptr_t &conflict_end) const {
+  conflict_start = 0U;
+  conflict_end = 0U;
+  if (len == 0U || buffer_size_ == 0U) {
+    return false;
+  }
+  uintptr_t end = 0U;
+  if (ge::AddOverflow(start, len, end)) {
+    conflict_start = start;
+    conflict_end = std::numeric_limits<uintptr_t>::max();
+    return true;
+  }
+  for (size_t pool_index = 0U; pool_index < buff_addr_idles_.size(); ++pool_index) {
+    auto &mutex = (pool_index == 0U) ? buff_idle_mutex_ : server_buff_idle_mutex_;
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto &entry : buff_addr_idles_[pool_index]) {
+      const uintptr_t pool_start = llm::PtrToValue(entry.first);
+      uintptr_t pool_end = 0U;
+      if (ge::AddOverflow(pool_start, buffer_size_, pool_end)) {
+        pool_end = std::numeric_limits<uintptr_t>::max();
+      }
+      if (start < pool_end && pool_start < end) {
+        conflict_start = pool_start;
+        conflict_end = pool_end;
+        return true;
       }
     }
-    uint64_t time_cost =
+  }
+  return false;
+}
+
+Status BufferTransferService::TryGetBuffer(void *&buffer_addr, uint64_t timeout, size_t pool_index) {
+  ADXL_CHK_BOOL_RET_STATUS(pool_index < buff_addr_idles_.size(), FAILED,
+                           "Buffer pool index:%zu out of range, size:%zu.", pool_index, buff_addr_idles_.size());
+  const auto start = std::chrono::steady_clock::now();
+  auto &mutex = (pool_index == 0U) ? buff_idle_mutex_ : server_buff_idle_mutex_;
+  auto &cv = (pool_index == 0U) ? buff_idle_cv_ : server_buff_idle_cv_;
+  std::unique_lock<std::mutex> lock(mutex);
+  while (!stop_signal_.load()) {
+    for (auto &dev_buffer : buff_addr_idles_[pool_index]) {
+      if (dev_buffer.second) {
+        dev_buffer.second = false;
+        buffer_addr = dev_buffer.first;
+        return SUCCESS;
+      }
+    }
+    const uint64_t time_cost =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
     ADXL_CHK_BOOL_RET_STATUS(time_cost < timeout, TIMEOUT, "Get buffer addr timeout.");
+    const uint64_t wait_us = std::min<uint64_t>(timeout - time_cost, 10000U);
+    cv.wait_for(lock, std::chrono::microseconds(wait_us));
   }
+  return FAILED;
 }
 
 void BufferTransferService::ReleaseBuffer(void *buffer_addr, size_t pool_index) {
-  if (buffer_addr == nullptr) {
+  if (buffer_addr == nullptr || pool_index >= buff_addr_idles_.size()) {
     return;
   }
-  auto &mutex = (pool_index == 0) ? buff_idle_mutex_ : server_buff_idle_mutex_;
-  std::lock_guard<std::mutex> buff_idle_lock(mutex);
-  auto &buff_addr_idle = buff_addr_idles_[pool_index];
-  if (buff_addr_idle.find(buffer_addr) != buff_addr_idle.end()) {
-    buff_addr_idle[buffer_addr] = true;
+  auto &mutex = (pool_index == 0U) ? buff_idle_mutex_ : server_buff_idle_mutex_;
+  auto &cv = (pool_index == 0U) ? buff_idle_cv_ : server_buff_idle_cv_;
+  {
+    std::lock_guard<std::mutex> buff_idle_lock(mutex);
+    auto &buff_addr_idle = buff_addr_idles_[pool_index];
+    if (buff_addr_idle.find(buffer_addr) != buff_addr_idle.end()) {
+      buff_addr_idle[buffer_addr] = true;
+    }
   }
+  cv.notify_one();
 }
 
 Status BufferTransferService::TryGetServerBuffer(void *&buffer_addr, uint64_t timeout) {

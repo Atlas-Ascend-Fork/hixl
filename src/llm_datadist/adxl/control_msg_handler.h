@@ -12,6 +12,7 @@
 #define CANN_GRAPH_ENGINE_RUNTIME_LLM_DATADIST_V2_ADXL_CONTROL_MSG_HANDLER_H_
 
 #include <chrono>
+#include <cstring>
 #include "common/ctrl_msg_plugin.h"
 
 #include "nlohmann/json.hpp"
@@ -243,18 +244,69 @@ inline void from_json(const nlohmann::json &j, ChannelDisconnectResp &resp) {
 
 std::string TransferTypeToString(TransferType type);
 
+inline bool ValidateJsonNestingDepth(const char *data, size_t len, size_t max_depth, size_t &actual_depth) {
+  size_t depth = 0U;
+  actual_depth = 0U;
+  bool in_string = false;
+  bool escaped = false;
+  for (size_t i = 0U; i < len; ++i) {
+    const char ch = data[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (ch == '"') {
+      in_string = true;
+    } else if (ch == '{' || ch == '[') {
+      ++depth;
+      if (depth > actual_depth) {
+        actual_depth = depth;
+      }
+      if (depth > max_depth) {
+        return false;
+      }
+    } else if (ch == '}' || ch == ']') {
+      if (depth > 0U) {
+        --depth;
+      }
+    }
+  }
+  return true;
+}
+
 class ControlMsgHandler {
  public:
+  static constexpr size_t kMaxControlJsonDepth = 16U;
+
   template <typename T>
-  static Status Deserialize(const char *msg_str, T &msg) {
+  static Status Deserialize(const char *msg_str, size_t msg_len, T &msg) {
+    ADXL_CHK_BOOL_RET_STATUS(msg_str != nullptr, PARAM_INVALID, "Failed to load msg, msg_str is nullptr.");
+    ADXL_CHK_BOOL_RET_STATUS(msg_len > 0U, PARAM_INVALID, "Failed to load msg, invalid msg_len:%zu B, must be > 0 B.",
+                             msg_len);
+    size_t actual_depth = 0U;
+    ADXL_CHK_BOOL_RET_STATUS(ValidateJsonNestingDepth(msg_str, msg_len, kMaxControlJsonDepth, actual_depth),
+                             PARAM_INVALID, "Failed to load msg, json nesting depth:%zu exceeds max:%zu", actual_depth,
+                             kMaxControlJsonDepth);
     try {
-      auto j = nlohmann::json::parse(msg_str);
+      auto j = nlohmann::json::parse(msg_str, msg_str + msg_len);
       msg = j.get<T>();
     } catch (const nlohmann::json::exception &e) {
       LLMLOGE(PARAM_INVALID, "Failed to load msg, exception:%s", e.what());
       return PARAM_INVALID;
     }
     return SUCCESS;
+  }
+
+  template <typename T>
+  static Status Deserialize(const char *msg_str, T &msg) {
+    ADXL_CHK_BOOL_RET_STATUS(msg_str != nullptr, PARAM_INVALID, "Failed to load msg, msg_str is nullptr.");
+    return Deserialize(msg_str, std::strlen(msg_str), msg);
   }
 
   template <typename T>

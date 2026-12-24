@@ -117,9 +117,20 @@ Status ChannelMsgHandler::Serialize(const T &msg, std::string &msg_str) {
 
 template <typename T>
 Status ChannelMsgHandler::Deserialize(const char *msg_str, uint64_t msg_len, T &msg) {
-  ADXL_CHK_BOOL_RET_STATUS(msg_str != nullptr, PARAM_INVALID, "Failed to deserialize msg, msg_str is nullptr");
+  ADXL_CHK_BOOL_RET_STATUS(msg_str != nullptr, PARAM_INVALID, "Failed to deserialize msg, msg_str is nullptr.");
+  ADXL_CHK_BOOL_RET_STATUS(msg_len > 0U, PARAM_INVALID,
+                           "Failed to deserialize msg, invalid msg_len:%lu B, must be > 0 B.", msg_len);
+  size_t len = static_cast<size_t>(msg_len);
+  while (len > 0U && msg_str[len - 1U] == '\0') {
+    --len;
+  }
+  size_t actual_depth = 0U;
+  ADXL_CHK_BOOL_RET_STATUS(
+      ValidateJsonNestingDepth(msg_str, len, ControlMsgHandler::kMaxControlJsonDepth, actual_depth), PARAM_INVALID,
+      "Failed to deserialize msg, json nesting depth:%zu exceeds max:%zu", actual_depth,
+      ControlMsgHandler::kMaxControlJsonDepth);
   try {
-    auto j = nlohmann::json::parse(msg_str, msg_str + msg_len);
+    auto j = nlohmann::json::parse(msg_str, msg_str + len);
     msg = j.get<T>();
   } catch (const nlohmann::json::exception &e) {
     LLMLOGE(PARAM_INVALID, "Failed to load msg, exception:%s", e.what());
@@ -456,11 +467,22 @@ Status ChannelMsgHandler::ConnectInfoProcess(const ChannelConnectInfo &peer_chan
       channel_info.registered_mems[addr_info.first] = reinterpret_cast<void *>(addr_info.second.start_addr);
     }
   }
-  constexpr uint32_t kTimeInSec = 1000;
-  auto left_time = timeout % kTimeInSec == 0 ? 0 : 1;
+  ADXL_CHK_BOOL_RET_STATUS(timeout >= 0, PARAM_INVALID, "Invalid connect timeout:%d ms, must be >= 0 ms.", timeout);
+  constexpr int32_t kTimeInSec = 1000;
+  const int32_t left_time = (timeout % kTimeInSec == 0) ? 0 : 1;
   channel_info.timeout_sec = timeout / kTimeInSec + left_time;
   ADXL_CHK_STATUS_RET(CreateChannel(channel_info, is_client, peer_channel_info), "Failed to create channel");
   return SUCCESS;
+}
+
+bool ChannelMsgHandler::TryBeginServerChannelConnect(const std::string &channel_id) {
+  std::lock_guard<std::mutex> lock(connecting_channels_mutex_);
+  return connecting_server_channels_.insert(channel_id).second;
+}
+
+void ChannelMsgHandler::EndServerChannelConnect(const std::string &channel_id) {
+  std::lock_guard<std::mutex> lock(connecting_channels_mutex_);
+  connecting_server_channels_.erase(channel_id);
 }
 
 Status ChannelMsgHandler::FillLocalConnectInfo(ChannelConnectInfo &channel_connect_info) const {
@@ -490,34 +512,88 @@ Status ChannelMsgHandler::StartChannelHeartbeat(const std::string &channel_id, C
   return SUCCESS;
 }
 
-Status ChannelMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection, const char *msg,
-                                                uint64_t msg_len, bool &keep_connection) {
-  const auto start = std::chrono::steady_clock::now();
-  ADXL_CHK_BOOL_RET_STATUS(msg != nullptr && msg_len > 0, PARAM_INVALID,
-                           "Failed to check connect msg, local engine:%s, msg_len:%lu.", listen_info_.c_str(), msg_len);
-  ChannelConnectInfo peer_connect_info{};
-  ADXL_CHK_STATUS_RET(ChannelMsgHandler::Deserialize(msg, msg_len, peer_connect_info),
-                      "Failed to deserialize connect msg");
+void ChannelMsgHandler::SendConnectRejectStatus(const hixl::CtrlMsgPluginPtr &connection, Status err_code,
+                                                const char *err_msg) {
+  ChannelStatus status{};
+  status.error_code = static_cast<uint32_t>(err_code);
+  status.error_message = err_msg;
+  (void)ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
+}
+
+Status ChannelMsgHandler::ValidateConnectIdentityAndOwnership(const hixl::CtrlMsgPluginPtr &connection,
+                                                              const ChannelConnectInfo &peer_connect_info,
+                                                              std::string &peer_cert_fingerprint) const {
   // Capture the peer certificate identity and validate existing channel ownership/liveness before exchanging
   // local comm_res/addrs or touching any existing channel of the claimed engine.
-  std::string peer_cert_fingerprint;
   const Status identity_ret = GetPeerCertFingerprint(connection, peer_cert_fingerprint);
   if (identity_ret != SUCCESS) {
     ADXL_CHK_STATUS(identity_ret, "Failed to get peer certificate fingerprint, local engine:%s, claimed engine:%s.",
                     listen_info_.c_str(), peer_connect_info.channel_id.c_str());
-    ChannelStatus status{};
-    status.error_code = static_cast<uint32_t>(identity_ret);
-    status.error_message = "Peer identity validation failed";
-    (void)ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
+    SendConnectRejectStatus(connection, identity_ret, "Peer identity validation failed");
     return identity_ret;
   }
   const Status existing_ret = ValidateExistingServerChannel(peer_connect_info.channel_id, peer_cert_fingerprint);
   if (existing_ret != SUCCESS) {
-    ChannelStatus status{};
-    status.error_code = static_cast<uint32_t>(existing_ret);
-    status.error_message = "Peer identity validation failed";
-    (void)ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
+    SendConnectRejectStatus(connection, existing_ret, "Peer identity validation failed");
     return existing_ret;
+  }
+  return SUCCESS;
+}
+
+Status ChannelMsgHandler::FinishServerConnect(const hixl::CtrlMsgPluginPtr &connection,
+                                              const ChannelConnectInfo &peer_connect_info,
+                                              const std::chrono::steady_clock::time_point &start, Status connect_ret,
+                                              bool &keep_connection) {
+  if (connect_ret == SUCCESS) {
+    LLMEVENT("Success to process connect info, local engine:%s, remote engine:%s, timeout:%d ms.", listen_info_.c_str(),
+             peer_connect_info.channel_id.c_str(), peer_connect_info.timeout);
+    ADXL_CHK_STATUS_RET(
+        StartChannelHeartbeat(peer_connect_info.channel_id, ChannelType::kServer, connection, keep_connection),
+        "Failed to start server channel heartbeat");
+    const auto cost =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+    StatisticManager::GetInstance().UpdateConnectTotalCost(
+        StatisticManager::GetServerStatisticChannelId(peer_connect_info.channel_id), cost);
+  } else {
+    ADXL_CHK_STATUS(connect_ret, "Failed to process connect info, local engine:%s, remote engine:%s, timeout:%d ms.",
+                    listen_info_.c_str(), peer_connect_info.channel_id.c_str(), peer_connect_info.timeout);
+  }
+  ChannelStatus status{};
+  status.error_code = connect_ret;
+  ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
+  return connect_ret;
+}
+
+Status ChannelMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &connection, const char *msg,
+                                                uint64_t msg_len, bool &keep_connection) {
+  const auto start = std::chrono::steady_clock::now();
+  ADXL_CHK_BOOL_RET_STATUS(msg != nullptr, PARAM_INVALID,
+                           "Failed to check connect msg: msg buffer is nullptr, local engine:%s.",
+                           listen_info_.c_str());
+  ADXL_CHK_BOOL_RET_STATUS(msg_len > 0U, PARAM_INVALID,
+                           "Invalid connect msg length:%lu B, must be > 0 B, local engine:%s.", msg_len,
+                           listen_info_.c_str());
+  ChannelConnectInfo peer_connect_info{};
+  ADXL_CHK_STATUS_RET(ChannelMsgHandler::Deserialize(msg, msg_len, peer_connect_info),
+                      "Failed to deserialize connect msg");
+  if (peer_connect_info.timeout < 0) {
+    LLMLOGW("Reject connect: invalid negative timeout:%d ms, must be >= 0 ms, local engine:%s, claimed engine:%s.",
+            peer_connect_info.timeout, listen_info_.c_str(), peer_connect_info.channel_id.c_str());
+    SendConnectRejectStatus(connection, PARAM_INVALID, "Invalid connect timeout");
+    return PARAM_INVALID;
+  }
+  if (!TryBeginServerChannelConnect(peer_connect_info.channel_id)) {
+    LLMLOGW("Reject connect: channel connect already in progress, local engine:%s, claimed engine:%s.",
+            listen_info_.c_str(), peer_connect_info.channel_id.c_str());
+    SendConnectRejectStatus(connection, PARAM_INVALID, "Channel connect already in progress");
+    return PARAM_INVALID;
+  }
+  const std::string connecting_channel_id = peer_connect_info.channel_id;
+  LLM_MAKE_GUARD(end_connect, ([this, connecting_channel_id]() { EndServerChannelConnect(connecting_channel_id); }));
+  std::string peer_cert_fingerprint;
+  const Status check_ret = ValidateConnectIdentityAndOwnership(connection, peer_connect_info, peer_cert_fingerprint);
+  if (check_ret != SUCCESS) {
+    return check_ret;
   }
   ChannelConnectInfo channel_connect_info = {};
   ADXL_CHK_STATUS_RET(FillLocalConnectInfo(channel_connect_info), "Failed to fill local connect info");
@@ -526,26 +602,8 @@ Status ChannelMsgHandler::ProcessConnectRequest(const hixl::CtrlMsgPluginPtr &co
   LLMLOGI("Start to process connect info, local engine:%s, remote engine:%s, timeout:%d ms.", listen_info_.c_str(),
           peer_connect_info.channel_id.c_str(), peer_connect_info.timeout);
   peer_connect_info.comm_name = "hixl_" + peer_connect_info.channel_id + "_" + listen_info_;
-  auto ret = ConnectInfoProcess(peer_connect_info, peer_connect_info.timeout, false, peer_cert_fingerprint);
-  if (ret == SUCCESS) {
-    LLMEVENT("Success to process connect info, local engine:%s, remote engine:%s, timeout:%d ms.", listen_info_.c_str(),
-             peer_connect_info.channel_id.c_str(), peer_connect_info.timeout);
-  }
-  ADXL_CHK_STATUS(ret, "Failed to process connect info, local engine:%s, remote engine:%s, timeout:%d ms.",
-                  listen_info_.c_str(), peer_connect_info.channel_id.c_str(), peer_connect_info.timeout);
-  if (ret == SUCCESS) {
-    ADXL_CHK_STATUS_RET(
-        StartChannelHeartbeat(peer_connect_info.channel_id, ChannelType::kServer, connection, keep_connection),
-        "Failed to start server channel heartbeat");
-    const auto cost =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
-    StatisticManager::GetInstance().UpdateConnectTotalCost(
-        StatisticManager::GetServerStatisticChannelId(peer_connect_info.channel_id), cost);
-  }
-  ChannelStatus status{};
-  status.error_code = ret;
-  ChannelMsgHandler::SendMsg(connection, ChannelMsgType::kStatus, status);
-  return ret;
+  const auto ret = ConnectInfoProcess(peer_connect_info, peer_connect_info.timeout, false, peer_cert_fingerprint);
+  return FinishServerConnect(connection, peer_connect_info, start, ret, keep_connection);
 }
 
 Status ChannelMsgHandler::DisconnectInfoProcess(ChannelType channel_type,
@@ -656,6 +714,9 @@ Status ChannelMsgHandler::DoConnect(const std::string &remote_engine, int32_t ti
   ChannelConnectInfo peer_connect_info = {};
   ADXL_CHK_STATUS_RET(ExchangeConnectInfo(connection, timeout_in_millis, peer_connect_info),
                       "Failed to exchange connect info");
+  ADXL_CHK_BOOL_RET_STATUS(peer_connect_info.channel_id == remote_engine, PARAM_INVALID,
+                           "Peer reported channel_id:%s mismatches expected remote_engine:%s, local engine:%s.",
+                           peer_connect_info.channel_id.c_str(), remote_engine.c_str(), listen_info_.c_str());
   auto ret = ConnectInfoProcess(peer_connect_info, timeout_in_millis, true);
   ChannelStatus status{};
   ADXL_CHK_STATUS_RET(RecvMsg(connection, ChannelMsgType::kStatus, status, timeout_in_millis),

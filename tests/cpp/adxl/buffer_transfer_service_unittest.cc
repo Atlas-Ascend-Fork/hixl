@@ -221,20 +221,16 @@ TEST_F(BufferTransferServiceUTest, HandleBufferRespUnknownReqIdReturnsSuccess) {
 }
 
 TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsExceedingBufferSize) {
-  // Inject a tracked buffer so req_id / buffer_addr lookup succeeds.
-  void *fake_buf = reinterpret_cast<void *>(0x2000);
-  service_->req_id_buffers_[42U].insert(fake_buf);
-
   auto channel = CreateChannel();
   BufferResp resp{};
   resp.transfer_type = TransferType::kReadRH2H;
   resp.req_id = 42U;
   resp.timeout = 10000U;
-  resp.buffer_addr = reinterpret_cast<uintptr_t>(fake_buf);
+  resp.buffer_addr = 0x2000U;
   resp.src_addrs = {0x3000U};
   resp.buffer_lens = {2048U};
   resp.total_buffer_len = 2048U;  // exceeds local buffer_size_ (1024)
-  EXPECT_EQ(service_->HandleBufferResp(channel, resp), PARAM_INVALID);
+  EXPECT_EQ(service_->ProcessBufferReadCopyResp(channel, resp), PARAM_INVALID);
 }
 
 namespace {
@@ -333,10 +329,134 @@ TEST_F(BufferTransferServiceUTest, ProcessCopyRejectsMismatchedSizes) {
 TEST_F(BufferTransferServiceUTest, ValidatePeerBufferReqAcceptsConsistentRequest) {
   BufferReq req{};
   req.transfer_type = TransferType::kWriteH2RH;
+  req.buffer_addr = 0x2000U;
   req.dst_addrs = {0x1000U};
   req.buffer_lens = {256U};
   req.total_buffer_len = 256U;
   EXPECT_EQ(service_->ValidatePeerBufferReq(req), SUCCESS);
+}
+
+TEST_F(BufferTransferServiceUTest, ValidatePeerBufferReqRejectsNullAndOverflowRemoteRelayBufferAddr) {
+  BufferReq null_relay{};
+  null_relay.transfer_type = TransferType::kWriteH2RH;
+  null_relay.buffer_addr = 0U;
+  null_relay.dst_addrs = {0x1000U};
+  null_relay.buffer_lens = {64U};
+  null_relay.total_buffer_len = 64U;
+  EXPECT_EQ(service_->ValidatePeerBufferReq(null_relay), PARAM_INVALID);
+
+  BufferReq overflow_relay{};
+  overflow_relay.transfer_type = TransferType::kWriteH2RH;
+  overflow_relay.buffer_addr = std::numeric_limits<uintptr_t>::max() - 16U;
+  overflow_relay.dst_addrs = {0x1000U};
+  overflow_relay.buffer_lens = {64U};
+  overflow_relay.total_buffer_len = 64U;
+  EXPECT_EQ(service_->ValidatePeerBufferReq(overflow_relay), PARAM_INVALID);
+}
+
+TEST_F(BufferTransferServiceUTest, HandleBufferD2DAndCopyRejectUnownedServerRelayBuffer) {
+  auto channel = CreateChannel();
+  constexpr size_t kServerPoolIndex = 1U;
+  void *owned_buf = reinterpret_cast<void *>(0x5000);
+  void *unowned_buf = reinterpret_cast<void *>(0x6000);
+  service_->buff_addr_idles_.resize(kServerPoolIndex + 1U);
+  service_->buff_addr_idles_[kServerPoolIndex][owned_buf] = true;
+
+  BufferReq read_req{};
+  read_req.transfer_type = TransferType::kReadRH2H;
+  read_req.timeout = 10000U;
+  read_req.buffer_addr = 0x2000U;
+  read_req.local_buffer_addr = reinterpret_cast<uintptr_t>(unowned_buf);
+  read_req.dst_addrs = {0x1000U};
+  read_req.buffer_lens = {64U};
+  read_req.total_buffer_len = 64U;
+  EXPECT_EQ(service_->HandleBufferD2D(channel, read_req), PARAM_INVALID);
+
+  // Idle (not checked out) server relay buffer must also be rejected.
+  read_req.local_buffer_addr = reinterpret_cast<uintptr_t>(owned_buf);
+  EXPECT_EQ(service_->HandleBufferD2D(channel, read_req), PARAM_INVALID);
+
+  BufferReq write_req{};
+  write_req.transfer_type = TransferType::kWriteH2RH;
+  write_req.timeout = 10000U;
+  write_req.buffer_addr = 0x2000U;
+  write_req.local_buffer_addr = reinterpret_cast<uintptr_t>(unowned_buf);
+  write_req.dst_addrs = {0x1000U};
+  write_req.buffer_lens = {64U};
+  write_req.total_buffer_len = 64U;
+  EXPECT_EQ(service_->HandleBufferCopy(channel, write_req), PARAM_INVALID);
+}
+
+TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsMissingContextAndUnownedClientBuffer) {
+  auto channel = CreateChannel();
+  void *fake_buf = reinterpret_cast<void *>(0x7000);
+  service_->buff_addr_idles_.resize(1U);
+  service_->buff_addr_idles_[0U][fake_buf] = false;
+  service_->req_id_buffers_[99U].insert(fake_buf);
+
+  BufferResp resp{};
+  resp.req_id = 99U;
+  resp.buffer_addr = reinterpret_cast<uintptr_t>(fake_buf);
+  resp.transfer_type = TransferType::kWriteH2RH;
+  resp.timeout = 10000U;
+  // Without a recorded BufferReqContext, the response must be rejected and the buffer kept active.
+  EXPECT_EQ(service_->HandleBufferResp(channel, resp), PARAM_INVALID);
+  EXPECT_EQ(service_->req_id_buffers_[99U].count(fake_buf), 1U);
+  EXPECT_FALSE(service_->buff_addr_idles_[0U][fake_buf]);
+
+  // Even with a context, an unowned/idle client relay buffer must be rejected.
+  service_->req_buffer_contexts_[{99U, fake_buf}] =
+      BufferTransferService::BufferReqContext{channel, TransferType::kWriteH2RH, {}, {64U}, 64U};
+  service_->buff_addr_idles_[0U][fake_buf] = true;
+  EXPECT_EQ(service_->HandleBufferResp(channel, resp), PARAM_INVALID);
+}
+
+TEST_F(BufferTransferServiceUTest, PushBufferReqPerChannelIsolationAndPushBufferRespPreValidation) {
+  // Use an unstarted instance so worker threads cannot drain queues concurrently with deterministic quota assertions.
+  BufferTransferService svc({}, 1024);
+  auto slow_channel = CreateChannel();
+  ChannelInfo healthy_info{};
+  healthy_info.channel_id = "healthy_channel";
+  auto healthy_channel = std::make_shared<CommChannel>(healthy_info);
+  constexpr uint64_t kTooLargeTimeoutUs = (static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) + 1ULL) * 1000ULL;
+
+  BufferReq bad_timeout_req{};
+  bad_timeout_req.timeout = kTooLargeTimeoutUs;
+  EXPECT_EQ(svc.PushBufferReq(slow_channel, bad_timeout_req), PARAM_INVALID);
+  EXPECT_EQ(BufferTransferService::ClampTimeoutMs(kTooLargeTimeoutUs), std::numeric_limits<int32_t>::max());
+
+  // Per-channel BufferReq quota isolates a flooding channel without blocking healthy channels.
+  for (size_t i = 0U; i < 64U; ++i) {
+    BufferReq req{};
+    req.timeout = 10000U;
+    EXPECT_EQ(svc.PushBufferReq(slow_channel, req), SUCCESS);
+  }
+  BufferReq overflow_req{};
+  overflow_req.timeout = 10000U;
+  EXPECT_EQ(svc.PushBufferReq(slow_channel, overflow_req), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(svc.PushBufferReq(healthy_channel, overflow_req), SUCCESS);
+
+  // PushBufferResp rejects forged/untracked/overflow responses before enqueuing and accepts tracked ones once.
+  BufferResp bad_timeout_resp{};
+  bad_timeout_resp.timeout = kTooLargeTimeoutUs;
+  EXPECT_EQ(svc.PushBufferResp(slow_channel, bad_timeout_resp), PARAM_INVALID);
+
+  void *tracked_buf = reinterpret_cast<void *>(0x7400);
+  svc.buff_addr_idles_.resize(1U);
+  svc.buff_addr_idles_[0U][tracked_buf] = false;
+  svc.req_id_buffers_[77U].insert(tracked_buf);
+  svc.req_buffer_contexts_[{77U, tracked_buf}] =
+      BufferTransferService::BufferReqContext{slow_channel, TransferType::kWriteH2RH, {}, {64U}, 64U};
+
+  BufferResp forged_resp{};
+  forged_resp.req_id = 77U;
+  forged_resp.buffer_addr = reinterpret_cast<uintptr_t>(tracked_buf);
+  forged_resp.transfer_type = TransferType::kWriteH2RH;
+  forged_resp.timeout = 10000U;
+  EXPECT_EQ(svc.PushBufferResp(healthy_channel, forged_resp), PARAM_INVALID);
+  EXPECT_EQ(svc.PushBufferResp(slow_channel, forged_resp), SUCCESS);
+  // Duplicate response for the same in-flight buffer is rejected before enqueue.
+  EXPECT_EQ(svc.PushBufferResp(slow_channel, forged_resp), PARAM_INVALID);
 }
 
 TEST_F(BufferTransferServiceUTest, HandleBufferCopyRejectsExceedingBufferSize) {
@@ -395,56 +515,48 @@ TEST_F(BufferTransferServiceUTest, HandleBufferD2DRejectsMismatchedVectors) {
 }
 
 TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsExceedingBufferSizeWithZeroTotal) {
-  void *fake_buf = reinterpret_cast<void *>(0x2000);
-  service_->req_id_buffers_[42U].insert(fake_buf);
-
   auto channel = CreateChannel();
   BufferResp resp{};
   resp.transfer_type = TransferType::kReadRH2H;
   resp.req_id = 42U;
   resp.timeout = 10000U;
-  resp.buffer_addr = reinterpret_cast<uintptr_t>(fake_buf);
+  resp.buffer_addr = 0x2000U;
   resp.src_addrs = {0x3000U};
   resp.buffer_lens = {2048U};
   resp.total_buffer_len = 0U;
-  EXPECT_EQ(service_->HandleBufferResp(channel, resp), PARAM_INVALID);
+  EXPECT_EQ(service_->ProcessBufferReadCopyResp(channel, resp), PARAM_INVALID);
 }
 
 TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsTotalLenMismatch) {
-  void *fake_buf = reinterpret_cast<void *>(0x2000);
-  service_->req_id_buffers_[42U].insert(fake_buf);
-
   auto channel = CreateChannel();
   BufferResp resp{};
   resp.transfer_type = TransferType::kReadRH2H;
   resp.req_id = 42U;
   resp.timeout = 10000U;
-  resp.buffer_addr = reinterpret_cast<uintptr_t>(fake_buf);
+  resp.buffer_addr = 0x2000U;
   resp.src_addrs = {0x3000U};
   resp.buffer_lens = {256U};
   resp.total_buffer_len = 512U;
-  EXPECT_EQ(service_->HandleBufferResp(channel, resp), PARAM_INVALID);
+  EXPECT_EQ(service_->ProcessBufferReadCopyResp(channel, resp), PARAM_INVALID);
 }
 
 TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsBufferLensOverflow) {
-  void *fake_buf = reinterpret_cast<void *>(0x2000);
-  service_->req_id_buffers_[7U].insert(fake_buf);
-
   auto channel = CreateChannel();
   BufferResp resp{};
   resp.transfer_type = TransferType::kReadRH2H;
   resp.req_id = 7U;
   resp.timeout = 10000U;
-  resp.buffer_addr = reinterpret_cast<uintptr_t>(fake_buf);
+  resp.buffer_addr = 0x2000U;
   resp.src_addrs = {0x3000U, 0x4000U};
   resp.buffer_lens = {std::numeric_limits<size_t>::max(), 2U};
   resp.total_buffer_len = 0U;
-  EXPECT_EQ(service_->HandleBufferResp(channel, resp), PARAM_INVALID);
+  EXPECT_EQ(service_->ProcessBufferReadCopyResp(channel, resp), PARAM_INVALID);
 }
 
 TEST_F(BufferTransferServiceUTest, ValidatePeerBufferReqRejectsNullAndOverflowDstAddrs) {
   BufferReq null_req{};
   null_req.transfer_type = TransferType::kWriteH2RH;
+  null_req.buffer_addr = 0x2000U;
   null_req.dst_addrs = {0U};
   null_req.buffer_lens = {64U};
   null_req.total_buffer_len = 64U;
@@ -452,10 +564,28 @@ TEST_F(BufferTransferServiceUTest, ValidatePeerBufferReqRejectsNullAndOverflowDs
 
   BufferReq overflow_req{};
   overflow_req.transfer_type = TransferType::kWriteH2RH;
+  overflow_req.buffer_addr = 0x2000U;
   overflow_req.dst_addrs = {std::numeric_limits<uintptr_t>::max() - 16U};
   overflow_req.buffer_lens = {64U};
   overflow_req.total_buffer_len = 64U;
   EXPECT_EQ(service_->ValidatePeerBufferReq(overflow_req), PARAM_INVALID);
+}
+
+TEST_F(BufferTransferServiceUTest, ValidatePeerBufferReqRejectsDstOverlappingLocalRelayPool) {
+  void *relay_buf = reinterpret_cast<void *>(0x10000);
+  service_->buff_addr_idles_.resize(2U);
+  service_->buff_addr_idles_[1U][relay_buf] = true;
+
+  BufferReq overlap_req{};
+  overlap_req.transfer_type = TransferType::kWriteH2RD;
+  overlap_req.buffer_addr = 0x2000U;
+  overlap_req.dst_addrs = {0x10000U + 128U};
+  overlap_req.buffer_lens = {64U};
+  overlap_req.total_buffer_len = 64U;
+  EXPECT_EQ(service_->ValidatePeerBufferReq(overlap_req), PARAM_INVALID);
+
+  overlap_req.dst_addrs = {0x20000U};
+  EXPECT_EQ(service_->ValidatePeerBufferReq(overlap_req), SUCCESS);
 }
 
 TEST_F(BufferTransferServiceUTest, HandleBufferRespRejectsMismatchedChannelAndTransferType) {

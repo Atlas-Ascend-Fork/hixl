@@ -11,6 +11,7 @@
 #ifndef CANN_GRAPH_ENGINE_BUFFER_TRANSFER_SERVICE_H
 #define CANN_GRAPH_ENGINE_BUFFER_TRANSFER_SERVICE_H
 
+#include <unordered_map>
 #include <utility>
 #include "adxl/adxl_types.h"
 #include "common/llm_mem_pool.h"
@@ -43,8 +44,11 @@ class BufferTransferService {
 
  private:
   static Status CalcTimeoutUs(int32_t timeout_in_millis, uint64_t &timeout_us);
+  static int32_t ClampTimeoutMs(uint64_t timeout_us);
   Status TryGetBuffer(void *&buffer_addr, uint64_t timeout, size_t pool_index = 0U);
   void ReleaseBuffer(void *buffer_addr, size_t pool_index = 0U);
+  bool IsOwnedActiveBuffer(void *buffer_addr, size_t pool_index) const;
+  bool OverlapsLocalRelayPool(uintptr_t start, size_t len, uintptr_t &conflict_start, uintptr_t &conflict_end) const;
 
   Status TryGetServerBuffer(void *&buffer_addr, uint64_t timeout);
   void ReleaseServerBuffer(void *buffer_addr);
@@ -103,6 +107,15 @@ class BufferTransferService {
                             const std::vector<TransferOpDesc> &op_descs, uint64_t timeout);
 
   static bool CheckTimeout(const BufferReq &req);
+  Status ValidateAndPrepareRespLocked(const ChannelPtr &channel, BufferResp &buffer_resp, void *&ptr,
+                                      bool &is_read_with_src);
+  void CompleteRespAfterCopyLocked(uint64_t req_id, void *ptr, Status copy_ret);
+  void CleanupTransferReq(uint64_t req_id);
+  Status ValidateAndMarkRespQueued(const ChannelPtr &channel, const BufferResp &buffer_resp);
+  void ClearRespQueued(uint64_t req_id, void *buffer_ptr);
+  void ReleasePendingChannelReqLocked(const CommChannel *channel_key);
+  void StopProcessorThreads();
+  void DrainPendingQueuesAndFreePools();
 
   std::vector<llm::LlmMemPool *> npu_mem_pools_;
   uint64_t buffer_size_;
@@ -119,6 +132,7 @@ class BufferTransferService {
 
   std::mutex buffer_req_mutex_;
   std::queue<std::pair<ChannelPtr, BufferReq>> buffer_req_queue_;
+  std::unordered_map<const CommChannel *, size_t> channel_pending_reqs_;
   std::condition_variable buffer_req_cv_;
 
   std::mutex buffer_resp_mutex_;
@@ -139,6 +153,8 @@ class BufferTransferService {
     std::vector<uintptr_t> src_addrs;
     std::vector<size_t> buffer_lens;
     uint64_t total_buffer_len{0U};
+    bool resp_queued{false};
+    bool copy_in_progress{false};
   };
 
   std::mutex req_id_mutex_;
@@ -147,8 +163,10 @@ class BufferTransferService {
   std::condition_variable req_id_cv_;
   std::atomic<uint64_t> next_req_id_{0};
 
-  std::mutex buff_idle_mutex_;
-  std::mutex server_buff_idle_mutex_;
+  mutable std::mutex buff_idle_mutex_;
+  mutable std::mutex server_buff_idle_mutex_;
+  std::condition_variable buff_idle_cv_;
+  std::condition_variable server_buff_idle_cv_;
   std::vector<std::map<void *, bool>> buff_addr_idles_;
 
   std::map<TransferType, TransferType> reverse_transfer_type_;

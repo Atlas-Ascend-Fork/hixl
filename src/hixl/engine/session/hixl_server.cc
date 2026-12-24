@@ -26,6 +26,44 @@
 namespace hixl {
 namespace {
 constexpr uint32_t kDefaultBackLog = 1024U;
+constexpr size_t kMaxNotifyJsonLen = 16U * 1024U;
+constexpr size_t kMaxNotifyJsonDepth = 16U;
+
+bool ValidateJsonNestingDepth(const char *msg, uint64_t msg_len, size_t max_depth, size_t &actual_depth) {
+  size_t depth = 0U;
+  actual_depth = 0U;
+  bool in_string = false;
+  bool escaped = false;
+  for (uint64_t i = 0U; i < msg_len; ++i) {
+    const char ch = msg[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (ch == '"') {
+      in_string = true;
+    } else if (ch == '{' || ch == '[') {
+      ++depth;
+      if (depth > actual_depth) {
+        actual_depth = depth;
+      }
+      if (depth > max_depth) {
+        return false;
+      }
+    } else if (ch == '}' || ch == ']') {
+      if (depth > 0U) {
+        --depth;
+      }
+    }
+  }
+  return true;
+}
 
 Status SerializeMemInfoList(const std::vector<MemInfo> &list, std::string &msg_str) {
   nlohmann::json j = nlohmann::json::array();
@@ -45,12 +83,24 @@ Status SerializeMemInfoList(const std::vector<MemInfo> &list, std::string &msg_s
   return SUCCESS;
 }
 
-NotifyMsg ParseNotifyMsg(const char *msg, uint64_t msg_len) {
-  NotifyMsg notify_msg;
-  auto j = nlohmann::json::parse(std::string(msg, msg_len));
-  j.at("name").get_to(notify_msg.name);
-  j.at("notify_msg").get_to(notify_msg.notify_msg);
-  return notify_msg;
+Status ParseNotifyMsg(const char *msg, uint64_t msg_len, NotifyMsg &notify_msg) {
+  HIXL_CHK_BOOL_RET_STATUS(msg != nullptr, PARAM_INVALID, "Invalid NotifyMsg json buffer: msg is nullptr");
+  HIXL_CHK_BOOL_RET_STATUS(msg_len > 0U && msg_len <= kMaxNotifyJsonLen, PARAM_INVALID,
+                           "Invalid NotifyMsg json length:%lu B, expected in (0, %zu] B", msg_len, kMaxNotifyJsonLen);
+  size_t actual_depth = 0U;
+  HIXL_CHK_BOOL_RET_STATUS(ValidateJsonNestingDepth(msg, msg_len, kMaxNotifyJsonDepth, actual_depth), PARAM_INVALID,
+                           "NotifyMsg json nesting depth:%zu exceeds max:%zu", actual_depth, kMaxNotifyJsonDepth);
+  try {
+    auto j = nlohmann::json::parse(msg, msg + msg_len);
+    HIXL_CHK_BOOL_RET_STATUS(j.is_object(), PARAM_INVALID, "NotifyMsg json root must be an object, actual type:%s",
+                             j.type_name());
+    j.at("name").get_to(notify_msg.name);
+    j.at("notify_msg").get_to(notify_msg.notify_msg);
+  } catch (const nlohmann::json::exception &e) {
+    HIXL_LOGE(PARAM_INVALID, "Failed to parse NotifyMsg, exception:%s", e.what());
+    return PARAM_INVALID;
+  }
+  return SUCCESS;
 }
 
 std::string SerializeNotifyAck(Status result) {
@@ -302,12 +352,7 @@ Status HixlServer::RegisterNotifyHandlers() {
 
 Status HixlServer::ProcessNotifyMsg(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {
   NotifyMsg notify_msg{};
-  try {
-    notify_msg = ParseNotifyMsg(msg, msg_len);
-  } catch (const nlohmann::json::exception &e) {
-    HIXL_LOGE(PARAM_INVALID, "Failed to parse NotifyMsg, exception:%s", e.what());
-    return PARAM_INVALID;
-  }
+  HIXL_CHK_STATUS_RET(ParseNotifyMsg(msg, msg_len, notify_msg), "Failed to parse NotifyMsg");
   NotifyEnqueueRecord record;
   const Status result = EnqueueNotify(notify_messages_, notify_mutex_, notify_enqueue_seq_, notify_msg, record);
   const Status send_ret = SendNotifyAck(connection, result);

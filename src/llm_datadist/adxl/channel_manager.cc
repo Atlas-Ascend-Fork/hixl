@@ -34,7 +34,17 @@ const size_t kRecvChunkSize = 4096;
 constexpr size_t kMaxControlMsgBodySizeInBytes = 4U * 1024U * 1024U;
 constexpr int32_t kEpollWaitTimeInMillis = 1000;
 constexpr size_t kMaxNotifyStorageSize = 4096;
+constexpr size_t kMaxNotifyNameLen = 1024U;
+constexpr size_t kMaxNotifyMsgLen = 1024U;
+constexpr size_t kMaxNotifyJsonLen = 16U * 1024U;
+constexpr size_t kMaxPendingAckPerChannel = kMaxNotifyStorageSize;
 Status kNoNeedRetry = 1U;
+
+void NotifyUnderLock(std::mutex &mtx, std::condition_variable &cv) {
+  std::unique_lock<std::mutex> lock(mtx);
+  lock.unlock();
+  cv.notify_all();
+}
 
 Status ValidateProtocolHeader(const ProtocolHeader &header, const std::string &channel_id) {
   ADXL_CHK_BOOL_RET_STATUS(header.magic == kMagicNumber, FAILED, "Invalid magic number received on channel:%s.",
@@ -443,8 +453,11 @@ Status ChannelManager::HandleHeartBeatMessage(const ChannelPtr &channel) const {
 }
 
 Status ChannelManager::HandleBufferReqMessage(const ChannelPtr &channel, const std::string &msg_str) const {
+  ADXL_CHK_BOOL_RET_STATUS(channel->GetChannelType() == ChannelType::kServer, PARAM_INVALID,
+                           "Reject kBufferReq on non-server channel:%s, type:%d.", channel->GetChannelId().c_str(),
+                           static_cast<int32_t>(channel->GetChannelType()));
   BufferReq buffer_req{};
-  ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.c_str(), buffer_req),
+  ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.data(), msg_str.size(), buffer_req),
                       "Failed to deserialize buffer req msg");
   LLMLOGI("Recv buffer req for channel:%s", channel->GetChannelId().c_str());
   if (buffer_transfer_service_ != nullptr) {
@@ -454,8 +467,11 @@ Status ChannelManager::HandleBufferReqMessage(const ChannelPtr &channel, const s
 }
 
 Status ChannelManager::HandleBufferRespMessage(const ChannelPtr &channel, const std::string &msg_str) const {
+  ADXL_CHK_BOOL_RET_STATUS(channel->GetChannelType() == ChannelType::kClient, PARAM_INVALID,
+                           "Reject kBufferResp on non-client channel:%s, type:%d.", channel->GetChannelId().c_str(),
+                           static_cast<int32_t>(channel->GetChannelType()));
   BufferResp buffer_resp{};
-  ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.c_str(), buffer_resp),
+  ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.data(), msg_str.size(), buffer_resp),
                       "Failed to deserialize buffer resp msg");
   LLMLOGI("Recv buffer resp for channel:%s", channel->GetChannelId().c_str());
   if (buffer_transfer_service_ != nullptr) {
@@ -523,29 +539,49 @@ Status ChannelManager::HandleRequestDisconnectMessage(const ChannelPtr &channel,
 }
 
 Status ChannelManager::HandleNotifyMessage(const ChannelPtr &channel, const std::string &msg_str) const {
+  ADXL_CHK_BOOL_RET_STATUS(channel->GetChannelType() == ChannelType::kServer, PARAM_INVALID,
+                           "Reject kNotify on non-server channel:%s, type:%d.", channel->GetChannelId().c_str(),
+                           static_cast<int32_t>(channel->GetChannelType()));
+  ADXL_CHK_BOOL_RET_STATUS(!channel->IsFinalized() && !channel->IsPeerDisconnected(), FAILED,
+                           "Reject kNotify on unavailable channel:%s, finalized:%d, peer_disconnected:%d.",
+                           channel->GetChannelId().c_str(), static_cast<int32_t>(channel->IsFinalized()),
+                           static_cast<int32_t>(channel->IsPeerDisconnected()));
+  ADXL_CHK_BOOL_RET_STATUS(msg_str.size() <= kMaxNotifyJsonLen, PARAM_INVALID,
+                           "Notify json payload too large, size:%zu B, max:%zu B on channel:%s.", msg_str.size(),
+                           kMaxNotifyJsonLen, channel->GetChannelId().c_str());
   NotifyMsg notify_msg{};
-  ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.c_str(), notify_msg), "Failed to deserialize notify msg");
+  ADXL_CHK_STATUS_RET(ControlMsgHandler::Deserialize(msg_str.data(), msg_str.size(), notify_msg),
+                      "Failed to deserialize notify msg");
+  ADXL_CHK_BOOL_RET_STATUS(notify_msg.name.size() <= kMaxNotifyNameLen, PARAM_INVALID,
+                           "Notify name length invalid, size:%zu B, max:%zu B on channel:%s.", notify_msg.name.size(),
+                           kMaxNotifyNameLen, channel->GetChannelId().c_str());
+  ADXL_CHK_BOOL_RET_STATUS(notify_msg.notify_msg.size() <= kMaxNotifyMsgLen, PARAM_INVALID,
+                           "Notify message too long, size:%zu B, max:%zu B on channel:%s.",
+                           notify_msg.notify_msg.size(), kMaxNotifyMsgLen, channel->GetChannelId().c_str());
   const uint64_t req_id = notify_msg.req_id;
   LLMLOGI("Recv notify msg from channel:%s, req_id:%lu, name:%s, msg:%s", channel->GetChannelId().c_str(), req_id,
           notify_msg.name.c_str(), notify_msg.notify_msg.c_str());
+  AckMsg ack_msg{channel, req_id};
   {
-    std::lock_guard<std::mutex> lock(channel->notify_message_mutex_);
+    // Lock order: notify_message_mutex_ -> ack_queue_mutex_. Enforce per-channel quotas so one slow peer
+    // that stops reading ACKs cannot impact healthy channels across a large cluster.
+    std::lock_guard<std::mutex> notify_lock(channel->notify_message_mutex_);
     ADXL_CHK_BOOL_RET_STATUS(channel->notify_messages_.size() < kMaxNotifyStorageSize, FAILED,
                              "Notify storage limit exceeded for channel:%s. Current count:%zu, limit:%zu. "
                              "Please call get notify to consume pending notify messages.",
                              channel->GetChannelId().c_str(), channel->notify_messages_.size(), kMaxNotifyStorageSize);
+    ADXL_CHK_BOOL_RET_STATUS(channel->TryAcquirePendingAck(kMaxPendingAckPerChannel), RESOURCE_EXHAUSTED,
+                             "Pending notify ack limit exceeded for channel:%s. Current count:%zu, limit:%zu.",
+                             channel->GetChannelId().c_str(), channel->GetPendingAckCount(), kMaxPendingAckPerChannel);
+    LLM_DISMISSABLE_GUARD(release_ack_quota, ([&channel]() { channel->ReleasePendingAck(); }));
+    {
+      std::lock_guard<std::mutex> ack_lock(ack_queue_mutex_);
+      ack_queue_.push(std::move(ack_msg));
+    }
     channel->notify_messages_.push_back(std::move(notify_msg));
+    LLM_DISMISS_GUARD(release_ack_quota);
   }
-
-  AckMsg ack_msg;
-  ack_msg.channel = channel;
-  ack_msg.req_id = req_id;
-
-  {
-    std::lock_guard<std::mutex> lock(ack_queue_mutex_);
-    ack_queue_.push(std::move(ack_msg));
-    ack_queue_cv_.notify_one();
-  }
+  ack_queue_cv_.notify_one();
 
   return SUCCESS;
 }
@@ -612,8 +648,8 @@ Status ChannelManager::HandleDisconnectRespMessage(const ChannelPtr &channel, co
 
 Status ChannelManager::Finalize() {
   stop_signal_.store(true);
-  cv_.notify_all();
-  ack_queue_cv_.notify_all();
+  NotifyUnderLock(cv_mutex_, cv_);
+  NotifyUnderLock(ack_queue_mutex_, ack_queue_cv_);
 
   if (heartbeat_sender_.joinable()) {
     heartbeat_sender_.join();
@@ -623,6 +659,15 @@ Status ChannelManager::Finalize() {
   }
   if (ack_processor_.joinable()) {
     ack_processor_.join();
+  }
+  {
+    std::lock_guard<std::mutex> lock(ack_queue_mutex_);
+    while (!ack_queue_.empty()) {
+      if (ack_queue_.front().channel != nullptr) {
+        ack_queue_.front().channel->ReleasePendingAck();
+      }
+      ack_queue_.pop();
+    }
   }
 
   for (const auto &channel : GetAllServerChannel()) {
@@ -789,12 +834,19 @@ void ChannelManager::ProcessAckMessages() {
       std::unique_lock<std::mutex> lock(ack_queue_mutex_);
       ack_queue_cv_.wait(lock, [this] { return !ack_queue_.empty() || stop_signal_.load(); });
 
-      if (stop_signal_.load() && ack_queue_.empty()) {
+      if (stop_signal_.load()) {
         break;
       }
 
       ack_msg = std::move(ack_queue_.front());
       ack_queue_.pop();
+    }
+    if (ack_msg.channel == nullptr) {
+      continue;
+    }
+    ack_msg.channel->ReleasePendingAck();
+    if (ack_msg.channel->IsFinalized() || ack_msg.channel->IsPeerDisconnected()) {
+      continue;
     }
     NotifyAck notify_ack;
     notify_ack.req_id = ack_msg.req_id;
@@ -802,7 +854,10 @@ void ChannelManager::ProcessAckMessages() {
       return ControlMsgHandler::SendMsg(connection, ControlMsgType::kNotifyAck, notify_ack, kSendMsgTimeout);
     });
     if (ret != SUCCESS) {
-      LLMLOGW("Failed to send notify ack, req_id: %lu", notify_ack.req_id);
+      LLMLOGW("Failed to send notify ack on channel:%s, req_id:%lu, tearing down stalled channel.",
+              ack_msg.channel->GetChannelId().c_str(), notify_ack.req_id);
+      ack_msg.channel->MarkPeerDisconnected();
+      (void)DestroyChannel(ack_msg.channel->GetChannelType(), ack_msg.channel->GetChannelId());
     }
   }
 }

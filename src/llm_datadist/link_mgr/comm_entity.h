@@ -28,6 +28,7 @@
 #include "utils/cache_access_table.h"
 
 namespace llm {
+class TransferEngine;
 struct EntityInfo {
   void *local_req_flag_ptr;
   void *local_req_ptr;
@@ -59,7 +60,7 @@ class RegBufferPool {
  public:
   RegBufferPool(uint64_t capacity, bool is_host);
   ~RegBufferPool();
-  ge::Status Initialize();
+  ge::Status Initialize(TransferEngine *transfer_engine = nullptr);
   void Finalize();
   ge::Status Alloc(void *&buffer);
   void Free(void *buffer);
@@ -140,7 +141,7 @@ class CommEntity {
  public:
   CommEntity(uint64_t comm_id, uint64_t cluster_id, uint32_t rank_id, uint64_t local_cluster_id,
              uint32_t local_rank_id);
-  ge::Status Initialize(bool remote_cache_accessible);
+  ge::Status Initialize(bool remote_cache_accessible, TransferEngine *transfer_engine = nullptr);
   virtual ge::Status Finalize(bool force = false);
   virtual ~CommEntity();
   void ClearReqFlag() const;

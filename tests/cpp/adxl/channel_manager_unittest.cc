@@ -133,7 +133,10 @@ class ChannelManagerTlsTest : public ChannelManagerUnitTest {
   }
 
   void SendLargeNotify(const hixl::CtrlMsgPluginPtr &client_connection) {
-    const std::string body = CreateNotifyMsgStr(1U, "name", std::string(8192, 'x'));
+    std::string body = CreateNotifyMsgStr(1U, "name", std::string(1024, 'x'));
+    // Pad with legal JSON whitespace so one TLS frame still exceeds 8KB (3x 4KB reads) while
+    // keeping notify_msg within the 1024-byte field limit.
+    body.append(7200U, ' ');
     const ControlMsgType type = ControlMsgType::kNotify;
     const ProtocolHeader header{kMagicNumber, sizeof(type) + body.size()};
     std::string wire(sizeof(header) + sizeof(type) + body.size(), '\0');
@@ -168,7 +171,7 @@ TEST_F(ChannelManagerTlsTest, EventLoopConsumesPendingWithoutAnotherKernelEvent)
   EXPECT_TRUE(channel->notify_messages_.empty());
   EXPECT_EQ(manager_.HandleEpoolEvents(), SUCCESS);
   ASSERT_EQ(channel->notify_messages_.size(), 1U);
-  EXPECT_EQ(channel->notify_messages_[0].notify_msg, std::string(8192, 'x'));
+  EXPECT_EQ(channel->notify_messages_[0].notify_msg, std::string(1024, 'x'));
   EXPECT_FALSE(channel->Connection()->HasPending());
   EXPECT_EQ(channel->bytes_received_, 0U);
 }
@@ -361,6 +364,61 @@ TEST_F(ChannelManagerUnitTest, HandleNotifyMessage_WhenStorageLimitExceeded_Retu
   // Attempt to add one more notify message
   EXPECT_EQ(manager_.HandleNotifyMessage(channel, CreateNotifyMsgStr(kMaxNotifyStorageSize)), FAILED);
   EXPECT_EQ(channel->notify_messages_.size(), kMaxNotifyStorageSize);
+}
+
+TEST_F(ChannelManagerUnitTest, HandleNotifyMessage_RejectsOversizedNameOrMessage) {
+  ChannelInfo channel_info{};
+  channel_info.channel_type = ChannelType::kServer;
+  channel_info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(channel_info);
+
+  EXPECT_EQ(manager_.HandleNotifyMessage(channel, CreateNotifyMsgStr(1U, std::string(1025U, 'n'), "ok")),
+            PARAM_INVALID);
+  EXPECT_EQ(manager_.HandleNotifyMessage(channel, CreateNotifyMsgStr(2U, "ok", std::string(1025U, 'm'))),
+            PARAM_INVALID);
+  EXPECT_TRUE(channel->notify_messages_.empty());
+  EXPECT_TRUE(manager_.ack_queue_.empty());
+}
+
+TEST_F(ChannelManagerUnitTest, HandleNotifyMessage_EnforcesPerChannelPendingAckLimitWithoutBlockingHealthyChannel) {
+  ChannelInfo slow_info{};
+  slow_info.channel_type = ChannelType::kServer;
+  slow_info.channel_id = "slow_channel";
+  auto slow_channel = std::make_shared<CommChannel>(slow_info);
+
+  ChannelInfo healthy_info{};
+  healthy_info.channel_type = ChannelType::kServer;
+  healthy_info.channel_id = "healthy_channel";
+  auto healthy_channel = std::make_shared<CommChannel>(healthy_info);
+
+  slow_channel->pending_ack_count_.store(kMaxNotifyStorageSize, std::memory_order_release);
+  EXPECT_EQ(manager_.HandleNotifyMessage(slow_channel, CreateNotifyMsgStr(9999U)), RESOURCE_EXHAUSTED);
+  EXPECT_TRUE(slow_channel->notify_messages_.empty());
+
+  // A healthy channel is unaffected by another channel saturating its per-channel pending ACK quota.
+  EXPECT_EQ(manager_.HandleNotifyMessage(healthy_channel, CreateNotifyMsgStr(1U)), SUCCESS);
+  EXPECT_EQ(healthy_channel->notify_messages_.size(), 1U);
+  EXPECT_EQ(healthy_channel->GetPendingAckCount(), 1U);
+}
+
+TEST_F(ChannelManagerUnitTest, RejectsWrongDirectionBufferAndNotifyMessagesAndDeepJson) {
+  ChannelInfo client_info{};
+  client_info.channel_type = ChannelType::kClient;
+  client_info.channel_id = "client_chan";
+  auto client_channel = std::make_shared<CommChannel>(client_info);
+
+  ChannelInfo server_info{};
+  server_info.channel_type = ChannelType::kServer;
+  server_info.channel_id = "server_chan";
+  auto server_channel = std::make_shared<CommChannel>(server_info);
+
+  EXPECT_EQ(manager_.HandleBufferReqMessage(client_channel, "{}"), PARAM_INVALID);
+  EXPECT_EQ(manager_.HandleNotifyMessage(client_channel, CreateNotifyMsgStr(1U)), PARAM_INVALID);
+  EXPECT_EQ(manager_.HandleBufferRespMessage(server_channel, "{}"), PARAM_INVALID);
+
+  const std::string deep_json = std::string(64U, '[') + std::string(64U, ']');
+  EXPECT_EQ(manager_.HandleNotifyMessage(server_channel, deep_json), PARAM_INVALID);
+  EXPECT_EQ(manager_.HandleBufferReqMessage(server_channel, deep_json), PARAM_INVALID);
 }
 
 // Helper function to create RequestDisconnectMsg string

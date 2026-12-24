@@ -44,7 +44,7 @@ std::mutex g_mutex_;
 RegBufferPool::RegBufferPool(uint64_t capacity, bool is_host)
     : capacity_(capacity), is_host_(is_host), buffer_(nullptr), handle_(nullptr) {}
 
-ge::Status RegBufferPool::Initialize() {
+ge::Status RegBufferPool::Initialize(TransferEngine *transfer_engine) {
   uint64_t buffer_size = kDefaultMsgBufferSize * capacity_;
   if (is_host_) {
     LLM_CHK_ACL_RET(aclrtMallocHost(&buffer_, buffer_size));
@@ -62,7 +62,7 @@ ge::Status RegBufferPool::Initialize() {
                           buffer_ = nullptr;
                         }));
   auto type = is_host_ ? CommMemType::COMM_MEM_TYPE_HOST : CommMemType::COMM_MEM_TYPE_DEVICE;
-  LLM_CHK_STATUS_RET(GlobalMemManager::GetInstance().RegisterMem(buffer_, buffer_size, type, handle_),
+  LLM_CHK_STATUS_RET(GlobalMemManager::GetInstance().RegisterMem(buffer_, buffer_size, type, handle_, transfer_engine),
                      "Failed to register buffer pool addr.");
   LLM_DISMISS_GUARD(fail_guard);
 
@@ -279,9 +279,9 @@ CommEntity::CommEntity(uint64_t comm_id, uint64_t cluster_id, uint32_t rank_id, 
   desc_ = ss.str();
 }
 
-ge::Status CommEntity::Initialize(bool remote_cache_accessible) {
+ge::Status CommEntity::Initialize(bool remote_cache_accessible, TransferEngine *transfer_engine) {
   LLMLOGI("comm entity init begin, remote_cache_accessible:%d", static_cast<int32_t>(remote_cache_accessible));
-  LLM_CHK_STATUS_RET(cache_access_table_.Initialize(remote_cache_accessible));
+  LLM_CHK_STATUS_RET(cache_access_table_.Initialize(remote_cache_accessible, transfer_engine));
   LLM_ASSERT_RT_OK(aclrtCreateStreamWithConfig(&stream_, 0, ACL_STREAM_FAST_LAUNCH | ACL_STREAM_FAST_SYNC));
   LLMLOGI("Entity:%s initialize success, stream:%p, remote_cache_accessible:%d", desc_.c_str(), stream_,
           static_cast<int32_t>(remote_cache_accessible));

@@ -81,6 +81,18 @@ inline ge::Status CheckD2hDstBufferSize(uint64_t dst_buffer_size) {
   return ge::SUCCESS;
 }
 
+// D2H 服务端把非 0 的 block_size 收窄到 uint32_t 成员 block_size_ 并用作除数；
+// 超过 UINT32_MAX 会截断（如 2^32 截断为 0 触发除零）。0 表示对端为连续内存，由本地常量替代。
+inline ge::Status CheckD2hBlockSize(uint64_t request_block_size) {
+  return request_block_size <= UINT32_MAX ? ge::SUCCESS : ge::LLM_PARAM_INVALID;
+}
+
+// D2H 服务端将 pull_size 转成 int64_t 存入 tensor_size_，超过 INT64_MAX 会回绕为负值，
+// 进而绕过 std::min(tensor_size_, stride) 并在任务生成时触发极大无符号 vector 分配。
+inline ge::Status CheckD2hPullSize(uint64_t pull_size) {
+  return pull_size <= static_cast<uint64_t>(INT64_MAX) ? ge::SUCCESS : ge::LLM_PARAM_INVALID;
+}
+
 // D2D 用 block_size 做整除/取模来推算传输块数；取 0 会触发除零（SIGFPE，整个进程退出）。
 // 对端可以用 request.block_size = 0 选中"回落到本端 cache stride"的分支，因此两边都要非 0。
 inline ge::Status CheckD2dBlockSize(uint64_t request_block_size, uint64_t cache_stride) {

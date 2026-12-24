@@ -920,3 +920,81 @@ TEST(LinkMsgHandlerSecurityTest, PartialControlFrameDoesNotBlockOtherConnections
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stop_began).count();
   EXPECT_LT(stop_ms, 1000);
 }
+
+TEST_F(MsgHandlerPluginTest, InflightConnectionSlotLimitPausesAcceptWithoutClosingBacklog) {
+  EXPECT_EQ(llm::kServerReadTimeoutMs, 10000);
+  llm::MsgHandlerPlugin plugin;
+  plugin.listener_running_.store(true, std::memory_order_release);
+  plugin.inflight_connections_.store(128U, std::memory_order_release);
+  EXPECT_FALSE(plugin.TryAcquireInflightSlot());
+  // DoAccept must pause before calling listener_connection_->Accept() when at capacity.
+  EXPECT_EQ(plugin.DoAccept(), ge::SUCCESS);
+  plugin.ReleaseInflightSlot();
+  EXPECT_TRUE(plugin.TryAcquireInflightSlot());
+  EXPECT_FALSE(plugin.TryAcquireInflightSlot());
+  plugin.listener_running_.store(false, std::memory_order_release);
+}
+
+TEST(LinkMsgHandlerSecurityTest, ValidateConnectRequestOwnerRejectsFsmInitStateAndNegativeTimeout) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kInitClusterId = 951U;
+  auto init_entity = llm::MakeShared<llm::CommEntity>(UINT64_MAX, kInitClusterId, 1U, 0U, 0U);
+  ASSERT_NE(init_entity, nullptr);
+  ASSERT_EQ(init_entity->GetCurState(), llm::FsmState::FSM_INIT_STATE);
+  ASSERT_EQ(entity_mgr.AddEntity(kInitClusterId, init_entity), ge::SUCCESS);
+  EXPECT_EQ(entity_mgr.GetEntityByRemoteClusterId(kInitClusterId), nullptr);
+  EXPECT_EQ(entity_mgr.FindActiveEntityByRemoteClusterId(kInitClusterId), init_entity);
+
+  llm::LinkMsgHandler handler(0U, 0, &entity_mgr, nullptr);
+  llm::LLMExchangeInfo non_force{};
+  non_force.cluster_id = kInitClusterId;
+  non_force.force_link = false;
+  EXPECT_EQ(handler.ValidateConnectRequestOwner(non_force, ""), ge::LLM_ALREADY_LINK);
+
+  llm::LLMExchangeInfo force_req{};
+  force_req.cluster_id = kInitClusterId;
+  force_req.force_link = true;
+  EXPECT_EQ(handler.ValidateConnectRequestOwner(force_req, ""), ge::LLM_PARAM_INVALID);
+
+  llm::EntityMemInfoPtr mem_info = nullptr;
+  EXPECT_EQ(handler.ExchangeInfoProcess(force_req, -1, false, "", mem_info), ge::LLM_PARAM_INVALID);
+
+  llm::ClusterInfo cluster{};
+  cluster.remote_cluster_id = kInitClusterId;
+  cluster.remote_ip_infos.push_back({0x0100007FU, 28951});
+  EXPECT_EQ(handler.LinkCluster(cluster, -1), ge::LLM_PARAM_INVALID);
+}
+
+TEST(LinkMsgHandlerSecurityTest, LinkingGuardSerializesSameDirectionAndProtectsInflightClientEntity) {
+  ASSERT_EQ(hixl::TlsManager::GetInstance().Initialize({}), hixl::SUCCESS);
+  HIXL_MAKE_GUARD(finalize_tls, ([]() { hixl::TlsManager::GetInstance().Finalize(); }));
+
+  llm::CommEntityManager entity_mgr;
+  constexpr uint64_t kLocalClusterId = 10U;
+  constexpr uint64_t kRemoteClusterId = 20U;
+  llm::LinkMsgHandler handler(kLocalClusterId, 0, &entity_mgr, nullptr);
+
+  // Same-direction concurrent connects for the same peer are serialized, while opposite directions
+  // (simultaneous bidirectional link_clusters and self-link) are allowed when no entity is hijacked.
+  ASSERT_TRUE(handler.TryBeginClientClusterLink(kRemoteClusterId));
+  EXPECT_FALSE(handler.TryBeginClientClusterLink(kRemoteClusterId));
+  EXPECT_TRUE(handler.TryBeginServerClusterLink(kRemoteClusterId));
+  EXPECT_FALSE(handler.TryBeginServerClusterLink(kRemoteClusterId));
+
+  // While a client link is in flight (e.g. between AddEntity and StoreClientControlConnection),
+  // ValidateConnectRequestOwner must reject force_link replacement of the newly added entity.
+  const auto entity = AddIdleEntity(entity_mgr, kRemoteClusterId);
+  ASSERT_NE(entity, nullptr);
+  llm::LLMExchangeInfo force_req{};
+  force_req.cluster_id = kRemoteClusterId;
+  force_req.force_link = true;
+  EXPECT_EQ(handler.ValidateConnectRequestOwner(force_req, ""), ge::LLM_PARAM_INVALID);
+
+  handler.EndServerClusterLink(kRemoteClusterId);
+  handler.EndClientClusterLink(kRemoteClusterId);
+  // Once no client link is in flight and no control connection is live, stale recovery is allowed.
+  EXPECT_EQ(handler.ValidateConnectRequestOwner(force_req, ""), ge::SUCCESS);
+}

@@ -43,7 +43,7 @@ ge::Status LLMDataDistV2::DoInnerInitialize(int32_t device_id, bool remote_cache
                           comm_entity_manager_->Finalize();
                           comm_mem_manager_->Finalize();
                           data_cache_engine_->Finalize();
-                          GlobalMemManager::GetInstance().Finalize();
+                          GlobalMemManager::GetInstance().Finalize(transfer_engine_.get());
                         }));
   LLM_CHK_ACL_RET(aclrtCreateContext(&aclrt_context_, device_id));
   LLMEVENT("Switch new aclrt ctx:%p, device_id:%d", aclrt_context_, device_id_);
@@ -52,7 +52,7 @@ ge::Status LLMDataDistV2::DoInnerInitialize(int32_t device_id, bool remote_cache
   LLM_CHK_STATUS_RET(comm_mem_manager_->Initialize(transfer_engine_.get()), "CommMemManager initialize failed.");
   LLM_CHK_STATUS_RET(transfer_engine_->Initialize(options), "Transfer engine initialize failed.");
   LLM_CHK_STATUS_RET(data_cache_engine_->Initialize(options), "DataCacheEngine initialize failed.");
-  LLM_CHK_STATUS_RET(comm_entity_manager_->Initialize(!remote_cache_accessible),
+  LLM_CHK_STATUS_RET(comm_entity_manager_->Initialize(!remote_cache_accessible, transfer_engine_.get()),
                      "CommEntityManager initialize failed.");
 
   {
@@ -119,7 +119,7 @@ void LLMDataDistV2::DoInnerFinalize() {
     comm_entity_manager_->Finalize();
     comm_mem_manager_->Finalize();
     data_cache_engine_->Finalize();
-    GlobalMemManager::GetInstance().Finalize();
+    GlobalMemManager::GetInstance().Finalize(transfer_engine_.get());
     transfer_engine_->Finalize();
 
     // The statistic timer and CommStatisticManager are shared by all instances; only the last one tears them

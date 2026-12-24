@@ -284,23 +284,32 @@ void D2HDataTransferJob::PrintTasks(const std::vector<TransferBlocksTask> &tasks
 }
 
 ge::Status D2HDataTransferJob::ResolveBlockSize(const TransferCacheReq &request, const CacheEntry &cache_entry) {
+  LLM_CHK_BOOL_RET_STATUS(transfer_request_validation::CheckD2hPullSize(request.pull_size) == ge::SUCCESS,
+                          ge::LLM_PARAM_INVALID, "request pull_size:%lu B exceeds INT64_MAX B", request.pull_size);
   tensor_size_ = static_cast<int64_t>(request.pull_size);
-  if (request.block_size != 0) {
+  if (request.block_size != 0U) {
     // dst is blocks
-    block_size_ = request.block_size;
-    if (cache_entry.num_blocks != 0) {
+    LLM_CHK_BOOL_RET_STATUS(transfer_request_validation::CheckD2hBlockSize(request.block_size) == ge::SUCCESS,
+                            ge::LLM_PARAM_INVALID, "request block_size:%lu B exceeds UINT32_MAX B", request.block_size);
+    block_size_ = static_cast<uint32_t>(request.block_size);
+    if (cache_entry.num_blocks != 0U) {
       // blocks to blocks, check block size
       LLM_CHK_BOOL_RET_STATUS(request.block_size == cache_entry.stride, ge::LLM_PARAM_INVALID,
                               "block size mismatches, in req = %lu B, local = %lu B", request.block_size,
                               cache_entry.stride);
     } else {
       // cont. to blocks
+      LLM_CHK_BOOL_RET_STATUS(cache_entry.stride <= static_cast<uint64_t>(INT64_MAX), ge::LLM_PARAM_INVALID,
+                              "cache stride:%lu B exceeds INT64_MAX B", cache_entry.stride);
       tensor_size_ = std::min(tensor_size_, static_cast<int64_t>(cache_entry.stride));
+      LLM_CHK_BOOL_RET_STATUS(tensor_size_ > 0, ge::LLM_PARAM_INVALID, "request tensor size <= 0 B, size:%ld B",
+                              tensor_size_);
     }
   } else {
     // dst is cont.
-    LLM_CHK_BOOL_RET_STATUS(tensor_size_ > 0, ge::LLM_PARAM_INVALID, "request tensor size == 0");
-    LLM_CHK_BOOL_RET_STATUS(cache_entry.num_blocks == 0, ge::LLM_PARAM_INVALID,
+    LLM_CHK_BOOL_RET_STATUS(tensor_size_ > 0, ge::LLM_PARAM_INVALID, "request tensor size <= 0 B, size:%ld B",
+                            tensor_size_);
+    LLM_CHK_BOOL_RET_STATUS(cache_entry.num_blocks == 0U, ge::LLM_PARAM_INVALID,
                             "Blocks to continuous memory is not supported by D2H data transfer");
     // cont. to cont.
     block_size_ = kBlockSizeForContMem;
@@ -408,14 +417,20 @@ ge::Status DataTransferTaskGenerator::DoGenerateForLargeBlock(uint32_t block_siz
 
 ge::Status DataTransferTaskGenerator::GenerateTasks(int64_t tensor_size, uint32_t block_size,
                                                     std::vector<TransferBlocksTask> &tasks) {
-  auto block_num = tensor_size / block_size;
-  auto tail_block_size = tensor_size - block_size * block_num;
+  LLM_CHK_BOOL_RET_STATUS(tensor_size >= 0, ge::LLM_PARAM_INVALID, "Invalid tensor_size:%ld B, must be >= 0 B",
+                          tensor_size);
+  LLM_CHK_BOOL_RET_STATUS(block_size > 0U, ge::LLM_PARAM_INVALID, "Invalid block_size:%u B, must be > 0 B", block_size);
+  auto block_num = tensor_size / static_cast<int64_t>(block_size);
+  auto tail_block_size = tensor_size - static_cast<int64_t>(block_size) * block_num;
   if (tail_block_size > 0) {
     ++block_num;
   } else {
     tail_block_size = block_size;
   }
-  std::vector<uint64_t> block_indices(block_num);
+  LLM_CHK_BOOL_RET_STATUS(static_cast<uint64_t>(block_num) <= kMaxBlockNum, ge::LLM_PARAM_INVALID,
+                          "Computed block_num:%ld exceeds max:%zu, tensor_size:%ld B, block_size:%u B", block_num,
+                          kMaxBlockNum, tensor_size, block_size);
+  std::vector<uint64_t> block_indices(static_cast<size_t>(block_num));
   std::iota(block_indices.begin(), block_indices.end(), 0U);
   if (block_size > buffer_size_) {
     return DoGenerateForLargeBlock(block_size, static_cast<uint32_t>(tail_block_size),
@@ -430,6 +445,7 @@ ge::Status DataTransferTaskGenerator::GenerateTasks(uint32_t block_size, uint32_
                                                     const uint64_t *block_indices,
                                                     std::vector<TransferBlocksTask> &tasks,
                                                     const uint64_t *remote_block_indices) {
+  LLM_CHK_BOOL_RET_STATUS(block_size > 0U, ge::LLM_PARAM_INVALID, "Invalid block_size:%u B, must be > 0 B", block_size);
   LLMLOGD("GenerateTasks block_size:%u B, buffer_size:%u B", block_size, buffer_size_);
   if (block_size > buffer_size_) {
     return DoGenerateForLargeBlock(block_size, block_size, num_block_indices, block_indices, tasks);

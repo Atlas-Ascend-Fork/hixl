@@ -20,6 +20,7 @@
 #include <dirent.h>
 #include <gtest/gtest.h>
 #include <securec.h>
+#include "common/transfer_request_validation.h"
 #include "data_transfer/d2h_data_transfer_job.h"
 #include "data_transfer/data_transfer_client.h"
 #include "llm_datadist_v2.h"
@@ -218,6 +219,23 @@ TEST(DataTransferTaskGeneratorTest, LargeBlockPreservesTailRange) {
   EXPECT_EQ(transfer_spans[1].size, 4U);
   EXPECT_EQ(transfer_spans[2].tensor_offset, kBlockSize);
   EXPECT_EQ(transfer_spans[2].size, kBufferSize);
+}
+
+TEST(DataTransferTaskGeneratorTest, RejectsNegativeTensorSizeAndZeroBlockSize) {
+  DataTransferTaskGenerator generator(1U, 2U, 4096U);
+  std::vector<TransferBlocksTask> tasks;
+  EXPECT_EQ(generator.GenerateTasks(-1024, 512U, tasks), ge::LLM_PARAM_INVALID);
+  EXPECT_EQ(generator.GenerateTasks(1024, 0U, tasks), ge::LLM_PARAM_INVALID);
+  EXPECT_EQ(generator.GenerateTasks(static_cast<int64_t>(60 * 1024U) + 1, 1U, tasks), ge::LLM_PARAM_INVALID);
+  uint64_t block_index = 0U;
+  EXPECT_EQ(generator.GenerateTasks(0U, 1U, &block_index, tasks), ge::LLM_PARAM_INVALID);
+
+  EXPECT_EQ(transfer_request_validation::CheckD2hBlockSize(UINT32_MAX), ge::SUCCESS);
+  EXPECT_EQ(transfer_request_validation::CheckD2hBlockSize(static_cast<uint64_t>(UINT32_MAX) + 1ULL),
+            ge::LLM_PARAM_INVALID);
+  EXPECT_EQ(transfer_request_validation::CheckD2hPullSize(static_cast<uint64_t>(INT64_MAX)), ge::SUCCESS);
+  EXPECT_EQ(transfer_request_validation::CheckD2hPullSize(static_cast<uint64_t>(INT64_MAX) + 1ULL),
+            ge::LLM_PARAM_INVALID);
 }
 
 TEST_F(DataCacheEngineTest, CacheOps) {
