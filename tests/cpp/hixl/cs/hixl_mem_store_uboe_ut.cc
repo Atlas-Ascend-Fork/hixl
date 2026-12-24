@@ -8,6 +8,9 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 #include "gtest/gtest.h"
 #include "cs/resource/hixl_mem_store.h"
 #include "hixl/hixl_types.h"
@@ -32,10 +35,13 @@ TEST(HixlMemStoreUboeTest, RecordHostMemoryWithDeviceAddr) {
   EXPECT_EQ(store.RecordMemory(true, host_addr, kSize, true, dev_addr), SUCCESS);
   EXPECT_EQ(store.RecordMemory(false, client_addr, kSize, false, nullptr), SUCCESS);
 
-  // 验证 BatchConvertHostAddr 可以正确转换
+  // 验证 BatchValidateAndConvertIfNeeded 可以正确转换
   HixlOneSideOpDesc desc_list[] = {{host_addr, client_addr, kSize}};
-  EXPECT_EQ(store.BatchConvertHostAddr(1, desc_list), SUCCESS);
-  EXPECT_EQ(desc_list[0].remote_buf, dev_addr);
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, desc_list, converted, effective), SUCCESS);
+  ASSERT_NE(effective, nullptr);
+  EXPECT_EQ(effective[0].remote_buf, dev_addr);
 
   // 注销
   EXPECT_EQ(store.UnrecordMemory(true, host_addr), SUCCESS);
@@ -51,9 +57,11 @@ TEST(HixlMemStoreUboeTest, RecordMemoryWithNullptrDeviceAddr) {
   EXPECT_EQ(store.RecordMemory(true, host_addr, kSize, true, nullptr), SUCCESS);
   EXPECT_EQ(store.RecordMemory(false, client_addr, kSize, false, nullptr), SUCCESS);
 
-  // 验证 BatchConvertHostAddr 会检测到 nullptr register_dev_addr
+  // 验证 BatchValidateAndConvertIfNeeded 会检测到 nullptr register_dev_addr
   HixlOneSideOpDesc desc_list[] = {{host_addr, client_addr, kSize}};
-  EXPECT_EQ(store.BatchConvertHostAddr(1, desc_list), PARAM_INVALID);
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, desc_list, converted, effective), PARAM_INVALID);
 
   // 注销
   EXPECT_EQ(store.UnrecordMemory(true, host_addr), SUCCESS);
@@ -139,7 +147,7 @@ TEST(HixlMemStoreUboeTest, MultipleRegionsWithMixedDeviceAddr) {
   EXPECT_EQ(store.ValidateMemoryAccess(IntToPtr(150), kSize, client_addr), SUCCESS);
 }
 
-TEST(HixlMemStoreUboeTest, BatchConvertHostAddrSuccess) {
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededSuccess) {
   HixlMemStore store;
   void *host_addr1 = IntToPtr(100);
   void *host_addr2 = IntToPtr(200);
@@ -160,14 +168,17 @@ TEST(HixlMemStoreUboeTest, BatchConvertHostAddrSuccess) {
       {host_addr1, client_host1, kSize},
       {host_addr2, client_host2, kSize},
   };
-  EXPECT_EQ(store.BatchConvertHostAddr(2, desc_list), SUCCESS);
-  EXPECT_EQ(desc_list[0].remote_buf, dev_addr1);
-  EXPECT_EQ(desc_list[0].local_buf, client_dev1);
-  EXPECT_EQ(desc_list[1].remote_buf, dev_addr2);
-  EXPECT_EQ(desc_list[1].local_buf, client_dev2);
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(2, desc_list, converted, effective), SUCCESS);
+  ASSERT_EQ(effective, converted.data());
+  EXPECT_EQ(effective[0].remote_buf, dev_addr1);
+  EXPECT_EQ(effective[0].local_buf, client_dev1);
+  EXPECT_EQ(effective[1].remote_buf, dev_addr2);
+  EXPECT_EQ(effective[1].local_buf, client_dev2);
 }
 
-TEST(HixlMemStoreUboeTest, BatchConvertHostAddrWithOffset) {
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededWithOffset) {
   HixlMemStore store;
   void *host_base = IntToPtr(100);
   void *dev_base = IntToPtr(1000);
@@ -183,12 +194,15 @@ TEST(HixlMemStoreUboeTest, BatchConvertHostAddrWithOffset) {
   HixlOneSideOpDesc desc_list[] = {
       {host_offset, client_offset, 50},
   };
-  EXPECT_EQ(store.BatchConvertHostAddr(1, desc_list), SUCCESS);
-  EXPECT_EQ(desc_list[0].remote_buf, IntToPtr(1050));
-  EXPECT_EQ(desc_list[0].local_buf, IntToPtr(2050));
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, desc_list, converted, effective), SUCCESS);
+  ASSERT_EQ(effective, converted.data());
+  EXPECT_EQ(effective[0].remote_buf, IntToPtr(1050));
+  EXPECT_EQ(effective[0].local_buf, IntToPtr(2050));
 }
 
-TEST(HixlMemStoreUboeTest, BatchConvertHostAddrDeviceMemUnchanged) {
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededDeviceMemUnchanged) {
   HixlMemStore store;
   void *dev_addr = IntToPtr(100);
   void *client_dev_addr = IntToPtr(200);
@@ -200,33 +214,40 @@ TEST(HixlMemStoreUboeTest, BatchConvertHostAddrDeviceMemUnchanged) {
   HixlOneSideOpDesc desc_list[] = {
       {dev_addr, client_dev_addr, kSize},
   };
-  EXPECT_EQ(store.BatchConvertHostAddr(1, desc_list), SUCCESS);
-  EXPECT_EQ(desc_list[0].remote_buf, dev_addr);
-  EXPECT_EQ(desc_list[0].local_buf, client_dev_addr);
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, desc_list, converted, effective), SUCCESS);
+  EXPECT_EQ(effective, desc_list);
+  EXPECT_EQ(effective[0].remote_buf, dev_addr);
+  EXPECT_EQ(effective[0].local_buf, client_dev_addr);
 }
 
-TEST(HixlMemStoreUboeTest, BatchConvertHostAddrUnregisteredRemote) {
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededUnregisteredRemote) {
   HixlMemStore store;
   void *client_addr = IntToPtr(200);
   constexpr size_t kSize = 100;
-  EXPECT_EQ(store.RecordMemory(false, client_addr, kSize, false, nullptr), SUCCESS);
+  EXPECT_EQ(store.RecordMemory(false, client_addr, kSize, true, IntToPtr(2000)), SUCCESS);
 
   HixlOneSideOpDesc desc_list[] = {
       {IntToPtr(999), client_addr, kSize},
   };
-  EXPECT_EQ(store.BatchConvertHostAddr(1, desc_list), FAILED);
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, desc_list, converted, effective), PARAM_INVALID);
 }
 
-TEST(HixlMemStoreUboeTest, BatchConvertHostAddrUnregisteredLocal) {
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededUnregisteredLocal) {
   HixlMemStore store;
   void *server_addr = IntToPtr(100);
   constexpr size_t kSize = 100;
-  EXPECT_EQ(store.RecordMemory(true, server_addr, kSize, false, nullptr), SUCCESS);
+  EXPECT_EQ(store.RecordMemory(true, server_addr, kSize, true, IntToPtr(1000)), SUCCESS);
 
   HixlOneSideOpDesc desc_list[] = {
       {server_addr, IntToPtr(999), kSize},
   };
-  EXPECT_EQ(store.BatchConvertHostAddr(1, desc_list), FAILED);
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, desc_list, converted, effective), PARAM_INVALID);
 }
 
 // Host映射区与Device区相邻时，跨属性边界的descriptor应被拒绝
@@ -274,7 +295,7 @@ TEST(HixlMemStoreUboeTest, BatchValidateMemoryAccessDeviceToHostBoundary) {
 }
 
 // 跨两个dev地址连续Host映射区的descriptor：校验通过且转换正确（保留合法合并场景）
-TEST(HixlMemStoreUboeTest, BatchConvertHostAddrSpanContiguousHostRegions) {
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededSpanContiguousHostRegions) {
   HixlMemStore store;
   // 两个Host映射区addr连续（100/200），dev地址也连续（1000/1100）
   void *host_addr1 = IntToPtr(100);
@@ -289,9 +310,123 @@ TEST(HixlMemStoreUboeTest, BatchConvertHostAddrSpanContiguousHostRegions) {
 
   // descriptor跨两区：remote [150, 250)，校验通过，转换后remote应落在 [1050, 1150)
   HixlOneSideOpDesc desc_list[] = {{IntToPtr(150), client_addr, kSize}};
-  EXPECT_EQ(store.BatchValidateMemoryAccess(1, desc_list), SUCCESS);
-  EXPECT_EQ(store.BatchConvertHostAddr(1, desc_list), SUCCESS);
-  EXPECT_EQ(desc_list[0].remote_buf, IntToPtr(1050));
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, desc_list, converted, effective), SUCCESS);
+  ASSERT_EQ(effective, converted.data());
+  EXPECT_EQ(effective[0].remote_buf, IntToPtr(1050));
+}
+
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededTracksHostRegionRecordAndUnrecord) {
+  HixlMemStore store;
+  ASSERT_EQ(store.RecordMemory(true, IntToPtr(0x1000), 0x100, false, nullptr), SUCCESS);
+  ASSERT_EQ(store.RecordMemory(false, IntToPtr(0x2000), 0x100, false, nullptr), SUCCESS);
+  HixlOneSideOpDesc dev_src[] = {{IntToPtr(0x1010), IntToPtr(0x2010), 0x40}};
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, dev_src, converted, effective, true), SUCCESS);
+  EXPECT_EQ(effective, dev_src);
+
+  ASSERT_EQ(store.RecordMemory(false, IntToPtr(0x4000), 0x100, true, IntToPtr(0xA000)), SUCCESS);
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, dev_src, converted, effective, true), SUCCESS);
+  EXPECT_EQ(effective, converted.data());
+
+  ASSERT_EQ(store.UnrecordMemory(false, IntToPtr(0x4000)), SUCCESS);
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, dev_src, converted, effective, true), SUCCESS);
+  EXPECT_EQ(effective, dev_src);
+}
+
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededFusesValidationAndConversion) {
+  HixlMemStore store;
+  ASSERT_EQ(store.RecordMemory(true, IntToPtr(0x1000), 0x100, true, IntToPtr(0x8000)), SUCCESS);
+  ASSERT_EQ(store.RecordMemory(true, IntToPtr(0x1100), 0x100, true, IntToPtr(0x8100)), SUCCESS);
+  ASSERT_EQ(store.RecordMemory(true, IntToPtr(0x2000), 0x100, false, nullptr), SUCCESS);
+  ASSERT_EQ(store.RecordMemory(false, IntToPtr(0x3000), 0x200, true, IntToPtr(0x9000)), SUCCESS);
+
+  HixlOneSideOpDesc src[] = {
+      {IntToPtr(0x1080), IntToPtr(0x3020), 0x100},  // spans two contiguous host regions on remote
+      {IntToPtr(0x2010), IntToPtr(0x3100), 0x40},   // device remote + host local
+  };
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(2, src, converted, effective, true), SUCCESS);
+  ASSERT_EQ(effective, converted.data());
+  ASSERT_EQ(converted.size(), 2U);
+  EXPECT_EQ(converted[0].remote_buf, IntToPtr(0x8080));
+  EXPECT_EQ(converted[0].local_buf, IntToPtr(0x9020));
+  EXPECT_EQ(converted[0].len, 0x100U);
+  EXPECT_EQ(converted[1].remote_buf, IntToPtr(0x2010));
+  EXPECT_EQ(converted[1].local_buf, IntToPtr(0x9100));
+
+  // Unregistered remote and local rejected.
+  HixlOneSideOpDesc bad_remote[] = {{IntToPtr(0x5000), IntToPtr(0x3020), 0x40}};
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, bad_remote, converted, effective, true), PARAM_INVALID);
+  HixlOneSideOpDesc bad_local[] = {{IntToPtr(0x2010), IntToPtr(0x6000), 0x40}};
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, bad_local, converted, effective, true), PARAM_INVALID);
+  // Skipping local check accepts unregistered local.
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, bad_local, converted, effective, false), SUCCESS);
+  ASSERT_EQ(effective, converted.data());
+  ASSERT_EQ(converted.size(), 1U);
+  EXPECT_EQ(converted[0].remote_buf, IntToPtr(0x2010));
+  EXPECT_EQ(converted[0].local_buf, IntToPtr(0x6000));
+}
+
+TEST(HixlMemStoreUboeTest, BatchValidateAndConvertIfNeededSkipsCopyWithoutHostMemoryAndConvertsWithHostMemory) {
+  HixlMemStore store;
+  ASSERT_EQ(store.RecordMemory(true, IntToPtr(0x1000), 0x100, false, nullptr), SUCCESS);
+  ASSERT_EQ(store.RecordMemory(false, IntToPtr(0x2000), 0x100, false, nullptr), SUCCESS);
+
+  HixlOneSideOpDesc dev_src[] = {{IntToPtr(0x1010), IntToPtr(0x2010), 0x40}};
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  // Without host memory, validation runs in-place without allocating converted.
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(1, dev_src, converted, effective, true), SUCCESS);
+  EXPECT_EQ(effective, dev_src);
+  EXPECT_TRUE(converted.empty());
+
+  // Once a host region is registered, conversion runs under the same lock into converted.
+  ASSERT_EQ(store.RecordMemory(true, IntToPtr(0x3000), 0x200, true, IntToPtr(0x9000)), SUCCESS);
+  HixlOneSideOpDesc mixed_src[] = {
+      {IntToPtr(0x3020), IntToPtr(0x2010), 0x40},
+      {IntToPtr(0x1010), IntToPtr(0x2020), 0x40},
+  };
+  EXPECT_EQ(store.BatchValidateAndConvertIfNeeded(2, mixed_src, converted, effective, true), SUCCESS);
+  EXPECT_EQ(effective, converted.data());
+  ASSERT_EQ(converted.size(), 2U);
+  EXPECT_EQ(converted[0].remote_buf, IntToPtr(0x9020));
+  EXPECT_EQ(converted[0].local_buf, IntToPtr(0x2010));
+  EXPECT_EQ(converted[1].remote_buf, IntToPtr(0x1010));
+  EXPECT_EQ(converted[1].local_buf, IntToPtr(0x2020));
+}
+
+TEST(HixlMemStoreUboeTest, LazyRebuildHandlesBulkRecordUnrecordAndRollbackWithoutStaleHits) {
+  HixlMemStore store;
+  constexpr uint32_t kNumRegions = 512U;
+  constexpr size_t kRegionSize = 64U;
+  constexpr uintptr_t kStride = 128U;
+  for (uint32_t i = 0U; i < kNumRegions; ++i) {
+    ASSERT_EQ(store.RecordMemory(true, IntToPtr(0x10000U + i * kStride), kRegionSize, false, nullptr), SUCCESS);
+    ASSERT_EQ(store.RecordMemory(false, IntToPtr(0x80000U + i * kStride), kRegionSize, false, nullptr), SUCCESS);
+  }
+  std::vector<HixlOneSideOpDesc> all_descs;
+  all_descs.reserve(kNumRegions);
+  for (uint32_t i = 0U; i < kNumRegions; ++i) {
+    all_descs.push_back({IntToPtr(0x10000U + i * kStride), IntToPtr(0x80000U + i * kStride), kRegionSize});
+  }
+  EXPECT_EQ(store.BatchValidateMemoryAccess(kNumRegions, all_descs.data(), true), SUCCESS);
+
+  // Unrecord every odd region (simulating bulk teardown / partial-import rollback) and verify zero stale hits.
+  for (uint32_t i = 1U; i < kNumRegions; i += 2U) {
+    ASSERT_EQ(store.UnrecordMemory(true, IntToPtr(0x10000U + i * kStride)), SUCCESS);
+    ASSERT_EQ(store.UnrecordMemory(false, IntToPtr(0x80000U + i * kStride)), SUCCESS);
+  }
+  for (uint32_t i = 0U; i < kNumRegions; ++i) {
+    const Status expect_ret = (i % 2U == 0U) ? SUCCESS : PARAM_INVALID;
+    EXPECT_EQ(
+        store.ValidateMemoryAccess(IntToPtr(0x10000U + i * kStride), kRegionSize, IntToPtr(0x80000U + i * kStride)),
+        expect_ret);
+    EXPECT_EQ(store.BatchValidateMemoryAccess(1U, &all_descs[i], true), expect_ret);
+  }
 }
 
 }  // namespace hixl

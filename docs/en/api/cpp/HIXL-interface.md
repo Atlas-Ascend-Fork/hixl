@@ -224,6 +224,7 @@ options[hixl::OPTION_AUTO_CONNECT] = "1";
 | comm_resource_config.failover.pause_seconds | Number or decimal integer string | Optional | Pause between recovery attempts after a link failure, in seconds. See [failover](#grc_failover). |
 | comm_resource_config.nic_topo_path | String | Optional | Specifies the affinity between Host RoCE NICs and Devices. See [nic_topo_path](#grc_nic_topo_path). |
 | transfer_config.max_transfer_count_per_batch | Number or decimal digit string | Optional | Maximum number of buffers in an internal transfer batch. See [max_transfer_count_per_batch](#grc_transfer_batch). |
+| transfer_config.max_inflight_desc | Number or decimal digit string | Optional | Maximum number of in-flight descriptors when submitting transfer tasks. See [max_inflight_desc](#grc_max_inflight_desc). |
 | fabric_memory.max_capacity | Number or numeric string | Optional | Virtual memory pool size. See [fabric_memory](#grc_fabric_memory). |
 | fabric_memory.start_address | Number or numeric string | Optional | Virtual memory pool starting address. See [fabric_memory](#grc_fabric_memory). |
 | fabric_memory.task_stream_num | Number or numeric string | Optional | Number of streams used by a task. See [fabric_memory](#grc_fabric_memory). |
@@ -440,6 +441,30 @@ Example:
 ```sh
 {
     "transfer_config.max_transfer_count_per_batch": 1920 //Optional. Maximum buffers per internal transfer batch. Default: 1920.
+}
+```
+
+<a id="grc_max_inflight_desc"></a>
+
+- **max_inflight_desc**: Maximum number of descriptors allowed in flight concurrently when submitting transfer tasks; must be a multiple of 128. The first effective configuration mode per device wins (default spillable pool, explicit positive strict limit, or `-1` disabled; subsequent conflicting configurations log a warning and keep the active mode). When unset, a ~32 MB spillable pool (10,240 slots, 1,310,720 descriptors) is enabled by default and spills transparently to temporary runtime allocations when full (or falls back to temporary allocations if default arena initialization fails). An explicit value in [128, 42000000] that is a multiple of 128 enforces a strict limit by reserving slots for the actual number of launched kernels and returns `RESOURCE_EXHAUSTED` when slots are insufficient while keeping the link connected; `-1` disables the pool. Each slot holds up to 128 descriptors (~3.2 KB), and every in-flight transfer borrows at least one slot and returns it upon completion; internal batch splitting (for example, a smaller `max_transfer_count_per_batch` or crossing a batch boundary) consumes additional slots for the extra kernels (e.g., 819200 / ~20 MB holds ~6,400 single-batch in-flight transfers). The backing memory source of the pool depends on the product:
+
+<!-- npu="910b" id89 -->
+- Atlas A2 series products: uses device memory.
+<!-- end id89 -->
+<!-- npu="A3" id90 -->
+- Atlas A3 series products: uses device memory.
+<!-- end id90 -->
+<!-- npu="950" id91 -->
+- Ascend 950PR & 950DT series products: uses device memory over PCIe, and host memory otherwise (for the default pool only, best-effort pre-allocating up to ~32 MB of device mirror memory at initialization for multi-descriptor batches, falling back automatically if allocation fails; explicit `max_inflight_desc` keeps host-mapped memory only without a device mirror).
+<!-- end id91 -->
+
+Other products use host memory (for the default pool only, best-effort pre-allocating up to ~32 MB of device mirror memory at initialization for multi-descriptor batches, falling back automatically if allocation fails; explicit `max_inflight_desc` keeps host-mapped memory only without a device mirror).
+
+Example:
+
+```sh
+{
+    "transfer_config.max_inflight_desc": 819200 //Optional. Max in-flight descriptors per device in [128, 42000000] (multiple of 128); unset uses a ~32 MB spillable pool, -1 disables the pool.
 }
 ```
 

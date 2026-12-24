@@ -108,7 +108,6 @@ class HcommDeviceChannel : public HcommChannel {
                                void **complete_handle);
   Status EnsureDeviceRemoteFlagInited();
   Status ValidateDeviceInputs(uint32_t list_num, const HixlOneSideOpDesc *desc_list) const;
-  Status ConvertHostMappedDescs(uint32_t list_num, HixlOneSideOpDesc *desc_list) const;
   Status AcquireSharedSlot(std::shared_ptr<TransferPool::SlotHandle> &slot_out);
   void ReleaseSharedSlotRef(std::shared_ptr<TransferPool::SlotHandle> &slot_ref);
   Status ReleaseDevCompleteHandle(DeviceCompleteHandle *handle);
@@ -129,8 +128,8 @@ class HcommDeviceChannel : public HcommChannel {
   // stream, which tells the caller whether a failure left work behind.
   Status LaunchDeviceChunkedKernels(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,
                                     const HixlOneSideOpDesc *desc_list, uint32_t &launched_count);
-  // Claims every kernel argument slot of a transfer up front when a shortage is an error, so that the shortage
-  // is found before the first kernel is launched. Without such an arena nothing is reserved.
+  // Claims every kernel argument slot of a transfer up front when a strict limit is active, so that a shortage
+  // is found before the first kernel is launched. Without a strict arena nothing is reserved.
   Status ReserveKernelArgs(const DeviceCompleteHandle &handle, uint32_t list_num, uint32_t batch_size,
                            std::vector<TransferKernelArgsBuffer> &reserved) const;
   Status LaunchAndCopyDoneFlag(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,

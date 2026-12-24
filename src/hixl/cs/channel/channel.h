@@ -131,6 +131,7 @@ class Channel {
   bool initialized_{false};
 
  private:
+  bool NeedLocalMemValidation() const;
   // Validates that the descriptors stay inside registered memory. Protocols that let the peer address
   // local memory directly (hccs/ubmem device) skip the local-memory half of the check.
   Status ValidateAddress(uint32_t list_num, const HixlOneSideOpDesc *desc_list) const;

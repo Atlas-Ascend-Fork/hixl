@@ -8,7 +8,9 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
 #include <cstdint>
+#include <limits>
 #include "utils/extern_math_util.h"
 #include "hixl/hixl_types.h"
 #include "common/hixl_checker.h"
@@ -16,12 +18,9 @@
 
 namespace hixl {
 namespace {
-bool IsAddrInRegion(const MemoryRegion &region, const void *addr) {
-  if (addr < region.addr) {
-    return false;
-  }
-  auto region_end = static_cast<const void *>(static_cast<const uint8_t *>(region.addr) + region.size);
-  return addr < region_end;
+bool ContainsRange(const MemoryRegion &region, uintptr_t s, uintptr_t e) {
+  const uintptr_t rs = reinterpret_cast<uintptr_t>(region.addr);
+  return (s >= rs) && (e <= rs + region.size);
 }
 
 // 检查内存区域是否可合并（addr连续、内存类型与Host映射属性一致、register_dev_addr连续）
@@ -54,7 +53,34 @@ bool CheckRegionsContiguous(const MemoryRegion &prev, const MemoryRegion &curr) 
   // 如果没有 register_dev_addr 地址，addr地址连续即可
   return true;
 }
+
+bool ComputeAccessEnd(const void *addr, size_t size, uintptr_t &s, uintptr_t &e) {
+  s = reinterpret_cast<uintptr_t>(addr);
+  if (size > std::numeric_limits<uintptr_t>::max() - s) {
+    return false;
+  }
+  e = s + size;
+  return true;
+}
 }  // namespace
+
+void HixlMemStore::RebuildRegionVectorLocked(bool is_server) const {
+  const auto &src = is_server ? server_regions_ : client_regions_;
+  auto &dst = is_server ? server_region_vec_ : client_region_vec_;
+  dst.clear();
+  dst.reserve(src.size());
+  for (const auto &kv : src) {
+    dst.push_back(kv.second);
+  }
+  (is_server ? server_vec_dirty_ : client_vec_dirty_) = false;
+}
+
+void HixlMemStore::EnsureRegionVectorLocked(bool is_server) const {
+  if (is_server ? server_vec_dirty_ : client_vec_dirty_) {
+    RebuildRegionVectorLocked(is_server);
+  }
+}
+
 Status HixlMemStore::RecordMemory(bool is_server, const void *addr, size_t size, bool is_host_mem,
                                   void *register_dev_addr) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -89,21 +115,24 @@ Status HixlMemStore::RecordMemory(bool is_server, const void *addr, size_t size,
     client_regions_[addr] = new_region;
     HIXL_LOGI("Client mem registered successfully, addr:%p, size:%zu bytes.", addr, size);
   }
+  (is_server ? server_vec_dirty_ : client_vec_dirty_) = true;
+  if (is_host_mem) {
+    ++host_region_count_;
+  }
   return SUCCESS;
 }
 
 Status HixlMemStore::UnrecordMemory(bool is_server, const void *addr) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (is_server) {
-    auto it = server_regions_.find(addr);
-    HIXL_CHK_BOOL_RET_STATUS(it != server_regions_.end(), PARAM_INVALID,
-                             "The memory has not been registered and cannot be deleted, buf_addr:%p", addr);
-    server_regions_.erase(addr);
-  } else {
-    auto it = client_regions_.find(addr);
-    HIXL_CHK_BOOL_RET_STATUS(it != client_regions_.end(), PARAM_INVALID,
-                             "The memory has not been registered and cannot be deleted, buf_addr:%p", addr);
-    client_regions_.erase(addr);
+  auto &regions = is_server ? server_regions_ : client_regions_;
+  auto it = regions.find(addr);
+  HIXL_CHK_BOOL_RET_STATUS(it != regions.end(), PARAM_INVALID,
+                           "The memory has not been registered and cannot be deleted, buf_addr:%p", addr);
+  const bool was_host = it->second.is_host_mem;
+  regions.erase(it);
+  (is_server ? server_vec_dirty_ : client_vec_dirty_) = true;
+  if (was_host && host_region_count_ > 0U) {
+    --host_region_count_;
   }
   HIXL_LOGI("This mem has been deleted, addr:%p.", addr);
   return SUCCESS;
@@ -159,85 +188,76 @@ bool HixlMemStore::CheckMemoryForRegister(bool is_server, const void *check_addr
   return false;  // No overlap; an identical range is allowed only for server registration.
 }
 
-bool HixlMemStore::CheckMemoryForAccess(bool is_server, const void *check_addr, size_t check_size) const {
-  const auto &regions = is_server ? server_regions_ : client_regions_;
-  HIXL_CHECK_NOTNULL(check_addr);
-  if (check_size == size_t{0}) {
-    return false;
+const MemoryRegion *HixlMemStore::CheckMergedRegionsAccess(const std::vector<MemoryRegion> &regions, uintptr_t s,
+                                                           uintptr_t e, size_t idx) {
+  size_t start_idx = idx;
+  while (start_idx > 0U && CheckRegionsContiguous(regions[start_idx - 1U], regions[start_idx])) {
+    --start_idx;
+  }
+  size_t end_idx = idx;
+  while (end_idx + 1U < regions.size() && CheckRegionsContiguous(regions[end_idx], regions[end_idx + 1U])) {
+    ++end_idx;
+  }
+  if (start_idx == end_idx) {
+    return nullptr;
+  }
+  const uintptr_t merged_start = reinterpret_cast<uintptr_t>(regions[start_idx].addr);
+  const uintptr_t merged_end = reinterpret_cast<uintptr_t>(regions[end_idx].addr) + regions[end_idx].size;
+  if ((s >= merged_start) && (e <= merged_end)) {
+    HIXL_LOGD("Merged regions for access check: [%p, 0x%lx)", regions[start_idx].addr, merged_end);
+    return &regions[start_idx];
+  }
+  return nullptr;
+}
+
+const MemoryRegion *HixlMemStore::FindAccessRegion(const std::vector<MemoryRegion> &regions, uintptr_t s, uintptr_t e,
+                                                   const MemoryRegion *&last_hit) {
+  if ((last_hit != nullptr) && ContainsRange(*last_hit, s, e)) {
+    return last_hit;
   }
   if (regions.empty()) {
-    return false;  // 无注册，访问不允许
+    return nullptr;
   }
-
-  const uintptr_t s = reinterpret_cast<uintptr_t>(check_addr);
-  if (check_size > std::numeric_limits<uintptr_t>::max() - s) {
-    return false;  // overflow would occur, deny access
+  if (regions.size() == 1U) {
+    if (ContainsRange(regions[0], s, e)) {
+      last_hit = &regions[0];
+      return last_hit;
+    }
+    return nullptr;
   }
-  const uintptr_t e = s + check_size;  // [s, e)
-
-  auto it = regions.lower_bound(check_addr);
-  auto contains = [s, e](const MemoryRegion &r) {
-    auto rs = reinterpret_cast<uintptr_t>(r.addr);
-    auto re = rs + r.size;
-    return (s >= rs) && (e <= re);
-  };
-
-  if (it != regions.end() && contains(it->second)) {
-    return true;
+  const void *addr = reinterpret_cast<const void *>(s);
+  auto it = std::lower_bound(regions.begin(), regions.end(), addr,
+                             [](const MemoryRegion &r, const void *target) { return r.addr < target; });
+  if ((it != regions.end()) && ContainsRange(*it, s, e)) {
+    last_hit = &(*it);
+    return last_hit;
   }
   if (it != regions.begin()) {
-    const auto &prev = std::prev(it)->second;
-    if (contains(prev)) {
-      return true;
+    const MemoryRegion &prev = *(it - 1);
+    if (ContainsRange(prev, s, e)) {
+      last_hit = &prev;
+      return last_hit;
     }
   }
   if (it != regions.end()) {
-    return CheckMergedRegionsAccess(regions, s, e, it);
+    return CheckMergedRegionsAccess(regions, s, e, static_cast<size_t>(it - regions.begin()));
   }
-  return false;
+  return nullptr;
 }
 
-bool HixlMemStore::CheckMergedRegionsAccess(const std::map<const void *, MemoryRegion> &regions, uintptr_t s,
-                                            uintptr_t e, std::map<const void *, MemoryRegion>::const_iterator it) {
-  auto get_addr = [](const MemoryRegion &r) { return reinterpret_cast<uintptr_t>(r.addr); };
-  auto get_region_end = [&get_addr](const MemoryRegion &r) { return get_addr(r) + r.size; };
-  auto contains = [s, e, get_addr, get_region_end](const MemoryRegion &r) {
-    return (s >= get_addr(r)) && (e <= get_region_end(r));
-  };
-
-  // Find contiguous region from it backward
-  auto start_it = it;
-  while (start_it != regions.begin()) {
-    auto prev_it = std::prev(start_it);
-    if (!CheckRegionsContiguous(prev_it->second, start_it->second)) {
-      break;
-    }
-    start_it = prev_it;
-  }
-
-  // Find contiguous region from it forward
-  auto end_it = it;
-  while (end_it != regions.end()) {
-    auto next_it = std::next(end_it);
-    if (next_it == regions.end() || !CheckRegionsContiguous(end_it->second, next_it->second)) {
-      break;
-    }
-    end_it = next_it;
-  }
-
-  if (start_it == end_it || end_it == regions.end()) {
+bool HixlMemStore::CheckMemoryForAccess(bool is_server, const void *check_addr, size_t check_size) const {
+  if ((check_addr == nullptr) || (check_size == size_t{0})) {
     return false;
   }
-
-  auto merged_start = get_addr(start_it->second);
-  auto merged_end = get_region_end(end_it->second);
-  const MemoryRegion merged(start_it->second.addr, merged_end - merged_start);
-
-  if (contains(merged)) {
-    HIXL_LOGI("Merged regions for access check: [%p, 0x%lx)", start_it->second.addr, merged_end);
-    return true;
+  uintptr_t s = 0U;
+  uintptr_t e = 0U;
+  if (!ComputeAccessEnd(check_addr, check_size, s, e)) {
+    return false;
   }
-  return false;
+  EnsureRegionVectorLocked(is_server);
+  const MemoryRegion *last_hit = nullptr;
+  const auto &regions = is_server ? server_region_vec_ : client_region_vec_;
+  return FindAccessRegion(regions, s, e, last_hit) != nullptr;
 }
 
 Status HixlMemStore::ValidateMemoryAccess(const void *server_addr, size_t mem_size, const void *client_addr) const {
@@ -245,44 +265,29 @@ Status HixlMemStore::ValidateMemoryAccess(const void *server_addr, size_t mem_si
   HIXL_CHK_BOOL_RET_STATUS(server_addr != nullptr && client_addr != nullptr && mem_size != size_t{0}, PARAM_INVALID,
                            "Memory access validation failed, server_addr:%p, client_addr:%p, buf_len:%zu bytes",
                            server_addr, client_addr, mem_size);
-  const bool server_valid = CheckMemoryForAccess(true, server_addr, mem_size);
-  // 验证Server端内存访问
-  HIXL_CHK_BOOL_RET_STATUS(server_valid, PARAM_INVALID,
+  HIXL_CHK_BOOL_RET_STATUS(CheckMemoryForAccess(true, server_addr, mem_size), PARAM_INVALID,
                            "Server memory verification failed, memory is not registered, server_addr:%p, "
                            "buf_len:%zu bytes",
                            server_addr, mem_size);
-  // 验证Client端内存访问
-  const bool client_valid = CheckMemoryForAccess(false, client_addr, mem_size);
-  HIXL_CHK_BOOL_RET_STATUS(client_valid, PARAM_INVALID,
+  HIXL_CHK_BOOL_RET_STATUS(CheckMemoryForAccess(false, client_addr, mem_size), PARAM_INVALID,
                            "Client memory verification failed, memory is not registered, client_addr:%p, "
                            "buf_len:%zu bytes",
                            client_addr, mem_size);
   return SUCCESS;
 }
 
-Status HixlMemStore::FindMemoryRegion(bool is_server, const void *addr, MemoryRegion &region) const {
-  const auto &regions = is_server ? server_regions_ : client_regions_;
-  if (regions.empty()) {
-    return FAILED;
-  }
-  auto it = regions.lower_bound(addr);
-  if (it != regions.end() && IsAddrInRegion(it->second, addr)) {
-    region = it->second;
+Status HixlMemStore::BatchValidateMemoryAccessLocked(uint32_t list_num, const HixlOneSideOpDesc *desc_list,
+                                                     bool check_local_mem) const {
+  if (list_num == 0U) {
     return SUCCESS;
   }
-  if (it != regions.begin()) {
-    const auto &prev = std::prev(it)->second;
-    if (IsAddrInRegion(prev, addr)) {
-      region = prev;
-      return SUCCESS;
-    }
+  HIXL_CHECK_NOTNULL(desc_list);
+  EnsureRegionVectorLocked(true);
+  if (check_local_mem) {
+    EnsureRegionVectorLocked(false);
   }
-  return FAILED;
-}
-
-Status HixlMemStore::BatchValidateMemoryAccess(uint32_t list_num, const HixlOneSideOpDesc *desc_list,
-                                               bool check_local_mem) const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  const MemoryRegion *last_server = nullptr;
+  const MemoryRegion *last_client = nullptr;
   for (uint32_t i = 0; i < list_num; ++i) {
     const void *server_addr = desc_list[i].remote_buf;
     const void *client_addr = desc_list[i].local_buf;
@@ -290,16 +295,21 @@ Status HixlMemStore::BatchValidateMemoryAccess(uint32_t list_num, const HixlOneS
     HIXL_CHK_BOOL_RET_STATUS(server_addr != nullptr && client_addr != nullptr && mem_size != size_t{0}, PARAM_INVALID,
                              "Batch validation failed, idx:%u, server_addr:%p, client_addr:%p, buf_len:%zu bytes", i,
                              server_addr, client_addr, mem_size);
-    const bool server_valid = CheckMemoryForAccess(true, server_addr, mem_size);
+    uintptr_t server_s = 0U;
+    uintptr_t server_e = 0U;
+    const bool server_valid = ComputeAccessEnd(server_addr, mem_size, server_s, server_e) &&
+                              (FindAccessRegion(server_region_vec_, server_s, server_e, last_server) != nullptr);
     HIXL_CHK_BOOL_RET_STATUS(server_valid, PARAM_INVALID,
                              "Server memory verification failed, memory is not registered, idx:%u, server_addr:%p, "
                              "buf_len:%zu bytes",
                              i, server_addr, mem_size);
-    // hccs:device链路本地内存无需注册，跳过校验
     if (!check_local_mem) {
       continue;
     }
-    const bool client_valid = CheckMemoryForAccess(false, client_addr, mem_size);
+    uintptr_t client_s = 0U;
+    uintptr_t client_e = 0U;
+    const bool client_valid = ComputeAccessEnd(client_addr, mem_size, client_s, client_e) &&
+                              (FindAccessRegion(client_region_vec_, client_s, client_e, last_client) != nullptr);
     HIXL_CHK_BOOL_RET_STATUS(client_valid, PARAM_INVALID,
                              "Client memory verification failed, memory is not registered, idx:%u, client_addr:%p, "
                              "buf_len:%zu bytes",
@@ -308,57 +318,88 @@ Status HixlMemStore::BatchValidateMemoryAccess(uint32_t list_num, const HixlOneS
   return SUCCESS;
 }
 
-Status HixlMemStore::ConvertHostAddr(HixlOneSideOpDesc &desc, uint32_t &local_host_cnt,
-                                     uint32_t &remote_host_cnt) const {
-  MemoryRegion remote_region;
-  Status status = FindMemoryRegion(true, desc.remote_buf, remote_region);
-  if (status != SUCCESS) {
-    HIXL_LOGE(status, "[HixlMemStore] remote addr %p not registered", desc.remote_buf);
-    return status;
-  }
-  if (remote_region.is_host_mem) {
-    HIXL_CHECK_NOTNULL(remote_region.register_dev_addr, ", register_dev_addr is nullptr.");
-    const uintptr_t offset =
-        reinterpret_cast<uintptr_t>(desc.remote_buf) - reinterpret_cast<uintptr_t>(remote_region.addr);
-    const void *host_addr = desc.remote_buf;
-    desc.remote_buf = static_cast<void *>(static_cast<char *>(remote_region.register_dev_addr) + offset);
-    HIXL_LOGD("[HixlMemStore] Convert remote addr: %p -> %p, region_size=%zu, desc_len=%lu", host_addr, desc.remote_buf,
-              remote_region.size, desc.len);
-    remote_host_cnt++;
-  }
+Status HixlMemStore::BatchValidateMemoryAccess(uint32_t list_num, const HixlOneSideOpDesc *desc_list,
+                                               bool check_local_mem) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return BatchValidateMemoryAccessLocked(list_num, desc_list, check_local_mem);
+}
 
-  MemoryRegion local_region;
-  status = FindMemoryRegion(false, desc.local_buf, local_region);
-  if (status != SUCCESS) {
-    HIXL_LOGE(status, "[HixlMemStore] local addr %p not registered", desc.local_buf);
-    return status;
+Status HixlMemStore::ConvertSingleAddr(const MemoryRegion &region, void *&buf) {
+  if (!region.is_host_mem) {
+    return SUCCESS;
   }
-  if (local_region.is_host_mem) {
-    HIXL_CHECK_NOTNULL(local_region.register_dev_addr, ", register_dev_addr is nullptr.");
-    const uintptr_t offset =
-        reinterpret_cast<uintptr_t>(desc.local_buf) - reinterpret_cast<uintptr_t>(local_region.addr);
-    const void *host_addr = desc.local_buf;
-    desc.local_buf = static_cast<void *>(static_cast<char *>(local_region.register_dev_addr) + offset);
-    HIXL_LOGD("[HixlMemStore] Convert local addr: %p -> %p, region_size=%zu, desc_len=%lu", host_addr, desc.local_buf,
-              local_region.size, desc.len);
-    local_host_cnt++;
+  HIXL_CHECK_NOTNULL(region.register_dev_addr, ", register_dev_addr is nullptr.");
+  const void *host_addr = buf;
+  const uintptr_t offset = reinterpret_cast<uintptr_t>(buf) - reinterpret_cast<uintptr_t>(region.addr);
+  buf = static_cast<void *>(static_cast<char *>(region.register_dev_addr) + offset);
+  HIXL_LOGD("[HixlMemStore] Convert host addr: %p -> %p, region_size=%zu bytes", host_addr, buf, region.size);
+  return SUCCESS;
+}
+
+Status HixlMemStore::BatchValidateAndConvertHostAddrLocked(uint32_t list_num, const HixlOneSideOpDesc *src_list,
+                                                           HixlOneSideOpDesc *dst_list, bool check_local_mem) const {
+  EnsureRegionVectorLocked(true);
+  if (check_local_mem) {
+    EnsureRegionVectorLocked(false);
+  }
+  const MemoryRegion *last_server = nullptr;
+  const MemoryRegion *last_client = nullptr;
+  for (uint32_t i = 0; i < list_num; ++i) {
+    const void *server_addr = src_list[i].remote_buf;
+    const void *client_addr = src_list[i].local_buf;
+    const size_t mem_size = static_cast<size_t>(src_list[i].len);
+    HIXL_CHK_BOOL_RET_STATUS(server_addr != nullptr && client_addr != nullptr && mem_size != size_t{0}, PARAM_INVALID,
+                             "Batch validation failed, idx:%u, server_addr:%p, client_addr:%p, buf_len:%zu bytes", i,
+                             server_addr, client_addr, mem_size);
+    uintptr_t server_s = 0U;
+    uintptr_t server_e = 0U;
+    const MemoryRegion *server_region = ComputeAccessEnd(server_addr, mem_size, server_s, server_e)
+                                            ? FindAccessRegion(server_region_vec_, server_s, server_e, last_server)
+                                            : nullptr;
+    HIXL_CHK_BOOL_RET_STATUS(server_region != nullptr, PARAM_INVALID,
+                             "Server memory verification failed, memory is not registered, idx:%u, server_addr:%p, "
+                             "buf_len:%zu bytes",
+                             i, server_addr, mem_size);
+    dst_list[i] = src_list[i];
+    HIXL_CHK_STATUS_RET(ConvertSingleAddr(*server_region, dst_list[i].remote_buf),
+                        "[HixlMemStore] Failed to convert server addr, idx=%u, addr=%p", i, server_addr);
+    if (!check_local_mem) {
+      continue;
+    }
+    uintptr_t client_s = 0U;
+    uintptr_t client_e = 0U;
+    const MemoryRegion *client_region = ComputeAccessEnd(client_addr, mem_size, client_s, client_e)
+                                            ? FindAccessRegion(client_region_vec_, client_s, client_e, last_client)
+                                            : nullptr;
+    HIXL_CHK_BOOL_RET_STATUS(client_region != nullptr, PARAM_INVALID,
+                             "Client memory verification failed, memory is not registered, idx:%u, client_addr:%p, "
+                             "buf_len:%zu bytes",
+                             i, client_addr, mem_size);
+    HIXL_CHK_STATUS_RET(ConvertSingleAddr(*client_region, dst_list[i].local_buf),
+                        "[HixlMemStore] Failed to convert client addr, idx=%u, addr=%p", i, client_addr);
   }
   return SUCCESS;
 }
 
-Status HixlMemStore::BatchConvertHostAddr(uint32_t list_num, HixlOneSideOpDesc *desc_list) const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  uint32_t local_host_cnt = 0U;
-  uint32_t remote_host_cnt = 0U;
-  for (uint32_t i = 0; i < list_num; ++i) {
-    const Status status = ConvertHostAddr(desc_list[i], local_host_cnt, remote_host_cnt);
-    if (status != SUCCESS) {
-      return status;
-    }
+Status HixlMemStore::BatchValidateAndConvertIfNeeded(uint32_t list_num, const HixlOneSideOpDesc *src_list,
+                                                     std::vector<HixlOneSideOpDesc> &converted_descs,
+                                                     const HixlOneSideOpDesc *&effective_list,
+                                                     bool check_local_mem) const {
+  effective_list = src_list;
+  if (list_num == 0U) {
+    return SUCCESS;
   }
-  HIXL_LOGI(
-      "[HixlMemStore] BatchConvertHostAddr success, list_num=%u, local host mem count=%u, remote host mem count=%u",
-      list_num, local_host_cnt, remote_host_cnt);
+  HIXL_CHECK_NOTNULL(src_list);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (host_region_count_ == 0U) {
+    return BatchValidateMemoryAccessLocked(list_num, src_list, check_local_mem);
+  }
+  converted_descs.resize(list_num);
+  HIXL_CHK_STATUS_RET(
+      BatchValidateAndConvertHostAddrLocked(list_num, src_list, converted_descs.data(), check_local_mem),
+      "[HixlMemStore] Failed to batch validate and convert host addr, list_num=%u, check_local_mem=%d", list_num,
+      static_cast<int32_t>(check_local_mem));
+  effective_list = converted_descs.data();
   return SUCCESS;
 }
 }  // namespace hixl

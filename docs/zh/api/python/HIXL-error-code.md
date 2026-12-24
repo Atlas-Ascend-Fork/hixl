@@ -26,4 +26,4 @@ RESOURCE_EXHAUSTED = 203900
 | NOTIFY_FAILED | 通知失败 | 否 | 预留错误码，暂不会返回。 |
 | UNSUPPORTED | 不支持的参数或接口 | 是 | 根据接口返回信息确认是否支持当前配置或特性，若不支持，请使用已经支持的参数或接口。 |
 | FAILED | 通用失败 | 否 | 保留现场，获取Host/Device日志，并备份。 |
-| RESOURCE_EXHAUSTED | 资源耗尽，当前仅包含stream资源 | 是 | 等待资源释放后再进行尝试。 |
+| RESOURCE_EXHAUSTED | 资源耗尽（如 stream 资源、连接池名额或传输描述符缓存池（含严格模式下的槽位和完成标志）耗尽） | 是 | 降低并发，或等待在途传输完成后通过 `get_transfer_status`/`get_all_transfer_status` 释放槽位等资源再进行尝试。 |

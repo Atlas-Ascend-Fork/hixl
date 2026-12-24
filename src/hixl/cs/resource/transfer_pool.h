@@ -63,9 +63,9 @@ class TransferPool {
   TransferPool &operator=(const TransferPool &) = delete;
 
   // Initializes the slot resources and, on the first call, the shared kernel argument pool. config carries
-  // transfer_config.max_inflight_desc: the first configured limit registers the arena, so the
-  // server usually registers it ahead of its clients and a client only registers it when nobody did.
-  // Callers without a transfer configuration pass nullptr and leave the arena unregistered.
+  // transfer_config.max_inflight_desc: the first effective configuration (default spillable, explicit strict
+  // limit, or -1 disabled) wins for the device; later conflicting configurations log a warning and keep the
+  // existing mode. Callers without a transfer configuration pass nullptr and leave the mode unconfigured.
   Status Initialize(uint32_t pool_size, const GlobalConfig *config = nullptr);
   void Finalize();
   // Kernel argument pool shared by every server and client on this device; valid until the last Finalize.
@@ -73,7 +73,7 @@ class TransferPool {
     return kernel_args_pool_.get();
   }
   Status Acquire(SlotHandle *handle);
-  void Release(const SlotHandle &handle);
+  void Release(const SlotHandle &handle, bool reset_completion_flag = true);
   void Abort(const SlotHandle &handle);
   // Stops the stream of an in-use slot without tearing the slot down, for a channel that has failed and
   // must keep its kernels from running. Returns SUCCESS when the stream is stopped, which includes a slot
@@ -93,6 +93,13 @@ class TransferPool {
   std::vector<uint32_t> RebuildSlotThreadsLocked(const std::vector<uint32_t> &slot_indices);
   Status AddRebuiltSlotContextsLocked(const std::vector<uint32_t> &rebuilt_idx);
   Status InitKernelArgsPoolLocked(const GlobalConfig *config);
+  struct KernelArgsPoolMode {
+    int32_t max_inflight_desc{kMaxInflightDescDisabled};
+    bool strict_limit{false};
+    bool operator==(const KernelArgsPoolMode &other) const {
+      return (max_inflight_desc == other.max_inflight_desc) && (strict_limit == other.strict_limit);
+    }
+  };
   // Undoes a failed Initialize while the caller still holds mu_.
   void RollbackInitializeLocked();
   Status ConfigureKernelArgsPoolLocked(const GlobalConfig *config);
@@ -106,7 +113,7 @@ class TransferPool {
   void LeaveExclusive();
   // Claims and populates a slot inside a data operation, or under mu_ while an exclusive section is running.
   Status AcquireSlot(SlotHandle *handle);
-  void ReleaseSlot(const SlotHandle &handle);
+  void ReleaseSlot(const SlotHandle &handle, bool reset_completion_flag);
 
  public:
   Status GetAllSlots(std::vector<SlotHandle> &out) const;
@@ -235,9 +242,9 @@ class TransferPool {
   // Kept isolated from err_flag_* and dev_const_one_ so completion polling never aliases error signalling.
   void *flag_device_base_{nullptr};
   // Kernel argument arena shared by the server and all clients of this device. The object exists for as long as
-  // the slot resources; kernel_args_max_inflight_desc_ records the descriptor limit once it is registered.
+  // the slot resources; kernel_args_mode_ records the first effective configuration mode (including -1 disabled).
   std::unique_ptr<TransferKernelArgsPool> kernel_args_pool_{};
-  std::optional<int32_t> kernel_args_max_inflight_desc_{};
+  std::optional<KernelArgsPoolMode> kernel_args_mode_{};
   // 本 pool 是否成功启用 host 异常回调（进程级结果），用于下发 param.host_exception_enabled。
   bool host_exception_enabled_{false};
   // 本 pool 是否正持有进程级 host 异常回调注册的引用；保证每个 pool 只计数一次，且释放幂等。
@@ -245,6 +252,11 @@ class TransferPool {
   aclrtContext rts_context_{nullptr};
   aclrtBinHandle kernel_bin_handle_{nullptr};
   DeviceFuncHandles device_func_handles_{};
+  // Atomic mirrors of device_func_handles_ for lock-free hot-path reads in GetDeviceKernelFunc().
+  std::atomic<aclrtFuncHandle> atomic_batch_get_{nullptr};
+  std::atomic<aclrtFuncHandle> atomic_batch_put_{nullptr};
+  std::atomic<aclrtFuncHandle> atomic_ubmem_read_{nullptr};
+  std::atomic<aclrtFuncHandle> atomic_ubmem_write_{nullptr};
 };
 
 }  // namespace hixl

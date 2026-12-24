@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <vector>
 #include "hixl/hixl_types.h"
 #include "cs/hixl_cs.h"
 
@@ -75,18 +76,32 @@ class HixlMemStore {
    */
   Status BatchValidateMemoryAccess(uint32_t list_num, const HixlOneSideOpDesc *desc_list,
                                    bool check_local_mem = true) const;
-  // 本函数默认已经经过了BatchValidateMemoryAccess校验，所以不做地址长度校验。
-  Status BatchConvertHostAddr(uint32_t list_num, HixlOneSideOpDesc *desc_list) const;
+  // 在同一把锁内判断是否存在 host 内存：无 host 内存时直接原地校验（零拷贝），否则校验并转换到 converted_descs。
+  Status BatchValidateAndConvertIfNeeded(uint32_t list_num, const HixlOneSideOpDesc *src_list,
+                                         std::vector<HixlOneSideOpDesc> &converted_descs,
+                                         const HixlOneSideOpDesc *&effective_list, bool check_local_mem = true) const;
 
  private:
+  void RebuildRegionVectorLocked(bool is_server) const;
+  void EnsureRegionVectorLocked(bool is_server) const;
+  Status BatchValidateMemoryAccessLocked(uint32_t list_num, const HixlOneSideOpDesc *desc_list,
+                                         bool check_local_mem) const;
+  Status BatchValidateAndConvertHostAddrLocked(uint32_t list_num, const HixlOneSideOpDesc *src_list,
+                                               HixlOneSideOpDesc *dst_list, bool check_local_mem) const;
+  static const MemoryRegion *FindAccessRegion(const std::vector<MemoryRegion> &regions, uintptr_t s, uintptr_t e,
+                                              const MemoryRegion *&last_hit);
+  static const MemoryRegion *CheckMergedRegionsAccess(const std::vector<MemoryRegion> &regions, uintptr_t s,
+                                                      uintptr_t e, size_t idx);
+  static Status ConvertSingleAddr(const MemoryRegion &region, void *&buf);
   bool CheckMemoryForAccess(bool is_server, const void *check_addr, size_t check_size) const;
-  Status FindMemoryRegion(bool is_server, const void *addr, MemoryRegion &region) const;
-  Status ConvertHostAddr(HixlOneSideOpDesc &desc, uint32_t &local_host_cnt, uint32_t &remote_host_cnt) const;
-  static bool CheckMergedRegionsAccess(const std::map<const void *, MemoryRegion> &regions, uintptr_t s, uintptr_t e,
-                                       typename std::map<const void *, MemoryRegion>::const_iterator it);
   // 内存区域信息结构体
   std::map<const void *, MemoryRegion> server_regions_;
   std::map<const void *, MemoryRegion> client_regions_;
+  mutable std::vector<MemoryRegion> server_region_vec_;
+  mutable std::vector<MemoryRegion> client_region_vec_;
+  mutable bool server_vec_dirty_{false};
+  mutable bool client_vec_dirty_{false};
+  uint32_t host_region_count_{0U};
   mutable std::mutex mutex_;
 
   HixlMemStore(const HixlMemStore &) = delete;

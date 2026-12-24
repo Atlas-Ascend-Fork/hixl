@@ -63,6 +63,7 @@ inline const ProfFuncs &HixlGetProfFuncs() {
 class ProfStart {
  public:
   explicit ProfStart(const HixlProfType prof_type) : rid_(HixlGetProfFuncs().start(prof_type)) {}
+  explicit ProfStart(const uint64_t range_id) : rid_(range_id) {}
   ~ProfStart() noexcept {
     const uint64_t rid = rid_.exchange(kInvalidProfRange);
     if (rid != kInvalidProfRange) {

@@ -137,12 +137,15 @@ Status Channel::EnsureInitialized(const char *op) const {
   return SUCCESS;
 }
 
-Status Channel::ValidateAddress(uint32_t list_num, const HixlOneSideOpDesc *desc_list) const {
+bool Channel::NeedLocalMemValidation() const {
   // hccs/ubmem:device链路不经hcomm注册本地内存，跳过本地内存校验
   const EndpointDesc &local_ep = ctx_.local_endpoint->GetEndpoint();
-  const bool check_local_mem = !((local_ep.protocol == COMM_PROTOCOL_HCCS || IsUbMemProtocol(local_ep.protocol)) &&
-                                 local_ep.loc.locType == ENDPOINT_LOC_TYPE_DEVICE);
-  HIXL_CHK_STATUS_RET(ctx_.mem_store->BatchValidateMemoryAccess(list_num, desc_list, check_local_mem),
+  return !((local_ep.protocol == COMM_PROTOCOL_HCCS || IsUbMemProtocol(local_ep.protocol)) &&
+           local_ep.loc.locType == ENDPOINT_LOC_TYPE_DEVICE);
+}
+
+Status Channel::ValidateAddress(uint32_t list_num, const HixlOneSideOpDesc *desc_list) const {
+  HIXL_CHK_STATUS_RET(ctx_.mem_store->BatchValidateMemoryAccess(list_num, desc_list, NeedLocalMemValidation()),
                       "Validate address failed, list_num=%u", list_num);
   return SUCCESS;
 }
@@ -169,6 +172,14 @@ Status Channel::BatchTransferSync(bool is_get, const char *op, const HixlOneSide
   HIXL_CHK_BOOL_RET_STATUS(!transfer_failure_latched_, FAILED,
                            "[Channel] %s rejected after prior transfer failure. last_status=%u, list_num=%u", op,
                            static_cast<uint32_t>(transfer_failure_status_), list_num);
+  if (list_num > 0U && desc_list != nullptr && ctx_.local_endpoint->NeedHostVaMapping()) {
+    std::vector<HixlOneSideOpDesc> converted_descs;
+    const HixlOneSideOpDesc *effective_descs = desc_list;
+    HIXL_CHK_STATUS_RET(ctx_.mem_store->BatchValidateAndConvertIfNeeded(list_num, desc_list, converted_descs,
+                                                                        effective_descs, NeedLocalMemValidation()),
+                        "[Channel] ValidateAndConvertHostAddr failed, op=%s", op);
+    return LatchTransferFailureIfNeeded(DoBatchTransferSync(is_get, effective_descs, list_num, timeout_ms));
+  }
   HIXL_CHK_STATUS_RET(ValidateAddress(list_num, desc_list), "[Channel] ValidateAddress failed, op=%s", op);
   return LatchTransferFailureIfNeeded(DoBatchTransferSync(is_get, desc_list, list_num, timeout_ms));
 }
@@ -179,6 +190,14 @@ Status Channel::BatchTransferAsync(bool is_get, const char *op, const HixlOneSid
   HIXL_CHK_BOOL_RET_STATUS(!transfer_failure_latched_, FAILED,
                            "[Channel] %s rejected after prior transfer failure. last_status=%u, list_num=%u", op,
                            static_cast<uint32_t>(transfer_failure_status_), list_num);
+  if (list_num > 0U && desc_list != nullptr && ctx_.local_endpoint->NeedHostVaMapping()) {
+    std::vector<HixlOneSideOpDesc> converted_descs;
+    const HixlOneSideOpDesc *effective_descs = desc_list;
+    HIXL_CHK_STATUS_RET(ctx_.mem_store->BatchValidateAndConvertIfNeeded(list_num, desc_list, converted_descs,
+                                                                        effective_descs, NeedLocalMemValidation()),
+                        "[Channel] ValidateAndConvertHostAddr failed, op=%s", op);
+    return LatchTransferFailureIfNeeded(DoBatchTransferAsync(is_get, effective_descs, list_num, complete_handle));
+  }
   HIXL_CHK_STATUS_RET(ValidateAddress(list_num, desc_list), "[Channel] ValidateAddress failed, op=%s", op);
   return LatchTransferFailureIfNeeded(DoBatchTransferAsync(is_get, desc_list, list_num, complete_handle));
 }

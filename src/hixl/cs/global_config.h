@@ -34,8 +34,8 @@ struct CommResourceConfig {
 struct TransferConfigDesc {
   uint32_t max_transfer_count_per_batch{kDefaultMaxTransferCountPerBatch};
   bool max_transfer_count_per_batch_configured{false};
-  // transfer_config.max_inflight_desc. The kernel argument pool is off unless a limit is configured;
-  // kMaxInflightDescDisabled turns it off explicitly. A full pool reports RESOURCE_EXHAUSTED.
+  // transfer_config.max_inflight_desc. Unset enables the default ~32 MiB spillable pool; positive values enforce a
+  // strict RESOURCE_EXHAUSTED limit; kMaxInflightDescDisabled (-1) disables the pool explicitly.
   std::optional<int32_t> max_inflight_desc;
 };
 

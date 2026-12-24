@@ -311,8 +311,8 @@ TEST_F(ClientRequestIdTest, RecordAllocationFailureDoesNotSubmitBackend) {
   const std::vector<TransferOpDesc> descs{{1, 2, 1}};
   const TransferArgs args{};
   TransferReq req = old_id;
-  // GetProfStart allocates first; fail the map node reservation before backend submission.
-  g_request_allocations_before_failure = 1;
+  // GetProfStart avoids allocation when profiling is off; fail the map node reservation before backend submission.
+  g_request_allocations_before_failure = 0;
   const auto ret = client->TransferAsync(descs, READ, args, req);
   g_request_allocations_before_failure = -1;
   EXPECT_EQ(ret, RESOURCE_EXHAUSTED);

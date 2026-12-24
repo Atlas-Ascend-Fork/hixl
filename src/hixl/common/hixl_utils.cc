@@ -496,14 +496,24 @@ std::string EndpointToString(const EndpointDesc &ep) {
 TemporaryRtContext::TemporaryRtContext(aclrtContext context) {
   (void)aclrtGetCurrentContext(&prev_context_);
   HIXL_LOGD("Get current aclrt ctx:%p", prev_context_);
-  if (context != nullptr && prev_context_ != context) {
+  if (context == nullptr) {
+    // Callers pass nullptr as a save/restore guard around operations (such as aclrtCreateContext) that mutate it.
+    needs_restore_ = (prev_context_ != nullptr);
+    return;
+  }
+  if (prev_context_ != context) {
     HIXL_LOGD("Set new current aclrt ctx:%p", context);
-    HIXL_CHK_ACL(aclrtSetCurrentContext(context));
+    const aclError ret = aclrtSetCurrentContext(context);
+    if (ret == ACL_SUCCESS) {
+      needs_restore_ = (prev_context_ != nullptr);
+    } else {
+      HIXL_CHK_ACL(ret, "aclrtSetCurrentContext failed, ctx=%p", context);
+    }
   }
 }
 
 TemporaryRtContext::~TemporaryRtContext() {
-  if (prev_context_ != nullptr) {
+  if (needs_restore_) {
     HIXL_LOGD("Restore previous aclrt ctx:%p", prev_context_);
     HIXL_CHK_STATUS(aclrtSetCurrentContext(prev_context_));
   }

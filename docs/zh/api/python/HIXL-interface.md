@@ -228,6 +228,7 @@ options = {hixl.OPTION_GLOBAL_RESOURCE_CONFIG: json.dumps(resource_config)}
 | comm_resource_config.failover.pause_seconds | 数字或十进制数字字符串 | 可选 | 链路异常后重新尝试恢复的间隔时间，单位秒，详见 [failover](#grc_failover)。 |
 | comm_resource_config.nic_topo_path | 字符串 | 可选 | 指定Host RoCE网卡与device设备的亲和关系，详见[nic_topo_path](#grc_nic_topo_path)。 |
 | transfer_config.max_transfer_count_per_batch | 数字或十进制数字字符串 | 可选 | 单个内部传输批次最多包含的buffer数量，详见 [max_transfer_count_per_batch](#grc_transfer_batch)。 |
+| transfer_config.max_inflight_desc | 数字或十进制数字字符串 | 可选 | 传输任务下发时允许同时在途的描述符总数上限，详见 [max_inflight_desc](#grc_max_inflight_desc)。 |
 | fabric_memory.max_capacity | 数字或数字字符串 | 可选 | 虚拟内存池大小，详见 [fabric_memory](#grc_fabric_memory)。 |
 | fabric_memory.start_address | 数字或数字字符串 | 可选 | 虚拟内存池起始地址，详见 [fabric_memory](#grc_fabric_memory)。 |
 | fabric_memory.task_stream_num | 数字或数字字符串 | 可选 | 单个任务使用的流数量，详见 [fabric_memory](#grc_fabric_memory)。 |
@@ -456,6 +457,30 @@ options = {
 ```jsonc
 {
     "transfer_config.max_transfer_count_per_batch": 1022 //可选，单个内部传输批次最多包含的 buffer 数量，默认1920；Ascend 950PR&950DT系列产品 Host RoCE 默认值及产品支持的最大值为1022
+}
+```
+
+<a id="grc_max_inflight_desc"></a>
+
+- **max_inflight_desc**：传输任务下发时允许同时在途的描述符总数上限，取值为 128 的整数倍，同一 device 以首个生效的配置模式为准（包括默认开启、显式正值严格上限与 `-1` 关闭，后续冲突配置记录告警并保持现有模式）。未配置时默认开启约 32 MB 的可溢出缓存池（10240 个槽位，1310720 个描述符），池满时自动回退为临时运行时申请而不返回失败（若默认池初始化失败亦自动降级为临时申请）；显式配置取值为 [128, 42000000] 内 128 的整数倍时启用严格上限，按实际下发的 kernel 数预占槽位，槽位不足返回 `RESOURCE_EXHAUSTED`，链路保持连接，待在途传输完成后重试即可；`-1` 表示关闭缓存池。每个槽位最多承载 128 个描述符（约 3.2 KB），每个在途传输至少占用一个槽位，传输完成后归还；当配置较小的 `max_transfer_count_per_batch` 或跨批次边界触发内部拆批时，拆出的每个额外 kernel 会额外占用一个槽位；例如取值 819200（约 20 MB）时约支持 6400 个单批次在途传输。开启后缓存池占用的内存来源因产品而异：
+
+<!-- npu="910b" id89 -->
+- Atlas A2系列产品：占用 device 内存。
+<!-- end id89 -->
+<!-- npu="A3" id90 -->
+- Atlas A3系列产品：占用 device 内存。
+<!-- end id90 -->
+<!-- npu="950" id91 -->
+- Ascend 950PR&950DT系列产品：PCIe 连接时占用 device 内存，其余情况占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
+<!-- end id91 -->
+
+其他机型占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
+
+使用示例：
+
+```jsonc
+{
+    "transfer_config.max_inflight_desc": 819200 //可选，同 device 上允许同时在途的描述符总数上限，取值为 [128, 42000000] 内 128 的整数倍，未配置时默认启用约 32 MB 可溢出缓存池，-1 表示关闭
 }
 ```
 

@@ -34,7 +34,7 @@ static const uint32_t HIXL_RESOURCE_EXHAUSTED = 203900U;
 | HIXL_PARAM_INVALID | 参数错误 | 是 | 基于日志排查错误原因。 |
 | HIXL_TIMEOUT | 处理超时 | 否 | 保留现场，获取Host/Device日志，并备份。 |
 | HIXL_FAILED | 通用失败 | 否 | 保留现场，获取Host/Device日志，并备份。 |
-| HIXL_RESOURCE_EXHAUSTED | 资源耗尽（如传输任务槽位、TLS并发握手数达到上限） | 是 | 先通过HixlCSClientQueryCompleteStatus确认在途传输任务状态并释放槽位后重试；TLS握手受限时降低建链并发。 |
+| HIXL_RESOURCE_EXHAUSTED | 资源耗尽（如传输任务槽位、传输描述符缓存池（含严格模式下的槽位和完成标志）或TLS并发握手数达到上限） | 是 | 先通过HixlCSClientQueryCompleteStatus确认在途传输任务状态并释放任务槽位与描述符缓存池资源后重试；TLS握手受限时降低建链并发。 |
 
 ## 句柄类型
 
@@ -98,6 +98,7 @@ Server侧`global_resource_config`当前支持的配置项如下。
 | comm_resource_config.listen_port | 整数 | 可选 | 配置CS建链时Server侧通信资源监听端口，取值范围为[1, 65535]。Server配置该字段后，会在Client建链匹配Endpoint阶段通过响应返回该端口；未配置时，Server保持原有自动查询监听端口逻辑；取值不在范围内时，Server创建失败并返回参数错误。 |
 | comm_resource_config.max_active_channels | 整数 | 可选 | 配置Server设备侧同时活跃传输通道数量。取值范围为[1, 8192]；未配置时默认值为128；每个active channel消耗2个Stream资源，配置值需结合当前卡形态的Stream资源上限及业务中已创建的Stream数量预留余量；不同卡形态的Stream资源上限参见CANN Runtime API [aclrtCreateStream](https://www.hiascend.com/document/detail/zh/canncommercial/latest/API/runtimeapi/aclcppdevg_03_0066.html)资料；取值小于1、大于8192或非数字时，Server创建失败并返回参数错误。 |
 | roce_config.hixl_backend | 布尔 | 可选 | 控制`roce:host`是否使用HIXL原生RDMA verbs实现，默认false（沿用HCOMM）。非布尔值时初始化返回参数错误；通信两端须保持一致且均为`roce:host`，不一致时建链失败。 |
+| transfer_config.max_inflight_desc | 数字或十进制数字字符串 | 可选 | 传输任务下发时允许同时在途的描述符总数上限，取值为 128 的整数倍，规则与 Client 侧一致。Server 侧初始化同 device 共享的传输描述符缓存池（同一 device 以首个生效的配置模式为准，后续冲突配置记录告警并保持现有模式）：未配置时默认开启约 32 MB 可溢出缓存池（10240 个槽位，1310720 个描述符），池满自动回退临时运行时申请（默认池初始化失败亦自动降级）；显式配置 `[128, 42000000]` 内 128 的整数倍时启用严格上限，按实际下发的 kernel 数预占槽位，槽位不足返回 `HIXL_RESOURCE_EXHAUSTED`；`-1` 表示关闭缓存池。缓存池内存来源因产品而异，详见下文 Client 侧说明与内存来源列表。 |
 | fabric_memory.max_capacity | 整数 | 可选 | UB_MEM虚拟内存池大小，单位TB，取值范围(0, 1024]，默认32。仅当本次创建的endpoint协议为UB_MEM时生效；必须在本进程第一次创建UB_MEM的Server或Client之前配置，取值不在范围内时创建失败并返回参数错误。A3平台未显式配置`fabric_memory.start_address`时默认限制在[40TB, 80TB)安全窗口内，容量超过40TB初始化会返回参数错误（确认驱动支持VA >= 80TB时可显式配置`fabric_memory.start_address`）；若默认整块预留失败并降级为2TB分段预留，单块连续注册/申请的内存上限为2TB。 |
 | fabric_memory.start_address | 整数 | 可选 | UB_MEM虚拟内存池起始地址，单位TB，取值范围[0, 1024]，默认40。仅当本次创建的endpoint协议为UB_MEM时生效；必须在本进程第一次创建UB_MEM的Server或Client之前配置，取值不在范围内时创建失败并返回参数错误。 |
 | fabric_memory.task_stream_num | 整数 | 可选 | 单个任务使用的流数量，取值范围[1, 8]。CS解析并保存该字段；取值不在范围内时创建失败并返回参数错误。经HIXL Engine下发时，`fabric_memory.enable_aicpu_unfold`为true仅支持1。 |
@@ -117,7 +118,7 @@ Client侧`global_resource_config`当前支持的配置项如下。
 | roce_config.retry_cnt | 数字或十进制数字字符串 | 可选 | RDMA重传次数上限，取值范围[1, 7]，默认7。优先级高于环境变量`HCCL_RDMA_RETRY_CNT`；超出范围或非整数时创建返回参数错误。 |
 | roce_config.timeout | 数字或十进制数字字符串 | 可选 | RDMA重传超时指数，取值范围[5, 20]，默认20。优先级高于环境变量`HCCL_RDMA_TIMEOUT`；超出范围或非整数时创建返回参数错误。 |
 | transfer_config.max_transfer_count_per_batch | 数字或十进制数字字符串 | 可选 | 单个内部传输批次最多包含的 buffer 数量。默认值为 **1920**；**Ascend 950PR&950DT系列产品 Host RoCE 的默认值及产品支持的最大值均为 1022**，配置时不可超过该上限。自定义配置后如业务报错，请根据错误日志中的具体提示排查。CANN 9.2.0 及以上版本支持该配置。<br><br>**取值范围**：取值为 `[1, 32766]` 的整数；HCCS 和 UB_MEM 链路限制为 `[1, 1920]`，Ascend 950PR&950DT系列产品 Host RoCE 的产品支持范围为 `[1, 1022]`。实际可用配置还受协议和硬件能力限制。<br><br>**使用场景**：适用于传输大量 KV Cache 数据块等一次传输包含多个 buffer、需要调整内部批次大小的场景。该参数控制 buffer 数量，不是单个 buffer 大小或传输总字节数；参与分批时，超过批次上限的 buffer 按原始顺序分批。<br><br>**配置影响**：调小该参数可能增加批次数量和处理开销；调大可能减少批次数量，并增大适用链路的 Client SQ/SCQ 深度和资源占用。性能影响需结合业务实测。<br><br>**SQ/SCQ 深度说明**：Client 侧按 `max(64, nextPowerOfTwo(配置值 + 2))` 计算，其中 `nextPowerOfTwo` 表示向上取到最近的 2 的幂。例如，配置为 **1022** 时深度为 **1024**，配置为 **1920** 时深度为 **2048**。Server 侧 SQ/SCQ 深度固定为 **64**。上述深度计算适用于支持该配置的 RoCE/URMA 链路。<br><br>**UB_MEM 说明**：`fabric_memory.enable_aicpu_unfold=false` 时，该参数不参与分批，但仍校验取值范围。 |
-| transfer_config.max_inflight_desc | 数字或十进制数字字符串 | 可选 | 传输任务下发时允许同时在途的描述符总数上限，按 128 向上取整计入，同一 device 以首个生效的配置为准。默认关闭，配置后开启；取值为 [128, 42000000] 内 128 的整数倍，`-1` 表示关闭。每 128 个描述符占用一个槽位（约 3.2 KB），每个在途传输至少占用一个槽位，传输完成后归还；例如取值 819200（约 20 MB）时约支持 6400 个单批次在途传输。开启后，在途描述符达到上限返回 `HIXL_RESOURCE_EXHAUSTED`，链路保持连接，待在途传输完成后重试即可。开启后缓存池占用的内存来源因产品而异，见下文。 |
+| transfer_config.max_inflight_desc | 数字或十进制数字字符串 | 可选 | 传输任务下发时允许同时在途的描述符总数上限，取值为 128 的整数倍，同一 device 以首个生效的配置模式为准（包括默认开启、显式正值严格上限与 `-1` 关闭，后续冲突配置记录告警并保持现有模式）。未配置时默认开启约 32 MB 的可溢出缓存池（10240 个槽位，1310720 个描述符），池满时自动回退为临时运行时申请（若默认池初始化失败亦自动降级为临时申请）；显式配置取值为 [128, 42000000] 内 128 的整数倍时启用严格上限，按实际下发的 kernel 数预占槽位，槽位不足返回 `HIXL_RESOURCE_EXHAUSTED`，链路保持连接，待在途传输完成后重试即可；`-1` 表示关闭缓存池。每个槽位最多承载 128 个描述符（约 3.2 KB），每个在途传输至少占用一个槽位，传输完成后归还；当内部拆批（如较小的 `max_transfer_count_per_batch` 或跨批次边界）产生更多 kernel 时会额外占用槽位；例如取值 819200（约 20 MB）时约支持 6400 个单批次在途传输。开启后缓存池占用的内存来源因产品而异（host 内存模式下仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置时仅使用 host 映射内存），见下文。 |
 | fabric_memory.max_capacity | 整数 | 可选 | UB_MEM虚拟内存池大小，单位TB，取值范围(0, 1024]，默认32。仅当本次创建的endpoint协议为UB_MEM时生效；必须在本进程第一次创建UB_MEM的Server或Client之前配置，取值不在范围内时创建失败并返回参数错误。A3平台未显式配置`fabric_memory.start_address`时默认限制在[40TB, 80TB)安全窗口内，容量超过40TB初始化会返回参数错误（确认驱动支持VA >= 80TB时可显式配置`fabric_memory.start_address`）；若默认整块预留失败并降级为2TB分段预留，单块连续注册/申请的内存上限为2TB。 |
 | fabric_memory.start_address | 整数 | 可选 | UB_MEM虚拟内存池起始地址，单位TB，取值范围[0, 1024]，默认40。仅当本次创建的endpoint协议为UB_MEM时生效；必须在本进程第一次创建UB_MEM的Server或Client之前配置，取值不在范围内时创建失败并返回参数错误。 |
 | fabric_memory.task_stream_num | 整数 | 可选 | 单个任务使用的流数量，取值范围[1, 8]。CS解析并保存该字段；取值不在范围内时创建失败并返回参数错误。经HIXL Engine下发时，`fabric_memory.enable_aicpu_unfold`为true仅支持1。 |
@@ -136,10 +137,10 @@ Client侧`global_resource_config`当前支持的配置项如下。
 - Atlas A3系列产品：占用 device 内存。
 <!-- end id5 -->
 <!-- npu="950" id6 -->
-- Ascend 950PR&950DT系列产品：PCIe 连接时占用 device 内存，其余情况占用 host 内存。
+- Ascend 950PR&950DT系列产品：PCIe 连接时占用 device 内存，其余情况占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
 <!-- end id6 -->
 
-其他机型占用 host 内存。
+其他机型占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
 
 原生Host RoCE的异步提交在返回前提交本次传输的全部数据WR。等待发送队列空间时，提交线程负责回收CQE（单次异步提交等待发送队列空间上限与HCOMM Host路径一致，为20分钟，超时返回TIMEOUT）。调用完成状态查询时，查询线程继续推进CQ、针对本地HBM目标的默认回环flush（每个网卡与目标设备共享一对回环QP，在读取完成标志前按目标设备追加一次8字节本地flush）和完成标志。同步提交由调用线程推进到完成或超时。
 

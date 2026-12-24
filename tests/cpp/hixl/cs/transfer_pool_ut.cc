@@ -1607,17 +1607,18 @@ TEST_F(TransferPoolTest, KernelArgsPoolIsCreatedWithTransferPoolAndRegisteredByC
   ASSERT_EQ(pool->Initialize(1U), SUCCESS);
   ASSERT_NE(pool->GetKernelArgsPool(), nullptr);
   EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
-  // A configuration without the limit leaves the pool off as well.
+  // A configuration without an explicit limit initializes the default ~32 MiB spillable arena once.
   const GlobalConfig unset_config = MakeInflightDescConfig(std::nullopt);
-  ASSERT_EQ(pool->Initialize(1U, &unset_config), SUCCESS);
-  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
-
-  const GlobalConfig limit_config = MakeInflightDescConfig(819200);
   const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
-  // The first caller that configures a limit registers the arena, the next one reuses it.
-  ASSERT_EQ(pool->Initialize(1U, &limit_config), SUCCESS);
+  ASSERT_EQ(pool->Initialize(1U, &unset_config), SUCCESS);
   ASSERT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_TRUE(pool->GetKernelArgsPool()->AllowsSpill());
+  EXPECT_FALSE(pool->GetKernelArgsPool()->IsStrictLimit());
+  EXPECT_EQ(pool->GetKernelArgsPool()->FlagCount(), kDefaultKernelArgsPoolSlots);
   EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 1U);
+
+  // Subsequent callers reuse the registered arena instead of registering again.
+  const GlobalConfig limit_config = MakeInflightDescConfig(819200);
   ASSERT_EQ(pool->Initialize(1U, &limit_config), SUCCESS);
   EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 1U);
 
@@ -1628,7 +1629,6 @@ TEST_F(TransferPoolTest, KernelArgsPoolIsCreatedWithTransferPoolAndRegisteredByC
   pool->Finalize();
   pool->Finalize();
   pool->Finalize();
-  pool->Finalize();
   EXPECT_EQ(pool->GetKernelArgsPool(), nullptr);
   ASSERT_EQ(pool->Initialize(1U), SUCCESS);
   ASSERT_NE(pool->GetKernelArgsPool(), nullptr);
@@ -1636,7 +1636,7 @@ TEST_F(TransferPoolTest, KernelArgsPoolIsCreatedWithTransferPoolAndRegisteredByC
   pool->Finalize();
 }
 
-TEST_F(TransferPoolTest, KernelArgsPoolKeepsDisabledModeUntilASizeArrives) {
+TEST_F(TransferPoolTest, KernelArgsPoolKeepsFirstDisabledConfig) {
   llm::AclRuntimeStub::SetInstance(std::make_shared<CountingAclRuntimeStub>());
   auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsDisabledDevId);
   ASSERT_NE(pool, nullptr);
@@ -1647,11 +1647,42 @@ TEST_F(TransferPoolTest, KernelArgsPoolKeepsDisabledModeUntilASizeArrives) {
   EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
   EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), host_mapped_before);
 
-  // A later client that configures a limit may still register the arena.
+  // Once -1 disables the pool on this device, neither default (unset) nor a later explicit limit re-enables it.
+  const GlobalConfig unset_config = MakeInflightDescConfig(std::nullopt);
+  ASSERT_EQ(pool->Initialize(1U, &unset_config), SUCCESS);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
   const GlobalConfig limit_config = MakeInflightDescConfig(819200);
   ASSERT_EQ(pool->Initialize(1U, &limit_config), SUCCESS);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), host_mapped_before);
+  pool->Finalize();
+  pool->Finalize();
+  pool->Finalize();
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, KernelArgsPoolDefaultModeIgnoresLaterConflictingConfigs) {
+  llm::AclRuntimeStub::SetInstance(std::make_shared<CountingAclRuntimeStub>());
+  auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsDisabledDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+  const GlobalConfig unset_config = MakeInflightDescConfig(std::nullopt);
+  const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
+  ASSERT_EQ(pool->Initialize(1U, &unset_config), SUCCESS);
+  ASSERT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_TRUE(pool->GetKernelArgsPool()->AllowsSpill());
+
+  // Later -1 or explicit strict limit (even with the same descriptor count) keeps the first spillable default pool.
+  const GlobalConfig disabled_config = MakeInflightDescConfig(kMaxInflightDescDisabled);
+  ASSERT_EQ(pool->Initialize(1U, &disabled_config), SUCCESS);
   EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_TRUE(pool->GetKernelArgsPool()->AllowsSpill());
+  const GlobalConfig same_size_strict = MakeInflightDescConfig(kDefaultMaxInflightDesc);
+  ASSERT_EQ(pool->Initialize(1U, &same_size_strict), SUCCESS);
+  EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_TRUE(pool->GetKernelArgsPool()->AllowsSpill());
   EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 1U);
+  pool->Finalize();
   pool->Finalize();
   pool->Finalize();
   pool->Finalize();
@@ -1675,6 +1706,14 @@ TEST_F(TransferPoolTest, KernelArgsPoolKeepsFirstRegisteredSize) {
   const GlobalConfig disabled_config = MakeInflightDescConfig(kMaxInflightDescDisabled);
   ASSERT_EQ(pool->Initialize(1U, &disabled_config), SUCCESS);
   EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_TRUE(pool->GetKernelArgsPool()->IsStrictLimit());
+  const GlobalConfig unset_config = MakeInflightDescConfig(std::nullopt);
+  ASSERT_EQ(pool->Initialize(1U, &unset_config), SUCCESS);
+  EXPECT_TRUE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_TRUE(pool->GetKernelArgsPool()->IsStrictLimit());
+  EXPECT_FALSE(pool->GetKernelArgsPool()->AllowsSpill());
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 1U);
+  pool->Finalize();
   pool->Finalize();
   pool->Finalize();
   pool->Finalize();
@@ -1688,14 +1727,18 @@ class ArenaAllocFailureAclRuntimeStub : public ConnectTypeAclRuntimeStub {
   ArenaAllocFailureAclRuntimeStub() : ConnectTypeAclRuntimeStub(-1, "Ascend910B1") {}
 
   aclError aclrtMalloc(void **ptr, size_t size, aclrtMemMallocPolicy policy) override {
-    if ((size > (1U << 20U)) && !failure_injected_) {
-      failure_injected_ = true;
-      return ACL_ERROR_FAILURE;
+    if (size > (1U << 20U)) {
+      ++large_alloc_attempts_;
+      if (!failure_injected_) {
+        failure_injected_ = true;
+        return ACL_ERROR_FAILURE;
+      }
     }
     return llm::AclRuntimeStub::aclrtMalloc(ptr, size, policy);
   }
 
   bool failure_injected_{false};
+  uint32_t large_alloc_attempts_{0U};
 };
 
 TEST_F(TransferPoolTest, KernelArgsPoolAllocationFailureRollsBackFirstInitialize) {
@@ -1990,6 +2033,150 @@ TEST_F(TransferPoolTest, HostExceptionCallbackDoesNotOverlapConcurrentDataOperat
     pool->Release(handle);
   }
   pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, DefaultSpillablePoolFallsBackGracefullyOnArenaAllocFailure) {
+  auto acl_stub = std::make_shared<ArenaAllocFailureAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsInitFailDevId);
+  ASSERT_NE(pool, nullptr);
+  const GlobalConfig unset_config = MakeInflightDescConfig(std::nullopt);
+  // Default spillable arena degrades to runtime allocation rather than failing Initialize.
+  ASSERT_EQ(pool->Initialize(1U, &unset_config), SUCCESS);
+  EXPECT_TRUE(acl_stub->failure_injected_);
+  EXPECT_EQ(acl_stub->large_alloc_attempts_, 1U);
+  ASSERT_NE(pool->GetKernelArgsPool(), nullptr);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
+  EXPECT_FALSE(pool->GetKernelArgsPool()->IsStrictLimit());
+
+  // After default OOM fallback, the mode is locked to disabled so subsequent clients never re-enter
+  // TransferKernelArgsPool::Initialize() concurrently on a live device.
+  ASSERT_EQ(pool->Initialize(1U, &unset_config), SUCCESS);
+  const GlobalConfig explicit_config = MakeInflightDescConfig(819200);
+  ASSERT_EQ(pool->Initialize(1U, &explicit_config), SUCCESS);
+  EXPECT_EQ(acl_stub->large_alloc_attempts_, 1U);
+  EXPECT_FALSE(pool->GetKernelArgsPool()->Enabled());
+  pool->Finalize();
+  pool->Finalize();
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, ReleaseWithoutFlagResetSkipsAclrtMemset) {
+  class MemsetCountingAclRuntimeStub : public CountingAclRuntimeStub {
+   public:
+    aclError aclrtMemset(void *dev_ptr, size_t max_count, int32_t value, size_t count) override {
+      ++memset_calls_;
+      return CountingAclRuntimeStub::aclrtMemset(dev_ptr, max_count, value, count);
+    }
+    std::atomic<uint32_t> memset_calls_{0U};
+  };
+
+  auto acl_stub = std::make_shared<MemsetCountingAclRuntimeStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  auto *pool = TransferPool::GetInstance(kTransferPoolKernelArgsDevId);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->Initialize(1U), SUCCESS);
+
+  TransferPool::SlotHandle handle{};
+  ASSERT_EQ(pool->Acquire(&handle), SUCCESS);
+  const uint32_t memset_before_skip = acl_stub->memset_calls_.load();
+  pool->Release(handle, false);
+  EXPECT_EQ(acl_stub->memset_calls_.load(), memset_before_skip);
+
+  ASSERT_EQ(pool->Acquire(&handle), SUCCESS);
+  const uint32_t memset_before_reset = acl_stub->memset_calls_.load();
+  pool->Release(handle, true);
+  if (pool->IsHostExceptionEnabled()) {
+    EXPECT_GT(acl_stub->memset_calls_.load(), memset_before_reset);
+  }
+  pool->Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolUsesDeviceMirrorForLargeBatchOnHostMappedArena) {
+  class MirrorCopyCountingStub : public ConnectTypeAclRuntimeStub {
+   public:
+    MirrorCopyCountingStub() : ConnectTypeAclRuntimeStub(ACL_HOST_DEVICE_CONNECT_TYPE_UB, "Ascend950A") {}
+    aclError aclrtMemcpyAsync(void *dst, size_t dest_max, const void *src, size_t count, aclrtMemcpyKind kind,
+                              aclrtStream stream) override {
+      if (kind == ACL_MEMCPY_HOST_TO_DEVICE) {
+        ++h2d_async_calls_;
+      }
+      return ConnectTypeAclRuntimeStub::aclrtMemcpyAsync(dst, dest_max, src, count, kind, stream);
+    }
+    std::atomic<uint32_t> h2d_async_calls_{0U};
+  };
+
+  auto acl_stub = std::make_shared<MirrorCopyCountingStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  TransferKernelArgsPool pool(kTransferPoolA5DevId);
+  ASSERT_EQ(pool.Initialize(std::nullopt), SUCCESS);
+  ASSERT_FALSE(pool.arena_from_device_);
+  EXPECT_EQ(pool.slot_bits_.SlotCount(), kDefaultKernelArgsPoolSlots);
+
+  aclrtStream fake_stream = reinterpret_cast<aclrtStream>(0x1234);
+  HixlOneSideOpParam param{};
+  std::vector<HixlOneSideOpDesc> small_descs(2U);
+  TransferKernelArgsBuffer small_buf{};
+  void *small_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(small_descs.data(), 2U, param, small_buf, small_dev, fake_stream), SUCCESS);
+  EXPECT_EQ(acl_stub->h2d_async_calls_.load(), 0U);
+  EXPECT_TRUE(static_cast<const HixlOneSideOpParam *>(small_dev)->args_on_host);
+  pool.Release(small_buf);
+
+  std::vector<HixlOneSideOpDesc> large_descs(16U);
+  TransferKernelArgsBuffer large_buf{};
+  void *large_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(large_descs.data(), 16U, param, large_buf, large_dev, fake_stream), SUCCESS);
+  EXPECT_EQ(acl_stub->h2d_async_calls_.load(), 1U);
+  EXPECT_FALSE(static_cast<const HixlOneSideOpParam *>(large_dev)->args_on_host);
+  pool.Release(large_buf);
+  pool.Finalize();
+}
+
+TEST_F(TransferPoolTest, TransferKernelArgsPoolExplicitMaxInflightSkipsDeviceMirrorOnHostMappedArena) {
+  class MirrorTrackStub : public ConnectTypeAclRuntimeStub {
+   public:
+    MirrorTrackStub() : ConnectTypeAclRuntimeStub(ACL_HOST_DEVICE_CONNECT_TYPE_UB, "Ascend950A") {}
+    aclError aclrtMalloc(void **ptr, size_t size, aclrtMemMallocPolicy policy) override {
+      ++malloc_calls_;
+      return ConnectTypeAclRuntimeStub::aclrtMalloc(ptr, size, policy);
+    }
+    aclError aclrtMallocHost(void **host_ptr, size_t size) override {
+      ++malloc_host_calls_;
+      return ConnectTypeAclRuntimeStub::aclrtMallocHost(host_ptr, size);
+    }
+    aclError aclrtMemcpyAsync(void *dst, size_t dest_max, const void *src, size_t count, aclrtMemcpyKind kind,
+                              aclrtStream stream) override {
+      if (kind == ACL_MEMCPY_HOST_TO_DEVICE) {
+        ++h2d_async_calls_;
+      }
+      return ConnectTypeAclRuntimeStub::aclrtMemcpyAsync(dst, dest_max, src, count, kind, stream);
+    }
+    std::atomic<uint32_t> malloc_calls_{0U};
+    std::atomic<uint32_t> malloc_host_calls_{0U};
+    std::atomic<uint32_t> h2d_async_calls_{0U};
+  };
+
+  auto acl_stub = std::make_shared<MirrorTrackStub>();
+  llm::AclRuntimeStub::SetInstance(acl_stub);
+  TransferKernelArgsPool pool(kTransferPoolA5DevId);
+  ASSERT_EQ(pool.Initialize(kDefaultMaxInflightDesc * 2), SUCCESS);
+  ASSERT_FALSE(pool.arena_from_device_);
+  EXPECT_TRUE(pool.IsStrictLimit());
+  // AclRuntimeStub::aclrtMallocHost delegates to aclrtMalloc, so host-mapped-only init has malloc == malloc_host == 1.
+  EXPECT_EQ(acl_stub->malloc_host_calls_.load(), 1U);
+  EXPECT_EQ(acl_stub->malloc_calls_.load(), acl_stub->malloc_host_calls_.load());
+
+  aclrtStream fake_stream = reinterpret_cast<aclrtStream>(0x1234);
+  HixlOneSideOpParam param{};
+  std::vector<HixlOneSideOpDesc> large_descs(16U);
+  TransferKernelArgsBuffer large_buf{};
+  void *large_dev = nullptr;
+  ASSERT_EQ(pool.Acquire(large_descs.data(), 16U, param, large_buf, large_dev, fake_stream), SUCCESS);
+  EXPECT_EQ(acl_stub->h2d_async_calls_.load(), 0U);
+  EXPECT_TRUE(static_cast<const HixlOneSideOpParam *>(large_dev)->args_on_host);
+  pool.Release(large_buf);
+  pool.Finalize();
 }
 
 }  // namespace

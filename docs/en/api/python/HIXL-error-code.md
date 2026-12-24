@@ -28,4 +28,4 @@ The error codes are described below.
 | NOTIFY_FAILED | Notification failed | No | Reserved error code; currently not returned. |
 | UNSUPPORTED | Unsupported parameter or API | Yes | Check the API return information to determine whether the current configuration or feature is supported. If unsupported, use supported parameters or APIs. |
 | FAILED | General failure | No | Preserve the environment, obtain the Host/Device logs, and back them up. |
-| RESOURCE_EXHAUSTED | Resources exhausted; currently includes only stream resources. | Yes | Retry after resources are released. |
+| RESOURCE_EXHAUSTED | Resources exhausted (for example, stream resources, connection pool capacity, or transfer descriptor pool resources—including strict-mode slots and completion flags—are exhausted). | Yes | Reduce concurrency, or wait for in-flight transfers to complete and call `get_transfer_status`/`get_all_transfer_status` to release slots and other resources before retrying. |

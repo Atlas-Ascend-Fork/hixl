@@ -1527,43 +1527,43 @@ TEST_F(HixlCSClientSlotReuseFixture, AcquireSharedSlotReturnsNewSlotWhenNoActive
 }
 
 // ============================================================================
-// ConvertHostMappedDescs 地址转换测试
+// BatchValidateAndConvertIfNeeded 地址校验与转换测试
 // ============================================================================
 
-// 测试场景：remote_buf 错误地注册到 client_regions_（应该在 server_regions_），地址转换应失败
-TEST_F(HixlCSClientDeviceFixture, ConvertHostMappedDescsFailsIfRemoteRegisteredInWrongRegion) {
+// 测试场景：remote_buf 错误地注册到 client_regions_（应该在 server_regions_），校验与转换应失败
+TEST_F(HixlCSClientDeviceFixture, BatchValidateAndConvertIfNeededFailsIfRemoteRegisteredInWrongRegion) {
   // 错误：remote_buf 注册到 client_regions_（应该是 server_regions_）
   // local_buf 也注册到 client_regions_（正确）
-  cli_.mem_store_.RecordMemory(false, remote_buf_.data(), remote_buf_.size());
-  cli_.mem_store_.RecordMemory(false, local_buf_.data(), local_buf_.size());
+  cli_.mem_store_.RecordMemory(false, remote_buf_.data(), remote_buf_.size(), true, remote_buf_.data());
+  cli_.mem_store_.RecordMemory(false, local_buf_.data(), local_buf_.size(), true, local_buf_.data());
 
   HixlOneSideOpDesc desc{};
   desc.remote_buf = remote_buf_.data();
   desc.local_buf = local_buf_.data();
   desc.len = kLen8;
 
-  // 直接调用 ConvertHostMappedDescs，绕过 ValidateAddress
-  std::vector<HixlOneSideOpDesc> mutable_descs(1, desc);
-  const Status ret = DevChannel(cli_).ConvertHostMappedDescs(1, mutable_descs.data());
-  EXPECT_EQ(ret, FAILED);  // remote_buf 在错误的 regions，ConvertHostMappedDescs 会失败
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  const Status ret = cli_.mem_store_.BatchValidateAndConvertIfNeeded(1, &desc, converted, effective);
+  EXPECT_EQ(ret, PARAM_INVALID);
 }
 
-// 测试场景：local_buf 错误地注册到 server_regions_（应该在 client_regions_），地址转换应失败
-TEST_F(HixlCSClientDeviceFixture, ConvertHostMappedDescsFailsIfLocalRegisteredInWrongRegion) {
+// 测试场景：local_buf 错误地注册到 server_regions_（应该在 client_regions_），校验与转换应失败
+TEST_F(HixlCSClientDeviceFixture, BatchValidateAndConvertIfNeededFailsIfLocalRegisteredInWrongRegion) {
   // remote_buf 注册到 server_regions_（正确）
   // 错误：local_buf 也注册到 server_regions_（应该是 client_regions_）
-  cli_.mem_store_.RecordMemory(true, remote_buf_.data(), remote_buf_.size());
-  cli_.mem_store_.RecordMemory(true, local_buf_.data(), local_buf_.size());
+  cli_.mem_store_.RecordMemory(true, remote_buf_.data(), remote_buf_.size(), true, remote_buf_.data());
+  cli_.mem_store_.RecordMemory(true, local_buf_.data(), local_buf_.size(), true, local_buf_.data());
 
   HixlOneSideOpDesc desc{};
   desc.remote_buf = remote_buf_.data();
   desc.local_buf = local_buf_.data();
   desc.len = kLen8;
 
-  // 直接调用 ConvertHostMappedDescs，绕过 ValidateAddress
-  std::vector<HixlOneSideOpDesc> mutable_descs(1, desc);
-  const Status ret = DevChannel(cli_).ConvertHostMappedDescs(1, mutable_descs.data());
-  EXPECT_EQ(ret, FAILED);  // local_buf 在错误的 regions，ConvertHostMappedDescs 会失败
+  std::vector<HixlOneSideOpDesc> converted;
+  const HixlOneSideOpDesc *effective = nullptr;
+  const Status ret = cli_.mem_store_.BatchValidateAndConvertIfNeeded(1, &desc, converted, effective);
+  EXPECT_EQ(ret, PARAM_INVALID);
 }
 
 TEST_F(HixlCSClientSlotReuseFixture, CheckStatusDeviceReturnsFailedWhenErrFlagSet) {
@@ -1754,22 +1754,72 @@ TEST_F(HixlCSClientRuntimeArgsFixture, DisabledArenaLaunchesOnRuntimePath) {
   EXPECT_EQ(handle->kernel_args.front().slot_index_, -1);
 }
 
-// Without a configured limit the pool stays off: a launch takes the runtime path and the completion flag is a
-// per-transfer host flag.
-TEST_F(HixlCSClientUnsetArgsFixture, UnsetLimitLaunchesOnRuntimePath) {
+// Without a configured limit the pool creates a default ~32 MiB spillable arena: normal launches come from the
+// pooled arena, and when exhausted they spill cleanly to temporary runtime allocations instead of failing.
+TEST_F(HixlCSClientUnsetArgsFixture, UnsetLimitLaunchesFromDefaultSpillablePool) {
   auto *pool = ArgsPoolOf(cli_);
   ASSERT_NE(pool, nullptr);
-  EXPECT_FALSE(pool->Enabled());
+  EXPECT_TRUE(pool->Enabled());
+  EXPECT_TRUE(pool->AllowsSpill());
+  EXPECT_FALSE(pool->IsStrictLimit());
   auto &channel = DevChannel(cli_);
-  EXPECT_FALSE(channel.use_pooled_flag_);
+  EXPECT_TRUE(channel.use_pooled_flag_);
 
   DeviceCompleteHandle *handle = SubmitAsyncTransfer(cli_, SetupBatchTransfer(false));
   ASSERT_NE(handle, nullptr);
-  EXPECT_FALSE(handle->pooled_flag);
+  EXPECT_TRUE(handle->pooled_flag);
   ASSERT_EQ(handle->kernel_args.size(), 1U);
-  // The argument package of the launch is a temporary device buffer instead of a pooled slot.
-  EXPECT_NE(handle->kernel_args.front().temporary_dev_, nullptr);
-  EXPECT_EQ(handle->kernel_args.front().slot_index_, -1);
+  EXPECT_GE(handle->kernel_args.front().slot_index_, 0);
+  EXPECT_EQ(handle->kernel_args.front().temporary_dev_, nullptr);
+}
+
+TEST_F(HixlCSClientUnsetArgsFixture, DefaultSpillablePoolFallsBackToRuntimeWhenExhausted) {
+  auto *pool = ArgsPoolOf(cli_);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_TRUE(pool->AllowsSpill());
+  auto &channel = DevChannel(cli_);
+  ASSERT_TRUE(channel.use_pooled_flag_);
+
+  // Exhaust all pooled slots and flags to verify automatic spill to temporary runtime buffers/flags.
+  const HixlOneSideOpDesc desc = SetupBatchTransfer(false);
+  const uint32_t total_slots = pool->slot_bits_.SlotCount();
+  std::vector<TransferKernelArgsBuffer> held_slots;
+  held_slots.reserve(total_slots);
+  for (uint32_t i = 0U; i < total_slots; ++i) {
+    TransferKernelArgsBuffer slot;
+    void *param_dev = nullptr;
+    HixlOneSideOpParam param{};
+    param.list_num = 1U;
+    ASSERT_EQ(pool->Acquire(&desc, 1U, param, slot, param_dev), SUCCESS);
+    ASSERT_FALSE(slot.IsTemporary());
+    held_slots.push_back(std::move(slot));
+  }
+  std::vector<uint32_t> held_flags;
+  held_flags.reserve(pool->FlagCount());
+  uint32_t idx = 0U;
+  while (pool->AcquireFlag(idx) == SUCCESS) {
+    held_flags.push_back(idx);
+  }
+  ASSERT_EQ(held_flags.size(), pool->FlagCount());
+
+  DeviceCompleteHandle *spilled = SubmitAsyncTransfer(cli_, desc);
+  ASSERT_NE(spilled, nullptr);
+  EXPECT_FALSE(spilled->pooled_flag);
+  EXPECT_NE(spilled->host_flag, nullptr);
+  ASSERT_EQ(spilled->kernel_args.size(), 1U);
+  EXPECT_TRUE(spilled->kernel_args.front().IsTemporary());
+
+  // Release spilled handle cleanly and restore pool resources.
+  *static_cast<uint64_t *>(spilled->host_flag) = 1ULL;
+  HixlCompleteStatus st = HIXL_COMPLETE_STATUS_WAITING;
+  EXPECT_EQ(cli_.QueryCompleteStatus(spilled, &st), SUCCESS);
+  EXPECT_EQ(st, HIXL_COMPLETE_STATUS_COMPLETED);
+  for (auto &slot : held_slots) {
+    pool->Release(slot);
+  }
+  for (const uint32_t flag_idx : held_flags) {
+    pool->ReleaseFlag(flag_idx);
+  }
 }
 
 // Every client of a device borrows from the one arena that the TransferPool registered; a second client neither
@@ -2268,6 +2318,72 @@ TEST_F(HixlCSClientDeviceFixture, DestroyAbortsPendingAsyncTransferAndReleasesRe
   EXPECT_GE(abort_count, 1U);
   EXPECT_TRUE(channel.quarantined_flags_.empty());
   EXPECT_FALSE(pool->flag_bits_.IsTaken(flag_index));
+}
+
+// In default spillable mode, failing to register the optional pooled flag block falls back to the legacy
+// completion-flag path instead of failing HixlCSClient::Create.
+TEST_F(HixlCSClientUnsetArgsFixture, DefaultSpillablePoolFallsBackToLegacyFlagWhenPooledFlagRegFails) {
+  const EndpointDesc src = MakeLocalEndpoint();
+  const EndpointDesc dst = MakeRemoteEndpoint();
+  HixlClientConfig config{};
+  HixlClientDesc desc{};
+  desc.server_ip = "127.0.0.1";
+  desc.server_port = kDummyPort;
+  desc.local_endpoint = &src;
+  desc.remote_endpoint = &dst;
+
+  ResetMemRegRecord();
+  SetMemRegFailureOnCall(1U, HCCL_E_INTERNAL);
+  HixlCSClient other;
+  ASSERT_EQ(other.Create(&desc, &config), SUCCESS);
+  ResetMemRegRecord();
+
+  auto &other_channel = DevChannel(other);
+  EXPECT_FALSE(other_channel.use_pooled_flag_);
+  EXPECT_EQ(other_channel.pooled_flag_mem_handle_, nullptr);
+  EXPECT_NE(other_channel.flag_mem_handle_, nullptr);
+  EXPECT_EQ(other.Destroy(), SUCCESS);
+}
+
+class HixlCSClientStrictSmallBatchFixture : public HixlCSClientDeviceFixture {
+ protected:
+  std::string MakeGlobalResourceConfig() const override {
+    return R"({"transfer_config.max_inflight_desc":256,"transfer_config.max_transfer_count_per_batch":100})";
+  }
+};
+
+// In strict mode, internal batch splitting (max_transfer_count_per_batch=100 splits 128 descriptors into two
+// kernels: 100 + 28) reserves one slot per actual launched kernel and reports RESOURCE_EXHAUSTED when full.
+TEST_F(HixlCSClientStrictSmallBatchFixture, Non128BatchSizeReservesActualKernelSlotsInStrictMode) {
+  auto *pool = ArgsPoolOf(cli_);
+  ASSERT_NE(pool, nullptr);
+  ASSERT_EQ(pool->slot_bits_.SlotCount(), 2U);
+
+  std::vector<HixlOneSideOpDesc> descs = SetupBatchTransferList(257U);
+  void *rejected = nullptr;
+  EXPECT_EQ(cli_.BatchPutAsync(descs.data(), 257U, &rejected), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(rejected, nullptr);
+
+  MockAclRuntimeStub mock_acl;
+  llm::AclRuntimeStub::Install(&mock_acl);
+  EXPECT_CALL(mock_acl, aclrtValueWait(testing::_, testing::_, testing::_, testing::_))
+      .WillRepeatedly(testing::Return(ACL_SUCCESS));
+  EXPECT_CALL(mock_acl, aclrtValueWrite(testing::_, testing::_, testing::_, testing::_))
+      .WillRepeatedly(testing::Return(ACL_SUCCESS));
+  void *qh1 = nullptr;
+  void *qh2 = nullptr;
+  const Status ret1 = cli_.BatchPutAsync(descs.data(), 128U, &qh1);
+  const Status ret2 = cli_.BatchPutAsync(descs.data(), 1U, &qh2);
+  llm::AclRuntimeStub::UnInstall(&mock_acl);
+  ASSERT_EQ(ret1, SUCCESS);
+  EXPECT_EQ(ret2, RESOURCE_EXHAUSTED);
+  ASSERT_NE(qh1, nullptr);
+  EXPECT_EQ(qh2, nullptr);
+  EXPECT_EQ(BorrowedSlotCount(*pool), 2U);
+  auto *first = static_cast<DeviceCompleteHandle *>(qh1);
+  ASSERT_EQ(first->kernel_args.size(), 2U);
+  EXPECT_FALSE(first->kernel_args[0].IsTemporary());
+  EXPECT_FALSE(first->kernel_args[1].IsTemporary());
 }
 
 }  // namespace hixl

@@ -145,6 +145,7 @@ class TemporaryRtContext {
 
  private:
   aclrtContext prev_context_ = nullptr;
+  bool needs_restore_ = false;
 };
 
 }  // namespace hixl

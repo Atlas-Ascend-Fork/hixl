@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "acl/acl.h"
 #include "common/atomic_slot_bitmap.h"
 #include "common/hixl_inner_types.h"
 #include "common/transfer_config.h"
@@ -73,9 +74,11 @@ class TransferKernelArgsBuffer {
 // the host, because the AICPU kernels of these SoCs cannot read their arguments from host memory; otherwise it
 // is host memory mapped to the device.
 //
-// The pool supports two flows. With a registered arena a launch takes a pooled slot and a full pool reports
-// RESOURCE_EXHAUSTED; without an arena (transfer_config.max_inflight_desc unset or -1) every launch takes the
-// runtime path.
+// The pool supports three modes:
+//   - Unset (default): pre-allocates a ~32 MiB arena (kDefaultMaxInflightDesc) and spills to temporary runtime
+//     allocation when all pooled slots or completion flags are busy.
+//   - Explicit positive limit: registers a strictly bounded arena; a full pool reports RESOURCE_EXHAUSTED.
+//   - kMaxInflightDescDisabled (-1): leaves the arena unregistered and uses the runtime path for every launch.
 //
 // Slot ownership is tracked with an atomic bitmap and claimed/released with compare-exchange, so the hot path
 // takes no mutex. The arena is registered before any channel starts launching kernels and released after the
@@ -87,9 +90,11 @@ class TransferKernelArgsPool {
   TransferKernelArgsPool(const TransferKernelArgsPool &) = delete;
   TransferKernelArgsPool &operator=(const TransferKernelArgsPool &) = delete;
 
-  // Sizes the arena from transfer_config.max_inflight_desc, one slot per kInflightDescPerSlot descriptors. The
-  // arena is only registered for an explicitly configured limit; an unset limit and kMaxInflightDescDisabled leave
-  // it unregistered. An allocation failure is reported to the caller, which must fail its own initialization.
+  // Sizes the arena from transfer_config.max_inflight_desc, one slot per kInflightDescPerSlot descriptors.
+  // - std::nullopt: pre-allocates the default ~32 MiB spillable arena (kDefaultMaxInflightDesc); if arena
+  //   allocation fails, logs a warning and falls back gracefully to the runtime path.
+  // - kMaxInflightDescDisabled (-1): leaves the arena unregistered (runtime path).
+  // - Explicit positive limit: registers a strictly bounded arena; an allocation failure fails initialization.
   Status Initialize(std::optional<int32_t> max_inflight_desc);
   void Finalize();
 
@@ -97,16 +102,24 @@ class TransferKernelArgsPool {
   bool Enabled() const {
     return enabled_.load(std::memory_order_acquire);
   }
+  // True when an explicit max_inflight_desc limit is active (exhaustion reports RESOURCE_EXHAUSTED).
+  bool IsStrictLimit() const {
+    return enabled_.load(std::memory_order_acquire) && strict_limit_;
+  }
+  // True when a registered arena falls back to temporary runtime allocations on exhaustion.
+  bool AllowsSpill() const {
+    return enabled_.load(std::memory_order_acquire) && !strict_limit_;
+  }
 
   // Copies the caller's (already host-address-converted) descriptors and param into a pooled or
   // runtime buffer, fills param.op_desc_list_addr, publishes it to the device when a runtime buffer is
   // used, and returns only the device launch address.
   Status Acquire(const HixlOneSideOpDesc *descs, uint32_t desc_num, const HixlOneSideOpParam &param,
-                 TransferKernelArgsBuffer &args_buffer, void *&param_dev);
-  // Claims count slots for the kernels of one transfer before any of them is launched. When fewer than count
+                 TransferKernelArgsBuffer &args_buffer, void *&param_dev, aclrtStream stream = nullptr);
+  // Claims count slots for the kernels of one transfer before any work is queued. When fewer than count
   // slots are free, every claimed slot is given back and RESOURCE_EXHAUSTED is returned, so nothing of the
-  // transfer is on a stream at that point. Without a registered arena nothing is claimed and the buffers stay
-  // empty for the runtime path.
+  // transfer is on a stream at that point. Without a strict-limit arena (disabled or spillable) nothing is
+  // claimed and the buffers stay empty.
   Status AcquireSlots(uint32_t count, std::vector<TransferKernelArgsBuffer> &args_buffers);
   // Writes the argument package of one kernel into a slot claimed by AcquireSlots. On failure the slot is
   // returned and the buffer is emptied.
@@ -149,6 +162,7 @@ class TransferKernelArgsPool {
   // Allocates the arena: device memory mapped to the host where the shared memory is device-owned, otherwise
   // host memory mapped to the device.
   Status AllocateArena();
+  void TryAllocDeviceMirror();
   Status AllocDeviceMappedArena(uint64_t total_bytes, uint32_t logic_dev_id, void *&host_va, void *&device_va);
   Status AllocHostMappedArena(uint64_t total_bytes, uint32_t logic_dev_id, void *&host_va, void *&device_va);
   void FreeArena();
@@ -160,19 +174,23 @@ class TransferKernelArgsPool {
   int32_t TryAcquireSlot();
   void ReleaseSlot(uint32_t index);
   Status AcquirePooled(uint32_t index, const HixlOneSideOpDesc *descs, uint32_t desc_num,
-                       const HixlOneSideOpParam &param, TransferKernelArgsBuffer &args_buffer, void *&param_dev);
+                       const HixlOneSideOpParam &param, TransferKernelArgsBuffer &args_buffer, void *&param_dev,
+                       aclrtStream stream);
   Status AcquireRuntime(const HixlOneSideOpDesc *descs, uint32_t desc_num, const HixlOneSideOpParam &param,
                         TransferKernelArgsBuffer &args_buffer, void *&param_dev);
   // Writes the argument package into the host view of one launch buffer: descriptors after the param, then the
   // param with op_desc_list_addr pointing at the device view of the descriptors and args_on_host telling the kernel
   // whether the buffer is host memory mapped to the device.
-  Status WriteArgs(uint8_t *host_base, uint8_t *dev_base, const HixlOneSideOpDesc *descs, uint32_t desc_num,
-                   const HixlOneSideOpParam &param, bool args_on_host) const;
+  Status WriteArgs(uint8_t *host_base, uint8_t *dev_base, uint32_t desc_capacity, const HixlOneSideOpDesc *descs,
+                   uint32_t desc_num, const HixlOneSideOpParam &param, bool args_on_host) const;
 
   int32_t device_id_{-1};
   void *arena_host_{nullptr};
   void *arena_dev_{nullptr};
+  void *dev_mirror_{nullptr};
+  uint32_t dev_mirror_slot_count_{0U};
   bool arena_from_device_{false};
+  bool strict_limit_{false};
   std::atomic<bool> enabled_{false};
   uint32_t slot_count_{0U};
   // One bit per slot: set means borrowed. The two levels keep a claim from walking over borrowed slots.

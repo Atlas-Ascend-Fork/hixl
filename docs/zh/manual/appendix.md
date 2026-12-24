@@ -171,7 +171,7 @@ dis startup
 | `multi_channel.num_workers` | 1 | 1 表示关闭多通道 |
 | `multi_channel.split_batch_size` | 128 | 单次传输 buffer 数超过该值时拆分 |
 | `max_transfer_count_per_batch` | 1920 | 单个内部传输批次的最大 buffer 数 |
-| `max_inflight_desc` | 关闭 | 传输任务下发时允许同时在途的描述符总数上限；`-1` 表示关闭 |
+| `max_inflight_desc` | 未显式配置时默认约 32 MB 可溢出缓存池 | 传输任务下发时允许同时在途的描述符总数上限，同 device 以首个生效配置模式为准；显式配置正数时超限返回 `RESOURCE_EXHAUSTED`（host 内存模式下不额外申请 device 镜像），未配置时池满自动回退临时申请（host 内存模式下初始化时额外预分配最多约 32 MB device 镜像，用于多描述符批次，申请失败自动回退），`-1` 表示关闭 |
 | HCCL 建链总超时 | 120 s | `HCCL_CONNECT_TIMEOUT` 默认值 |
 | HIXL 单实例注册项 | 建议不超过 4K | 过多会增加建链耗时和 OOM 风险 |
 | A2/A3 设备侧监听端口 | 16666 | `comm_resource_config.listen_port` 未配置时 |

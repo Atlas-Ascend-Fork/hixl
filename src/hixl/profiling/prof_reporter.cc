@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstdint>
+#include <new>
 #include <utility>
 
 #include "prof_proxy.h"
@@ -15,7 +17,16 @@
 
 namespace hixl {
 ProfStartPtr GetProfStart(const HixlProfType prof_type) {
-  return std::make_shared<ProfStart>(prof_type);
+  const uint64_t rid = HixlGetProfFuncs().start(prof_type);
+  if (rid == kInvalidProfRange) {
+    return nullptr;
+  }
+  try {
+    return std::make_shared<ProfStart>(rid);
+  } catch (const std::bad_alloc &) {
+    HixlGetProfFuncs().stop(rid);
+    throw;
+  }
 }
 
 HixlProfilingReporter::HixlProfilingReporter(const HixlProfType api_id) : prof_start_(GetProfStart(api_id)) {}

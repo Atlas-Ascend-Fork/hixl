@@ -42,21 +42,35 @@ TransferKernelArgsPool::~TransferKernelArgsPool() {
 }
 
 Status TransferKernelArgsPool::Initialize(std::optional<int32_t> max_inflight_desc) {
-  // The pool is only registered for an explicitly configured limit.
-  if (!max_inflight_desc.has_value() || (max_inflight_desc == std::optional<int32_t>(kMaxInflightDescDisabled))) {
+  if (max_inflight_desc == std::optional<int32_t>(kMaxInflightDescDisabled)) {
+    strict_limit_ = false;
     HIXL_LOGI("[TransferKernelArgsPool] arena disabled by option, runtime path. device_id=%d", device_id_);
     return SUCCESS;
   }
-  const int64_t desc_num = *max_inflight_desc;
+  const bool is_default = !max_inflight_desc.has_value();
+  const int64_t desc_num = is_default ? kDefaultMaxInflightDesc : *max_inflight_desc;
   HIXL_CHK_BOOL_RET_STATUS(IsValidMaxInflightDesc(desc_num), PARAM_INVALID,
                            "[TransferKernelArgsPool] invalid max_inflight_desc=%lld. device_id=%d",
                            static_cast<long long>(desc_num), device_id_);
   // One slot holds the kernel arguments of one launch (kInflightDescPerSlot descriptors); one completion flag is
-  // appended per slot.
+  // appended per slot. Set strict_limit_ before AllocateArena() so explicit host-mapped pools skip dev_mirror_.
   slot_count_ = static_cast<uint32_t>(desc_num / kInflightDescPerSlot);
-  HIXL_CHK_STATUS_RET(AllocateArena(),
-                      "[TransferKernelArgsPool] allocate arena failed. device_id=%d max_inflight_desc=%lld", device_id_,
-                      static_cast<long long>(desc_num));
+  strict_limit_ = !is_default;
+  const Status alloc_ret = AllocateArena();
+  if (alloc_ret != SUCCESS) {
+    slot_count_ = 0U;
+    strict_limit_ = false;
+    if (is_default) {
+      HIXL_LOGW(
+          "[TransferKernelArgsPool] Failed to allocate default arena (ret=%u), falling back to runtime path. "
+          "device_id=%d",
+          static_cast<uint32_t>(alloc_ret), device_id_);
+      return SUCCESS;
+    }
+    HIXL_LOGE(alloc_ret, "[TransferKernelArgsPool] Failed to allocate arena. device_id=%d max_inflight_desc=%lld",
+              device_id_, static_cast<long long>(desc_num));
+    return alloc_ret;
+  }
   // Publish the fully initialized arena only after its memory and bitmap are ready.
   enabled_.store(true, std::memory_order_release);
   return SUCCESS;
@@ -66,6 +80,7 @@ void TransferKernelArgsPool::Finalize() {
   // Stop new borrows first; finalization runs after the last channel stopped launching kernels, so no Acquire is
   // in flight and the arena can be released without a lock.
   enabled_.store(false, std::memory_order_release);
+  strict_limit_ = false;
   FreeArena();
   slot_count_ = 0U;
 }
@@ -96,6 +111,9 @@ Status TransferKernelArgsPool::AllocateArena() {
   arena_host_ = host_va;
   arena_dev_ = device_va;
   arena_from_device_ = from_device;
+  if (!from_device && !strict_limit_) {
+    TryAllocDeviceMirror();
+  }
   flag_host_base_ = reinterpret_cast<uint64_t *>(static_cast<uint8_t *>(host_va) + arg_bytes);
   flag_dev_base_ = static_cast<uint8_t *>(device_va) + arg_bytes;
   flag_count_ = slot_count_;
@@ -106,10 +124,33 @@ Status TransferKernelArgsPool::AllocateArena() {
   InitFlagBitmap();
   HIXL_EVENT(
       "[TransferKernelArgsPool] arena ready. device_id=%d slots=%u slot_bytes=%u total_bytes=%llu "
-      "from_device=%d host=%p device=%p",
+      "from_device=%d dev_mirror=%d host=%p device=%p",
       device_id_, slot_count_, SlotBytes(), static_cast<unsigned long long>(total_bytes),
-      static_cast<int32_t>(from_device), host_va, device_va);
+      static_cast<int32_t>(from_device), static_cast<int32_t>(dev_mirror_ != nullptr), host_va, device_va);
   return SUCCESS;
+}
+
+void TransferKernelArgsPool::TryAllocDeviceMirror() {
+  // Default spillable pool only: best-effort device HBM mirror (~32 MiB budget) for multi-descriptor
+  // batches so AICPU reads descriptors from local HBM via async H2D instead of crossing host-device link
+  // per descriptor. Explicit max_inflight_desc keeps the original host-mapped device-copy path.
+  const uint32_t mirror_slots = slot_count_;
+  const uint64_t mirror_bytes = static_cast<uint64_t>(mirror_slots) * static_cast<uint64_t>(SlotBytes());
+  if (mirror_bytes == 0U) {
+    return;
+  }
+  void *mirror = nullptr;
+  const aclError mirror_ret =
+      aclrtMalloc(&mirror, mirror_bytes, static_cast<aclrtMemMallocPolicy>(ACL_MEM_TYPE_HIGH_BAND_WIDTH));
+  if (mirror_ret == ACL_SUCCESS) {
+    dev_mirror_ = mirror;
+    dev_mirror_slot_count_ = mirror_slots;
+    return;
+  }
+  HIXL_LOGW(
+      "[TransferKernelArgsPool] Failed to allocate default device mirror (ret=%d, size=%llu bytes), falling back to "
+      "host-mapped arena. device_id=%d",
+      static_cast<int32_t>(mirror_ret), static_cast<unsigned long long>(mirror_bytes), device_id_);
 }
 
 Status TransferKernelArgsPool::AllocDeviceMappedArena(uint64_t total_bytes, uint32_t logic_dev_id, void *&host_va,
@@ -166,6 +207,12 @@ void TransferKernelArgsPool::FreeArena() {
   arena_host_ = nullptr;
   arena_dev_ = nullptr;
   arena_from_device_ = false;
+  if (dev_mirror_ != nullptr) {
+    HIXL_CHK_ACL(aclrtFree(dev_mirror_), "[TransferKernelArgsPool] Failed to free dev_mirror. device_id=%d",
+                 device_id_);
+    dev_mirror_ = nullptr;
+    dev_mirror_slot_count_ = 0U;
+  }
 
   int32_t logic_dev_id = 0;
   const aclError logic_ret = aclrtGetLogicDevIdByUserDevId(device_id_, &logic_dev_id);
@@ -222,7 +269,10 @@ Status TransferKernelArgsPool::AcquireFlag(uint32_t &flag_index) {
   }
   const int32_t index = TryAcquireFlag();
   if (index < 0) {
-    HIXL_EVENT("[TransferKernelArgsPool] no free completion flags. device_id=%d flags=%u", device_id_, flag_count_);
+    if (strict_limit_) {
+      HIXL_LOGW("[TransferKernelArgsPool] no free completion flags (retryable). device_id=%d flags=%u", device_id_,
+                flag_count_);
+    }
     return RESOURCE_EXHAUSTED;
   }
   flag_index = static_cast<uint32_t>(index);
@@ -250,26 +300,30 @@ uint64_t TransferKernelArgsPool::FlagDevAddr(uint32_t flag_index) const {
 
 Status TransferKernelArgsPool::Acquire(const HixlOneSideOpDesc *descs, uint32_t desc_num,
                                        const HixlOneSideOpParam &param, TransferKernelArgsBuffer &args_buffer,
-                                       void *&param_dev) {
+                                       void *&param_dev, aclrtStream stream) {
   HIXL_CHK_STATUS_RET(ValidateDescriptors(descs, desc_num, DescBytes()),
                       "[TransferKernelArgsPool] invalid descriptors");
 
   if (enabled_.load(std::memory_order_acquire)) {
     const int32_t index = TryAcquireSlot();
     if (index >= 0) {
-      return AcquirePooled(static_cast<uint32_t>(index), descs, desc_num, param, args_buffer, param_dev);
+      return AcquirePooled(static_cast<uint32_t>(index), descs, desc_num, param, args_buffer, param_dev, stream);
     }
-    // A registered pool is always bounded: a full pool is reported instead of spilling to a temporary buffer.
-    HIXL_EVENT("[TransferKernelArgsPool] no free slots. device_id=%d slots=%u desc_num=%u", device_id_, slot_count_,
-               desc_num);
-    return RESOURCE_EXHAUSTED;
+    if (strict_limit_) {
+      // An explicitly configured pool is strictly bounded: report shortage instead of spilling.
+      HIXL_LOGW("[TransferKernelArgsPool] no free slots (retryable). device_id=%d slots=%u desc_num=%u", device_id_,
+                slot_count_, desc_num);
+      return RESOURCE_EXHAUSTED;
+    }
   }
   return AcquireRuntime(descs, desc_num, param, args_buffer, param_dev);
 }
 
 Status TransferKernelArgsPool::AcquireSlots(uint32_t count, std::vector<TransferKernelArgsBuffer> &args_buffers) {
   args_buffers.clear();
-  if (!Enabled()) {
+  // Only strictly bounded pools need upfront all-or-nothing reservation; spillable pools claim per chunk and
+  // transparently spill to temporary allocations if exhausted.
+  if (!Enabled() || !strict_limit_) {
     return SUCCESS;
   }
   args_buffers.reserve(count);
@@ -281,8 +335,8 @@ Status TransferKernelArgsPool::AcquireSlots(uint32_t count, std::vector<Transfer
         ReleaseSlot(static_cast<uint32_t>(args_buffer.slot_index_));
       }
       args_buffers.clear();
-      HIXL_EVENT("[TransferKernelArgsPool] no free slots for %u kernels, %u claimed. device_id=%d", count, i,
-                 device_id_);
+      HIXL_LOGW("[TransferKernelArgsPool] no free slots for %u kernels, %u claimed (retryable). device_id=%d", count, i,
+                device_id_);
       return RESOURCE_EXHAUSTED;
     }
     TransferKernelArgsBuffer args_buffer;
@@ -299,7 +353,8 @@ Status TransferKernelArgsPool::FillReservedSlot(TransferKernelArgsBuffer &args_b
   HIXL_CHK_STATUS_RET(ValidateDescriptors(descs, desc_num, DescBytes()),
                       "[TransferKernelArgsPool] invalid descriptors");
   const int32_t index = args_buffer.slot_index_;
-  const Status ret = AcquirePooled(static_cast<uint32_t>(index), descs, desc_num, param, args_buffer, param_dev);
+  const Status ret =
+      AcquirePooled(static_cast<uint32_t>(index), descs, desc_num, param, args_buffer, param_dev, nullptr);
   if (ret != SUCCESS) {
     // AcquirePooled has returned the slot, so the buffer must not return it a second time.
     args_buffer = TransferKernelArgsBuffer{};
@@ -309,20 +364,40 @@ Status TransferKernelArgsPool::FillReservedSlot(TransferKernelArgsBuffer &args_b
 
 Status TransferKernelArgsPool::AcquirePooled(uint32_t index, const HixlOneSideOpDesc *descs, uint32_t desc_num,
                                              const HixlOneSideOpParam &param, TransferKernelArgsBuffer &args_buffer,
-                                             void *&param_dev) {
+                                             void *&param_dev, aclrtStream stream) {
   if ((index >= slot_count_) || (arena_host_ == nullptr) || (arena_dev_ == nullptr)) {
     ReleaseSlot(index);
     return FAILED;
   }
   const uint64_t offset = static_cast<uint64_t>(index) * static_cast<uint64_t>(SlotBytes());
   auto *host_base = static_cast<uint8_t *>(arena_host_) + offset;
-  auto *dev_base = static_cast<uint8_t *>(arena_dev_) + offset;
-  const Status write_ret = WriteArgs(host_base, dev_base, descs, desc_num, param, !arena_from_device_);
+  // Small descriptor batches write straight into the host-mapped slot for minimum launch latency;
+  // larger batches stage asynchronously into the pre-allocated device HBM mirror on the same stream.
+  constexpr uint32_t kInlineHostMappedMaxDescs = 4U;
+  const bool use_dev_mirror = (!strict_limit_) && (!arena_from_device_) && (dev_mirror_ != nullptr) &&
+                              (index < dev_mirror_slot_count_) && (stream != nullptr) &&
+                              (desc_num > kInlineHostMappedMaxDescs);
+  auto *dev_base = static_cast<uint8_t *>(use_dev_mirror ? dev_mirror_ : arena_dev_) + offset;
+  const bool args_on_host = !arena_from_device_ && !use_dev_mirror;
+  const Status write_ret = WriteArgs(host_base, dev_base, DescBytes(), descs, desc_num, param, args_on_host);
   if (write_ret != SUCCESS) {
     ReleaseSlot(index);
     HIXL_LOGE(write_ret, "[TransferKernelArgsPool] write pooled kernel args failed. device_id=%d slot=%u", device_id_,
               index);
     return write_ret;
+  }
+  if (use_dev_mirror) {
+    const uint32_t copy_bytes = ParamBytes() + desc_num * static_cast<uint32_t>(sizeof(HixlOneSideOpDesc));
+    const aclError copy_ret =
+        aclrtMemcpyAsync(dev_base, copy_bytes, host_base, copy_bytes, ACL_MEMCPY_HOST_TO_DEVICE, stream);
+    if (copy_ret != ACL_SUCCESS) {
+      ReleaseSlot(index);
+      HIXL_LOGE(FAILED,
+                "[TransferKernelArgsPool] Call api:aclrtMemcpyAsync failed, ret=%d, device_id=%d, slot=%u, "
+                "size=%u bytes",
+                static_cast<int32_t>(copy_ret), device_id_, index, copy_bytes);
+      return FAILED;
+    }
   }
 
   args_buffer.slot_index_ = static_cast<int32_t>(index);
@@ -331,10 +406,11 @@ Status TransferKernelArgsPool::AcquirePooled(uint32_t index, const HixlOneSideOp
   return SUCCESS;
 }
 
-Status TransferKernelArgsPool::WriteArgs(uint8_t *host_base, uint8_t *dev_base, const HixlOneSideOpDesc *descs,
-                                         uint32_t desc_num, const HixlOneSideOpParam &param, bool args_on_host) const {
+Status TransferKernelArgsPool::WriteArgs(uint8_t *host_base, uint8_t *dev_base, uint32_t desc_capacity,
+                                         const HixlOneSideOpDesc *descs, uint32_t desc_num,
+                                         const HixlOneSideOpParam &param, bool args_on_host) const {
   const uint64_t desc_bytes = static_cast<uint64_t>(desc_num) * sizeof(HixlOneSideOpDesc);
-  const errno_t desc_ret = memcpy_s(host_base + ParamBytes(), DescBytes(), descs, desc_bytes);
+  const errno_t desc_ret = memcpy_s(host_base + ParamBytes(), desc_capacity, descs, desc_bytes);
   HIXL_CHK_BOOL_RET_STATUS(desc_ret == EOK, FAILED,
                            "[TransferKernelArgsPool] Call api:memcpy_s failed, ret=%d, device_id=%d "
                            "desc_bytes=%llu bytes",
@@ -353,7 +429,8 @@ Status TransferKernelArgsPool::WriteArgs(uint8_t *host_base, uint8_t *dev_base, 
 Status TransferKernelArgsPool::AcquireRuntime(const HixlOneSideOpDesc *descs, uint32_t desc_num,
                                               const HixlOneSideOpParam &param, TransferKernelArgsBuffer &args_buffer,
                                               void *&param_dev) {
-  const uint32_t bytes = SlotBytes();
+  const uint32_t desc_bytes = desc_num * static_cast<uint32_t>(sizeof(HixlOneSideOpDesc));
+  const uint32_t bytes = ParamBytes() + desc_bytes;
   std::vector<uint8_t> staging(bytes);
   void *device_va = nullptr;
   HIXL_CHK_ACL_RET(aclrtMalloc(&device_va, bytes, ACL_MEM_MALLOC_NORMAL_ONLY),
@@ -365,8 +442,9 @@ Status TransferKernelArgsPool::AcquireRuntime(const HixlOneSideOpDesc *descs, ui
                            }
                          }));
   // The temporary buffer is device memory, so the kernel reads it in place.
-  HIXL_CHK_STATUS_RET(WriteArgs(staging.data(), static_cast<uint8_t *>(device_va), descs, desc_num, param, false),
-                      "[TransferKernelArgsPool] write temporary kernel args failed. device_id=%d", device_id_);
+  HIXL_CHK_STATUS_RET(
+      WriteArgs(staging.data(), static_cast<uint8_t *>(device_va), desc_bytes, descs, desc_num, param, false),
+      "[TransferKernelArgsPool] write temporary kernel args failed. device_id=%d", device_id_);
   // aclrtMemcpy is synchronous, so the staging buffer is no longer referenced once it returns.
   HIXL_CHK_ACL_RET(aclrtMemcpy(device_va, bytes, staging.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE),
                    "[TransferKernelArgsPool] temporary buffer. device_id=%d size=%u bytes", device_id_, bytes);

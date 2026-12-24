@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -21,7 +22,7 @@
 #include "prof_proxy.h"
 
 namespace {
-bool g_prof_run = false;
+std::atomic<bool> g_prof_run{false};
 std::mutex g_prof_mutex;
 std::unordered_set<uint32_t> g_device_list;
 std::map<uint64_t, std::pair<uint64_t, hixl::HixlProfType>> g_msprof_ranges;
@@ -57,8 +58,11 @@ uint64_t AllocateMsprofRangeId() {
 }
 
 uint64_t StartMsprofRange(const hixl::HixlProfType api_id) {
+  if (!g_prof_run.load(std::memory_order_acquire)) {
+    return hixl::kInvalidProfRange;
+  }
   const std::lock_guard<std::mutex> lk(g_prof_mutex);
-  if (!g_prof_run) {
+  if (!g_prof_run.load(std::memory_order_relaxed)) {
     return hixl::kInvalidProfRange;
   }
   const uint64_t range_id = AllocateMsprofRangeId();
@@ -78,7 +82,7 @@ void StopMsprofRange(const uint64_t range_id) {
     begin_time = iter->second.first;
     api_id = iter->second.second;
     g_msprof_ranges.erase(iter);
-    if (!g_prof_run || (begin_time == 0UL)) {
+    if (!g_prof_run.load(std::memory_order_relaxed) || (begin_time == 0UL)) {
       return;
     }
   }
@@ -125,13 +129,13 @@ aclError UpdateDeviceList(const uint32_t *const device_id_list, const uint32_t d
 
 aclError ProfInnerStart(const MsprofCommandHandle *const profiler_config) {
   HIXL_LOGI("[Hixl Profiling] Start to execute profInnerStart");
-  if (!g_prof_run) {
+  if (!g_prof_run.load(std::memory_order_relaxed)) {
     const aclError reg_ret = RegisterProfType();
     if (reg_ret != ACL_SUCCESS) {
       HIXL_LOGE(ACL_ERROR_PROFILING_FAILURE, "[Hixl Profiling] Register prof type failed, ret:%d", reg_ret);
       return ACL_ERROR_PROFILING_FAILURE;
     }
-    g_prof_run = true;
+    g_prof_run.store(true, std::memory_order_release);
   }
   return UpdateDeviceList(profiler_config->devIdList, profiler_config->devNums, true);
 }
@@ -142,8 +146,8 @@ aclError ProfInnerStop(const MsprofCommandHandle *const profiler_config) {
   if (remove_ret != ACL_SUCCESS) {
     return remove_ret;
   }
-  if (g_device_list.empty() && g_prof_run) {
-    g_prof_run = false;
+  if (g_device_list.empty() && g_prof_run.load(std::memory_order_relaxed)) {
+    g_prof_run.store(false, std::memory_order_release);
   }
   HIXL_LOGI("[Hixl Profiling] Successfully execute ProfInnerStop");
   return ACL_SUCCESS;

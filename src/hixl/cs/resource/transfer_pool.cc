@@ -232,7 +232,7 @@ void TransferPool::OnHostException(const HcommExceptionInfo *raw_info, void *use
 void TransferPool::AbortSlotStreamOnHostExceptionLocked(uint32_t idx, const HcommExceptionInfo &info) {
   Slot &slot = slots_[idx];
   if (slot.err_flag_host_addr != nullptr) {
-    *(slot.err_flag_host_addr) = 1U;
+    __atomic_store_n(slot.err_flag_host_addr, 1U, __ATOMIC_RELEASE);
   }
   // (2) 可观测性。
   HIXL_LOGE(FAILED, "[TransferPool] device kernel exception. device_id=%d slot=%u thread=%lu taskId=%u retCode=%u",
@@ -312,7 +312,7 @@ void TransferPool::RollbackInitializeLocked() {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
     kernel_args_pool_.reset();
   }
-  kernel_args_max_inflight_desc_.reset();
+  kernel_args_mode_.reset();
   DeinitAllSlotsLocked();
 }
 
@@ -327,18 +327,23 @@ Status TransferPool::ConfigureKernelArgsPoolLocked(const GlobalConfig *config) {
     return SUCCESS;
   }
   const std::optional<int32_t> max_inflight_desc = config->MaxInflightDesc();
-  // The pool is off unless a limit is configured. The first configured limit wins for the device: a later caller
-  // with another limit keeps the registered pool, which is reported so that the difference is visible.
-  if (!max_inflight_desc.has_value() || (max_inflight_desc == std::optional<int32_t>(kMaxInflightDescDisabled))) {
+  const KernelArgsPoolMode requested{
+      max_inflight_desc.value_or(kDefaultMaxInflightDesc),
+      max_inflight_desc.has_value() && (*max_inflight_desc != kMaxInflightDescDisabled),
+  };
+  if (kernel_args_mode_.has_value()) {
+    if (!(*kernel_args_mode_ == requested)) {
+      HIXL_LOGW(
+          "[TransferPool] kernel args pool already configured with max_inflight_desc=%d (strict=%d), ignore "
+          "requested max_inflight_desc=%d (strict=%d). device_id=%d",
+          kernel_args_mode_->max_inflight_desc, static_cast<int32_t>(kernel_args_mode_->strict_limit),
+          requested.max_inflight_desc, static_cast<int32_t>(requested.strict_limit), device_id_);
+    }
     return SUCCESS;
   }
-  if (kernel_args_max_inflight_desc_.has_value()) {
-    if (*kernel_args_max_inflight_desc_ != *max_inflight_desc) {
-      HIXL_LOGW(
-          "[TransferPool] kernel args arena already registered with max_inflight_desc=%d, ignore requested "
-          "max_inflight_desc=%d. device_id=%d",
-          *kernel_args_max_inflight_desc_, *max_inflight_desc, device_id_);
-    }
+  if (requested.max_inflight_desc == kMaxInflightDescDisabled) {
+    kernel_args_mode_ = requested;
+    HIXL_LOGI("[TransferPool] kernel args pool disabled by config. device_id=%d", device_id_);
     return SUCCESS;
   }
   {
@@ -346,9 +351,15 @@ Status TransferPool::ConfigureKernelArgsPoolLocked(const GlobalConfig *config) {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
     HIXL_CHK_STATUS_RET(kernel_args_pool_->Initialize(max_inflight_desc),
                         "[TransferPool] init kernel args pool failed. device_id=%d max_inflight_desc=%d", device_id_,
-                        *max_inflight_desc);
+                        requested.max_inflight_desc);
   }
-  kernel_args_max_inflight_desc_ = *max_inflight_desc;
+  if (kernel_args_pool_->Enabled()) {
+    kernel_args_mode_ = requested;
+  } else {
+    // Default arena allocation fell back to the runtime path: lock the mode to disabled so later
+    // clients never re-enter Initialize() concurrently with live channels on this device.
+    kernel_args_mode_ = KernelArgsPoolMode{kMaxInflightDescDisabled, false};
+  }
   return SUCCESS;
 }
 
@@ -540,7 +551,7 @@ void TransferPool::Finalize() {
       const hixl::TemporaryRtContext rts_guard(rts_context_);
       kernel_args_pool_.reset();
     }
-    kernel_args_max_inflight_desc_.reset();
+    kernel_args_mode_.reset();
     DeinitAllSlotsLocked();
   }
   HIXL_LOGI("[TransferPool] Finalize success. device_id=%d ref_cnt=%u", device_id_, ref_cnt_);
@@ -585,7 +596,7 @@ Status TransferPool::AcquireSlot(SlotHandle *handle) {
   return claim_and_fill();
 }
 
-void TransferPool::Release(const SlotHandle &handle) {
+void TransferPool::Release(const SlotHandle &handle, bool reset_completion_flag) {
   HIXL_LOGD("[TransferPool] Release start. device_id=%d slot=%u", handle.device_id, handle.slot_index);
   if (handle.device_id != device_id_) {
     HIXL_LOGW("[TransferPool] Release device_id mismatch. pool=%d handle=%d slot=%u", device_id_, handle.device_id,
@@ -594,14 +605,14 @@ void TransferPool::Release(const SlotHandle &handle) {
   }
   if (!TryEnterDataOp()) {
     std::lock_guard<std::mutex> lock(mu_);
-    ReleaseSlot(handle);
+    ReleaseSlot(handle, reset_completion_flag);
     return;
   }
   HIXL_DISMISSABLE_GUARD(data_op_guard, ([this]() { LeaveDataOp(); }));
-  ReleaseSlot(handle);
+  ReleaseSlot(handle, reset_completion_flag);
 }
 
-void TransferPool::ReleaseSlot(const SlotHandle &handle) {
+void TransferPool::ReleaseSlot(const SlotHandle &handle, bool reset_completion_flag) {
   if (handle.slot_index >= pool_size_) {
     HIXL_LOGW("[TransferPool] Release invalid slot index %u (device_id=%d)", handle.slot_index, device_id_);
     return;
@@ -618,7 +629,9 @@ void TransferPool::ReleaseSlot(const SlotHandle &handle) {
   }
   slot.launched_tasks = handle.launched_tasks;
   ResetSlotErrFlagLocked(handle.slot_index);
-  ResetSlotFlagLocked(slot);
+  if (reset_completion_flag) {
+    ResetSlotFlagLocked(slot);
+  }
   // 清 host 异常回调单次消费标志，防止污染下一个使用者。
   slot.cb_aborted = false;
   // The flags are reset before the slot becomes visible to other acquirers.
@@ -968,6 +981,12 @@ void TransferPool::DeinitAllSlotsLocked() {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
     FreeErrFlagMemLocked();
   }
+  // Stop lock-free readers before unloading kernel binaries and tearing down resources.
+  inited_.store(false, std::memory_order_release);
+  atomic_batch_get_.store(nullptr, std::memory_order_release);
+  atomic_batch_put_.store(nullptr, std::memory_order_release);
+  atomic_ubmem_read_.store(nullptr, std::memory_order_release);
+  atomic_ubmem_write_.store(nullptr, std::memory_order_release);
   if (kernel_bin_handle_ != nullptr) {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
     HIXL_CHK_ACL(aclrtBinaryUnLoad(kernel_bin_handle_));
@@ -982,7 +1001,6 @@ void TransferPool::DeinitAllSlotsLocked() {
   slots_.clear();
   pool_size_ = 0U;
   slot_bits_.Reset();
-  inited_ = false;
 }
 
 Status TransferPool::EnsureContextLocked(Slot &slot) const {
@@ -1210,7 +1228,7 @@ void TransferPool::ResetSlotErrFlagLocked(uint32_t slot_index) const {
     return;
   }
   uint8_t *host_base = static_cast<uint8_t *>(err_flag_host_base_);
-  host_base[slot_index] = 0U;
+  __atomic_store_n(&host_base[slot_index], 0U, __ATOMIC_RELEASE);
 }
 
 Status TransferPool::EnsureFlagBlockLocked() {
@@ -1273,6 +1291,8 @@ Status TransferPool::EnsureDeviceKernelsLocked() {
   HIXL_CHECK_NOTNULL(device_func_handles_.batch_get, "[TransferPool] batch get func is null");
   HIXL_CHECK_NOTNULL(device_func_handles_.batch_put, "[TransferPool] batch put func is null");
   HIXL_CHECK_NOTNULL(device_func_handles_.sync_transfer_context, "[TransferPool] sync transfer context func is null");
+  atomic_batch_get_.store(device_func_handles_.batch_get, std::memory_order_release);
+  atomic_batch_put_.store(device_func_handles_.batch_put, std::memory_order_release);
   HIXL_CHK_STATUS_RET(LoadOptionalUbMemKernelsLocked(), "[TransferPool] LoadOptionalUbMemKernelsLocked failed");
   return SUCCESS;
 }
@@ -1284,10 +1304,14 @@ Status TransferPool::LoadOptionalUbMemKernelsLocked() {
     HIXL_LOGW("[TransferPool] UbMem AICPU kernels are unavailable, device_id=%d", device_id_);
     device_func_handles_.ubmem_batch_read = nullptr;
     device_func_handles_.ubmem_batch_write = nullptr;
+    atomic_ubmem_read_.store(nullptr, std::memory_order_release);
+    atomic_ubmem_write_.store(nullptr, std::memory_order_release);
     return SUCCESS;
   }
   device_func_handles_.ubmem_batch_read = handles[0U];
   device_func_handles_.ubmem_batch_write = handles[1U];
+  atomic_ubmem_read_.store(handles[0U], std::memory_order_release);
+  atomic_ubmem_write_.store(handles[1U], std::memory_order_release);
   return SUCCESS;
 }
 
@@ -1525,12 +1549,16 @@ aclrtContext TransferPool::GetContext() const {
 aclrtFuncHandle TransferPool::GetDeviceKernelFunc(bool is_get, CommProtocol protocol) const {
   HIXL_LOGD("[TransferPool] GetDeviceKernelFunc start. device_id=%d is_get=%d protocol=%d", device_id_,
             static_cast<int>(is_get), static_cast<int>(protocol));
-  std::lock_guard<std::mutex> lock(mu_);
+  if (!inited_.load(std::memory_order_acquire)) {
+    return nullptr;
+  }
   aclrtFuncHandle func = nullptr;
   if (IsUbMemProtocol(protocol)) {
-    func = is_get ? device_func_handles_.ubmem_batch_read : device_func_handles_.ubmem_batch_write;
+    func = is_get ? atomic_ubmem_read_.load(std::memory_order_acquire)
+                  : atomic_ubmem_write_.load(std::memory_order_acquire);
   } else {
-    func = is_get ? device_func_handles_.batch_get : device_func_handles_.batch_put;
+    func =
+        is_get ? atomic_batch_get_.load(std::memory_order_acquire) : atomic_batch_put_.load(std::memory_order_acquire);
   }
   HIXL_LOGD("[TransferPool] GetDeviceKernelFunc success. device_id=%d is_get=%d func=%p", device_id_,
             static_cast<int>(is_get), func);

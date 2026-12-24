@@ -171,7 +171,7 @@ For details and performance comparisons, see [Calling HIXL: How to Allocate Memo
 | `multi_channel.num_workers` | 1 | 1 disables multiple channels |
 | `multi_channel.split_batch_size` | 128 | A transfer is split when its buffer count exceeds this value |
 | `max_transfer_count_per_batch` | 1920 | Maximum buffer count per internal transfer batch |
-| `max_inflight_desc` | disabled | Maximum number of descriptors in flight at the same time when submitting transfer tasks; `-1` disables the limit |
+| `max_inflight_desc` | ~32 MB spillable pool by default | Maximum number of descriptors in flight at the same time when submitting transfer tasks (first effective mode per device wins); positive values enforce a strict `RESOURCE_EXHAUSTED` limit (without device mirror in host-memory mode), unset uses a ~32 MB pool that spills to temporary allocations when full (with best-effort ~32 MB device mirror in host-memory mode for multi-descriptor batches), and `-1` disables the pool |
 | HCCL total connection timeout | 120 s | Default of `HCCL_CONNECT_TIMEOUT` |
 | Registered regions per HIXL instance | No more than 4K recommended | Excessive registrations raise connection time and OOM risk |
 | A2/A3 device-side listen port | 16666 | When `comm_resource_config.listen_port` is not configured |

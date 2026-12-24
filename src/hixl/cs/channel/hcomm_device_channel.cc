@@ -12,6 +12,9 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 
 #include "acl/acl.h"
 #include "common/hixl_checker.h"
@@ -91,12 +94,11 @@ uint32_t CountKernels(uint32_t list_num, uint32_t batch_size, uint32_t dispatche
 }
 
 // The status query does not switch context, so a runtime call that returns the resources of a transfer switches to
-// the context of the slot stream on its own. Returns null when there is no slot context.
-std::unique_ptr<hixl::TemporaryRtContext> SlotContextGuard(aclrtContext slot_ctx) {
-  if (slot_ctx == nullptr) {
-    return nullptr;
+// the context of the slot stream on its own.
+void EmplaceSlotContextGuard(std::optional<hixl::TemporaryRtContext> &guard, aclrtContext slot_ctx) {
+  if (!guard.has_value() && (slot_ctx != nullptr)) {
+    guard.emplace(slot_ctx);
   }
-  return std::make_unique<hixl::TemporaryRtContext>(slot_ctx);
 }
 }  // namespace
 
@@ -115,7 +117,19 @@ Status HcommDeviceChannel::Initialize(const ChannelContext &ctx) {
   // host-visible completion flag that the kernel fills by reading the peer's builtin const-1 flag.
   use_pooled_flag_ = !UseNotifyRecord() && ctx_.args_pool->FlagsEnabled();
   if (use_pooled_flag_) {
-    HIXL_CHK_STATUS_RET(RegisterPooledFlagBlock(), "[HcommDeviceChannel] register pooled flag block failed");
+    const Status reg_ret = RegisterPooledFlagBlock();
+    if (reg_ret != SUCCESS) {
+      if (!ctx_.args_pool->AllowsSpill()) {
+        HIXL_LOGE(reg_ret, "[HcommDeviceChannel] Failed to register pooled flag block. device_id=%d", ctx_.device_id);
+        return reg_ret;
+      }
+      HIXL_LOGW(
+          "[HcommDeviceChannel] Failed to register pooled flag block (ret=%u), falling back to legacy completion flag. "
+          "device_id=%d",
+          static_cast<uint32_t>(reg_ret), ctx_.device_id);
+      UnregisterPooledFlagBlock();
+      use_pooled_flag_ = false;
+    }
   }
   return InitNotifyResources();
 }
@@ -304,26 +318,24 @@ void HcommDeviceChannel::ReturnQuarantinedKernelArgs(aclrtContext slot_ctx) {
 // Returns kernel argument buffers to the pool. A pooled slot only touches the bitmap, while a temporary buffer is
 // freed through the runtime in the context of the slot stream; the context is switched to once for all of them.
 void HcommDeviceChannel::ReleaseBuffers(std::vector<TransferKernelArgsBuffer> &buffers, aclrtContext slot_ctx) const {
-  std::unique_ptr<hixl::TemporaryRtContext> ctx_guard;
+  std::optional<hixl::TemporaryRtContext> ctx_guard;
   for (auto &args : buffers) {
-    if ((ctx_guard == nullptr) && args.IsTemporary()) {
-      ctx_guard = SlotContextGuard(slot_ctx);
+    if (args.IsTemporary()) {
+      EmplaceSlotContextGuard(ctx_guard, slot_ctx);
     }
     ctx_.args_pool->Release(args);
   }
 }
 
 Status HcommDeviceChannel::AcquireSharedSlot(std::shared_ptr<TransferPool::SlotHandle> &slot_out) {
-  // If active slot exists (pending transfer), reuse it
   if (active_slot_ != nullptr) {
     const long ref_before = active_slot_.use_count();
-    slot_out = active_slot_;  // Share existing slot (increases ref_count)
+    slot_out = active_slot_;
     HIXL_LOGI("[HcommDeviceChannel] Reusing active slot. slot_index=%u ref_before=%ld ref_after=%ld",
               active_slot_->slot_index, ref_before, active_slot_.use_count());
     return SUCCESS;
   }
 
-  // No active slot - acquire new from pool
   TransferPool::SlotHandle new_slot{};
   auto *pool = TransferPool::GetInstance(ctx_.device_id);
   HIXL_CHECK_NOTNULL(pool);
@@ -353,11 +365,9 @@ void HcommDeviceChannel::ReleaseSharedSlotRef(std::shared_ptr<TransferPool::Slot
   slot_ref.reset();
   HIXL_LOGI("[HcommDeviceChannel] ReleaseSharedSlotRef. slot_index=%u ref_before=%ld ref_after=%ld", slot_index,
             ref_before, active_slot_.use_count());
-
   if (active_slot_.use_count() == 1) {
-    // Reset err flag only when the shared slot has no pending transfer references.
     if (active_slot_->err_flag_host_addr != nullptr) {
-      *(active_slot_->err_flag_host_addr) = 0U;
+      __atomic_store_n(active_slot_->err_flag_host_addr, 0U, __ATOMIC_RELEASE);
     }
     auto *pool = TransferPool::GetInstance(active_slot_->device_id);
     if (pool != nullptr) {
@@ -365,7 +375,9 @@ void HcommDeviceChannel::ReleaseSharedSlotRef(std::shared_ptr<TransferPool::Slot
         pool->Abort(*active_slot_);
         HIXL_LOGI("[HcommDeviceChannel] Aborted slot on last ref. slot_index=%u", slot_index);
       } else {
-        pool->Release(*active_slot_);
+        // Every completed non-aborted path leaves slot->flag_dev_addr at 0 before the next user of this slot
+        // runs on the same FIFO stream (untouched below boundary, or reset by WaitAndReset on slot->stream).
+        pool->Release(*active_slot_, false);
         HIXL_LOGI("[HcommDeviceChannel] Released slot to pool. slot_index=%u", slot_index);
       }
     }
@@ -419,7 +431,10 @@ Status HcommDeviceChannel::AcquireCompletionFlag(void *&host_flag, uint32_t &fla
   }
   const Status flag_ret = ctx_.args_pool->AcquireFlag(flag_index);
   if (flag_ret == RESOURCE_EXHAUSTED) {
-    return flag_ret;  // The flag pool is full; the caller retries.
+    if (ctx_.args_pool->AllowsSpill()) {
+      return AllocateHostFlag(host_flag);
+    }
+    return flag_ret;  // The strict flag pool is full; the caller retries.
   }
   HIXL_CHK_STATUS_RET(flag_ret, "[HcommDeviceChannel] acquire pooled completion flag failed");
   host_flag = ctx_.args_pool->FlagHostPtr(flag_index);
@@ -443,7 +458,8 @@ void HcommDeviceChannel::ReleaseCompletionFlag(DeviceCompleteHandle *handle, boo
       quarantined_flags_.push_back(handle->flag_index);
     }
   } else {
-    auto ctx_guard = SlotContextGuard(slot_ctx);
+    std::optional<hixl::TemporaryRtContext> ctx_guard;
+    EmplaceSlotContextGuard(ctx_guard, slot_ctx);
     HIXL_CHK_ACL(aclrtFreeHost(handle->host_flag));
   }
   handle->host_flag = nullptr;
@@ -481,7 +497,10 @@ Status HcommDeviceChannel::ReserveKernelArgs(const DeviceCompleteHandle &handle,
                      handle.shared_slot->device_id);
   // Claiming every slot of the transfer before the first kernel is launched makes a shortage surface while
   // nothing of the transfer is on the stream, so the caller gets a plain RESOURCE_EXHAUSTED and the slot of other
-  // transfers is left alone.
+  // transfers is left alone. When spilling is allowed, shortages fall back to runtime allocation without failing.
+  if (!pool->IsStrictLimit()) {
+    return SUCCESS;
+  }
   return pool->AcquireSlots(CountKernels(list_num, batch_size, dispatched_desc_), reserved);
 }
 
@@ -508,14 +527,16 @@ Status HcommDeviceChannel::LaunchDeviceChunkedKernels(bool is_get, DeviceComplet
   uint32_t chunk_offset = 0U;
   uint32_t chunk_idx = 0U;
   while (chunk_offset < list_num) {
+    uint32_t next_dispatched = dispatched_desc_;
     const ChunkPlan chunk =
-        PlanChunk(list_num, chunk_offset, max_desc, use_pooled_flag_ && handle.pooled_flag, dispatched_desc_);
+        PlanChunk(list_num, chunk_offset, max_desc, use_pooled_flag_ && handle.pooled_flag, next_dispatched);
     TransferKernelArgsBuffer *reserved_slot = reserved.empty() ? nullptr : &reserved.back();
     bool kernel_launched = false;
     const Status chunk_ret =
         LaunchDeviceChunk(is_get, handle, desc_list + chunk_offset, chunk, reserved_slot, kernel_launched);
     // A chunk that failed after its kernel reached the stream still counts, so the caller aborts the slot.
     if (kernel_launched) {
+      dispatched_desc_ = next_dispatched;
       ++launched_count;
     }
     PopReservedSlot(reserved, chunk_ret);
@@ -547,7 +568,8 @@ Status HcommDeviceChannel::LaunchDeviceChunk(bool is_get, DeviceCompleteHandle &
                         "[HcommDeviceChunk] fill reserved kernel args failed");
     args_buffer = std::move(*reserved_slot);
   } else {
-    const Status args_ret = pool->Acquire(descs, chunk.list_num, param, args_buffer, param_dev_addr);
+    const Status args_ret =
+        pool->Acquire(descs, chunk.list_num, param, args_buffer, param_dev_addr, handle.shared_slot->stream);
     if (args_ret == RESOURCE_EXHAUSTED) {
       return args_ret;  // The pool is full; the caller retries.
     }
@@ -855,28 +877,12 @@ void HcommDeviceChannel::ReleaseAcquiredCompletionFlag(void *host_flag, bool poo
 
 Status HcommDeviceChannel::DoBatchTransferSync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                                uint32_t timeout_ms) {
-  if (local_endpoint_.NeedHostVaMapping()) {
-    std::vector<HixlOneSideOpDesc> converted(desc_list, desc_list + list_num);
-    HIXL_CHK_STATUS_RET(ConvertHostMappedDescs(list_num, converted.data()),
-                        "[HcommDeviceChannel] convert host mapped descs failed.");
-    return TransferSyncInternal(is_get, converted.data(), list_num, timeout_ms);
-  }
   return TransferSyncInternal(is_get, desc_list, list_num, timeout_ms);
 }
 
 Status HcommDeviceChannel::DoBatchTransferAsync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                                 void **complete_handle) {
-  if (local_endpoint_.NeedHostVaMapping()) {
-    std::vector<HixlOneSideOpDesc> converted(desc_list, desc_list + list_num);
-    HIXL_CHK_STATUS_RET(ConvertHostMappedDescs(list_num, converted.data()),
-                        "[HcommDeviceChannel] convert host mapped descs failed.");
-    return TransferAsyncInternal(is_get, converted.data(), list_num, complete_handle);
-  }
   return TransferAsyncInternal(is_get, desc_list, list_num, complete_handle);
-}
-
-Status HcommDeviceChannel::ConvertHostMappedDescs(uint32_t list_num, HixlOneSideOpDesc *desc_list) const {
-  return ctx_.mem_store->BatchConvertHostAddr(list_num, desc_list);
 }
 
 Status HcommDeviceChannel::CheckStatusDevice(DeviceCompleteHandle &query_handle, HixlCompleteStatus &status) {
@@ -885,8 +891,7 @@ Status HcommDeviceChannel::CheckStatusDevice(DeviceCompleteHandle &query_handle,
   HIXL_CHECK_NOTNULL(query_handle.shared_slot.get(), "[HcommDeviceChannel] CheckStatusDevice shared_slot is null");
   HIXL_CHECK_NOTNULL(query_handle.host_flag, "[HcommDeviceChannel] CheckStatusDevice host_flag is null");
 
-  volatile uint64_t *flag_ptr = static_cast<uint64_t *>(query_handle.host_flag);
-  const uint64_t flag_val = *flag_ptr;
+  const uint64_t flag_val = __atomic_load_n(static_cast<const uint64_t *>(query_handle.host_flag), __ATOMIC_ACQUIRE);
   HIXL_LOGD("[HcommDeviceChannel] CheckStatusDevice flag_val=%lu", flag_val);
   if (flag_val == kDeviceFlagDoneValue) {
     status = HixlCompleteStatus::HIXL_COMPLETE_STATUS_COMPLETED;
@@ -902,7 +907,8 @@ Status HcommDeviceChannel::CheckStatusDevice(DeviceCompleteHandle &query_handle,
     return ReleaseDevCompleteHandle(&query_handle);
   }
 
-  if (query_handle.shared_slot->err_flag_host_addr != nullptr && *query_handle.shared_slot->err_flag_host_addr != 0U) {
+  const uint8_t *err_flag = query_handle.shared_slot->err_flag_host_addr;
+  if ((err_flag != nullptr) && (__atomic_load_n(err_flag, __ATOMIC_ACQUIRE) != 0U)) {
     LatchTransferFailure(FAILED);
     status = HixlCompleteStatus::HIXL_COMPLETE_STATUS_FAILED;
     HIXL_LOGE(FAILED, "[HcommDeviceChannel] err_flag set. slot=%u thread=%" PRIu64 " channel=%" PRIu64,
@@ -933,6 +939,7 @@ void HcommDeviceChannel::AbortAllPendingDeviceHandles() {
   for (DeviceCompleteHandle *h : pending) {
     (void)ReleaseDevCompleteHandle(h);
   }
+  // All pending handles have been aborted, so the dispatched counter restarts from zero.
   dispatched_desc_ = 0U;
 }
 
@@ -979,7 +986,6 @@ void HcommDeviceChannel::ReleaseDeviceResources() {
   }
   use_value_wait_ = false;
   CleanupActiveSlot();
-  dispatched_desc_ = 0U;
 }
 
 }  // namespace hixl
