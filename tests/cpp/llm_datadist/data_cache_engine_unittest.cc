@@ -9,6 +9,7 @@
  */
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <limits>
@@ -2219,6 +2220,27 @@ TEST(CacheAccessTableTest, LoadFromBufferSummaryFailureKeepsSnapshot) {
   ExpectCacheTableState(cache_table, 7U, 101, 11U, 22U);
   EXPECT_EQ(cache_table.cache_id_to_entry_.count(202), 0U);
   EXPECT_EQ(cache_table.cache_id_to_entry_.count(303), 0U);
+}
+
+TEST(CacheAccessTableTest, LoadFromBufferRejectsTruncatedSubsequentSummaryHeader) {
+  llm::CacheAccessTable cache_table;
+  auto valid_table = MakeCacheTable(7U, {101}, {{101, 11U, 22U}});
+  ASSERT_EQ(cache_table.LoadFromBuffer(valid_table.data(), valid_table.size()), ge::SUCCESS);
+
+  EXPECT_EQ(cache_table.LoadFromBuffer(nullptr, sizeof(TestCacheTableHeader)), ge::LLM_PARAM_INVALID);
+  ExpectCacheTableState(cache_table, 7U, 101, 11U, 22U);
+
+  auto exhausted_table = MakeCacheTable(8U, {202, 303}, {});
+  auto *first_summary = reinterpret_cast<TestCacheSummary *>(exhausted_table.data() + sizeof(TestCacheTableHeader));
+  first_summary->num_tensors = sizeof(TestCacheSummary) / sizeof(uint64_t);
+  EXPECT_EQ(cache_table.LoadFromBuffer(exhausted_table.data(), exhausted_table.size()), ge::LLM_PARAM_INVALID);
+  ExpectCacheTableState(cache_table, 7U, 101, 11U, 22U);
+
+  auto partial_table = MakeCacheTable(9U, {202, 303}, {});
+  auto *partial_first = reinterpret_cast<TestCacheSummary *>(partial_table.data() + sizeof(TestCacheTableHeader));
+  partial_first->num_tensors = 1U;
+  EXPECT_EQ(cache_table.LoadFromBuffer(partial_table.data(), partial_table.size()), ge::LLM_PARAM_INVALID);
+  ExpectCacheTableState(cache_table, 7U, 101, 11U, 22U);
 }
 
 TEST(CacheAccessTableTest, LoadFromBufferIndexFailureKeepsSnapshot) {

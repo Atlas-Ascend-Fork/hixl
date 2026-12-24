@@ -82,6 +82,43 @@ CacheEntry ToCacheEntry(const CacheSummary &cache_summary) {
   }
   return cache_entry;
 }
+
+ge::Status ParseCacheSummaries(const uint8_t *buffer, size_t buffer_size, const CacheTableHeader &header,
+                               size_t &cache_summary_offset, std::map<int64_t, CacheEntry> &cache_id_to_entry) {
+  for (uint64_t i = 0U; i < header.num_caches; ++i) {
+    LLM_CHK_BOOL_RET_STATUS(
+        (cache_summary_offset <= buffer_size) && (sizeof(CacheSummary) <= buffer_size - cache_summary_offset),
+        ge::LLM_PARAM_INVALID,
+        "Parse cache[%lu] failed, remaining buffer smaller than CacheSummary, "
+        "offset = %zu, buffer_size = %zu",
+        i, cache_summary_offset, buffer_size);
+    auto cache_summary_buffer = buffer + cache_summary_offset;
+    const CacheSummary &cache_summary = *PtrToPtr<uint8_t, CacheSummary>(cache_summary_buffer);
+    size_t tensor_array_size = 0;
+    LLM_CHK_BOOL_RET_STATUS(!ge::MulOverflow(cache_summary.num_tensors, sizeof(uint64_t), tensor_array_size),
+                            ge::LLM_PARAM_INVALID, "num_tensors (%lu) overflow for cache[%lu]",
+                            cache_summary.num_tensors, i);
+    size_t cache_summary_size = 0;
+    LLM_CHK_BOOL_RET_STATUS(!ge::AddOverflow(sizeof(CacheSummary), tensor_array_size, cache_summary_size),
+                            ge::LLM_PARAM_INVALID, "cache_summary_size overflow for cache[%lu]", i);
+    size_t cache_summary_end = 0;
+    LLM_CHK_BOOL_RET_STATUS(!ge::AddOverflow(cache_summary_offset, cache_summary_size, cache_summary_end),
+                            ge::LLM_PARAM_INVALID, "Parse cache[%lu] failed, offset overflow", i);
+    LLM_CHK_BOOL_RET_STATUS(cache_summary_end <= buffer_size, ge::LLM_PARAM_INVALID,
+                            "Parse cache[%lu] failed, num_tensors = %lu, version_num = %lu, num_caches = %lu", i,
+                            cache_summary.num_tensors, header.version_num, header.num_caches);
+    cache_summary_offset = cache_summary_end;
+    CacheEntry cache_entry = ToCacheEntry(cache_summary);
+    LLMLOGI(
+        "Cache entry loaded, cache_id = %ld, num_blocks = %lu, batch_size = %u, "
+        "tensor_size = %lu, stride = %lu, placement = %u, num_tensors = %zu",
+        cache_summary.cache_id, cache_entry.num_blocks, cache_entry.batch_size, cache_entry.tensor_size,
+        cache_entry.stride, static_cast<uint32_t>(cache_entry.placement), cache_entry.cache_addrs.size());
+    LLM_CHK_BOOL_RET_STATUS(cache_id_to_entry.emplace(cache_summary.cache_id, std::move(cache_entry)).second,
+                            ge::LLM_PARAM_INVALID, "duplicate cache_id: %ld", cache_summary.cache_id);
+  }
+  return ge::SUCCESS;
+}
 }  // namespace
 
 void *SharedDevBuffer::GetOrCreateBuffer(size_t size) {
@@ -224,6 +261,7 @@ ge::Status CacheAccessTable::Initialize(bool remote_cache_accessible) {
 }
 
 ge::Status CacheAccessTable::LoadFromBuffer(const uint8_t *buffer, size_t buffer_size) {
+  LLM_CHK_BOOL_RET_STATUS(buffer != nullptr, ge::LLM_PARAM_INVALID, "Buffer is nullptr");
   LLM_CHK_BOOL_RET_STATUS(buffer_size >= sizeof(CacheTableHeader), ge::LLM_PARAM_INVALID,
                           "Buffer too small for header, size = %zu", buffer_size);
   auto &header = *PtrToPtr<uint8_t, CacheTableHeader>(buffer);
@@ -234,32 +272,8 @@ ge::Status CacheAccessTable::LoadFromBuffer(const uint8_t *buffer, size_t buffer
   LLM_CHK_BOOL_RET_STATUS(header.num_caches <= (buffer_size - sizeof(CacheTableHeader)) / sizeof(CacheSummary),
                           ge::LLM_PARAM_INVALID, "num_caches (%lu) exceeds buffer capacity", header.num_caches);
   size_t cache_summary_offset = sizeof(CacheTableHeader);
-  for (uint64_t i = 0U; i < header.num_caches; ++i) {
-    auto cache_summary_buffer = buffer + cache_summary_offset;
-    const CacheSummary &cache_summary = *PtrToPtr<uint8_t, CacheSummary>(cache_summary_buffer);
-    size_t tensor_array_size = 0;
-    LLM_CHK_BOOL_RET_STATUS(!ge::MulOverflow(cache_summary.num_tensors, sizeof(uint64_t), tensor_array_size),
-                            ge::LLM_PARAM_INVALID, "num_tensors (%lu) overflow for cache[%lu]",
-                            cache_summary.num_tensors, i);
-    size_t cache_summary_size = 0;
-    LLM_CHK_BOOL_RET_STATUS(!ge::AddOverflow(sizeof(CacheSummary), tensor_array_size, cache_summary_size),
-                            ge::LLM_PARAM_INVALID, "cache_summary_size overflow for cache[%lu]", i);
-    size_t cache_summary_end = 0;
-    LLM_CHK_BOOL_RET_STATUS(!ge::AddOverflow(cache_summary_offset, cache_summary_size, cache_summary_end),
-                            ge::LLM_PARAM_INVALID, "Parse cache[%lu] failed, offset overflow", i);
-    LLM_CHK_BOOL_RET_STATUS(cache_summary_end <= buffer_size, ge::LLM_PARAM_INVALID,
-                            "Parse cache[%lu] failed, num_tensors = %lu, version_num = %lu, num_caches = %lu", i,
-                            cache_summary.num_tensors, header.version_num, header.num_caches);
-    cache_summary_offset = cache_summary_end;
-    CacheEntry cache_entry = ToCacheEntry(cache_summary);
-    LLMLOGI(
-        "Cache entry loaded, cache_id = %lu, num_blocks = %lu, batch_size = %u, "
-        "tensor_size = %lu, stride = %lu, placement = %u, num_tensors = %zu",
-        cache_summary.cache_id, cache_entry.num_blocks, cache_entry.batch_size, cache_entry.tensor_size,
-        cache_entry.stride, static_cast<uint32_t>(cache_entry.placement), cache_entry.cache_addrs.size());
-    LLM_CHK_BOOL_RET_STATUS(cache_id_to_entry.emplace(cache_summary.cache_id, std::move(cache_entry)).second,
-                            ge::LLM_PARAM_INVALID, "duplicate cache_id: %ld", cache_summary.cache_id);
-  }
+  LLM_CHK_STATUS_RET(ParseCacheSummaries(buffer, buffer_size, header, cache_summary_offset, cache_id_to_entry),
+                     "Parse cache summaries failed");
   LLM_CHK_BOOL_RET_STATUS(cache_summary_offset <= buffer_size, ge::LLM_PARAM_INVALID,
                           "cache_summary_offset (%zu) exceeds buffer_size (%zu)", cache_summary_offset, buffer_size);
   size_t cache_indices_size = 0;
