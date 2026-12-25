@@ -61,7 +61,29 @@ const BufferStateEnd kEndBufferState;
 
 constexpr std::array<const BufferState *, 4U> kBufferStates{&kIdleBufferState, &kCopyBufferState, &kTransferBufferState,
                                                             &kEndBufferState};
+
+void DestroyBufferEvent(BufferContext &context) {
+  const aclError destroy_ret = aclrtDestroyEvent(context.event);
+  if (destroy_ret == ACL_SUCCESS) {
+    context.event = nullptr;
+  } else {
+    REPORT_INNER_ERR_MSG("E19999", "Failed to call aclrtDestroyEvent, ret:0x%X, buffer_index:%zu, event:%p, stream:%p",
+                         static_cast<uint32_t>(destroy_ret), context.buffer_index, context.event, context.stream);
+    const auto destroy_status = llm::ConvertAclError2Ge(static_cast<int32_t>(destroy_ret));
+    LLMLOGE(destroy_status, "Failed to call aclrtDestroyEvent, ret:0x%X, buffer_index:%zu, event:%p, stream:%p",
+            static_cast<uint32_t>(destroy_ret), context.buffer_index, context.event, context.stream);
+  }
+}
 }  // namespace
+
+H2DDataTransferJob::~H2DDataTransferJob() {
+  thread_pool_.Destroy();
+  for (auto &buffer_context : buffers_) {
+    if (buffer_context.event != nullptr) {
+      DestroyBufferEvent(buffer_context);
+    }
+  }
+}
 
 ge::Status H2DDataTransferJob::Initialize(const CacheEntry &cache_entry, CommEntity &comm_entity, uint64_t offset) {
   const auto &request = comm_entity.GetRequest();
@@ -223,7 +245,16 @@ ge::Status BufferStateTransfer::UpdateState(BufferContext &context) const {
     // BatchPut
     LLM_CHK_STATUS_RET(BatchPutAsync(context));
     LLM_CHK_ACL_RET(aclrtCreateEvent(&context.event));
-    LLM_CHK_ACL_RET(aclrtRecordEvent(context.event, context.stream));
+    const aclError record_ret = aclrtRecordEvent(context.event, context.stream);
+    if (record_ret != ACL_SUCCESS) {
+      REPORT_INNER_ERR_MSG("E19999", "Failed to call aclrtRecordEvent, ret:0x%X, buffer_index:%zu, event:%p, stream:%p",
+                           static_cast<uint32_t>(record_ret), context.buffer_index, context.event, context.stream);
+      const auto status = llm::ConvertAclError2Ge(static_cast<int32_t>(record_ret));
+      LLMLOGE(status, "Failed to call aclrtRecordEvent, ret:0x%X, buffer_index:%zu, event:%p, stream:%p",
+              static_cast<uint32_t>(record_ret), context.buffer_index, context.event, context.stream);
+      DestroyBufferEvent(context);
+      return status;
+    }
   } else {
     aclrtEventRecordedStatus event_status{};
     LLM_CHK_ACL_RET(aclrtQueryEventStatus(context.event, &event_status));

@@ -42,6 +42,7 @@ struct BufferContext {
 
 class H2DDataTransferJob : public DataTransferJob {
  public:
+  ~H2DDataTransferJob() override;
   ge::Status Initialize(const CacheEntry &cache_entry, CommEntity &comm_entity, uint64_t offset) override;
   ge::Status Process(bool &is_done) override;
 
