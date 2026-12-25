@@ -566,6 +566,15 @@ class TestHixlBuildOnline(unittest.TestCase):
         (pkg_dir / manager._meta_name).write_bytes(b"\xff\xfe\x00bad")
         self.assertIsNone(manager._probe_pkg_dir_binding())
 
+    def test_streaming_digest(self):
+        artifact = self.tmpdir / "binding.so"
+        for data in (b"", bytes(range(256)) * 2048 + b"tail"):
+            with self.subTest(size=len(data)):
+                artifact.write_bytes(data)
+                self.assertEqual(
+                    self.mod._sha256_file(artifact), hashlib.sha256(data).hexdigest()
+                )
+
     def test_which_cmake_rejects_python_entry(self):
         """pip cmake 的 python console-script 入口 (shebang 含 python) 被拒绝, ELF 通过."""
         fake_bin = self.tmpdir / "bin"

@@ -70,7 +70,11 @@ _CANN_LINK_LIBS = (
 
 
 def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(256 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 class _PythonContext:
@@ -245,7 +249,8 @@ class _CMakeContext:
         if "site-packages" in path.parts or "dist-packages" in path.parts:
             return None
         try:
-            head = path.read_bytes()[:128]
+            with path.open("rb") as stream:
+                head = stream.read(128)
         except OSError:
             return None
         if head.startswith(b"#!") and b"python" in head.split(b"\n", 1)[0].lower():
