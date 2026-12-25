@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import logging
 import subprocess
 import sys
@@ -419,10 +420,10 @@ def _run_one_comm_combo(args, platform_id: str, devs: list[int], comm_bin: str, 
 
 def run_comm_suite(args: argparse.Namespace, platform_id: str, devs: list[int]) -> tuple[int, int]:
     comm_bin = find_binary('hixl_comm_bench', 'comm_benchmark/hixl_comm_bench')
-    if not Path(comm_bin).exists():
-        log.error(f'[ERROR] comm bench binary not found: {comm_bin}')
+    if not Path(comm_bin).is_file() or not os.access(comm_bin, os.X_OK):
+        log.error(f'[ERROR] Missing or non-executable comm benchmark: {comm_bin}')
         log.error('[ERROR] Build with: bash build.sh --examples')
-        raise RuntimeError('comm bench binary missing')
+        raise RuntimeError('Cannot launch communication benchmark')
     comm_output = BENCHMARKS_DIR / 'comm_benchmark' / 'output'
     for old_csv in comm_output.glob('comm_result_*.csv'):
         old_csv.unlink()
