@@ -570,7 +570,9 @@ class KvCache(object):
         raise_if_false(len(addrs) > 0, "addrs length should be bigger than zero.")
         last_type = type(addrs[0])
         for addr in addrs:
-            check_isinstance("the internal element of addrs", addr, [list, int])
+            check_isinstance(
+                "the internal element of addrs", addr, [list, int], allow_none=False
+            )
             if isinstance(addr, list):
                 check_isinstance("the internal element of addrs", addr, list, int)
                 raise_if_false(

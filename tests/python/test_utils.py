@@ -120,6 +120,11 @@ class TensorUt(unittest.TestCase):
         self.assertEqual(cache_desc.shape, [2, 4])
         self.assertEqual(cache_desc.batch_size, 2)
 
+    def test_kv_cache_create_cpu_cache_rejects_none_addr(self):
+        desc = CacheDesc(1, [2, 4], DataType.DT_INT8, Placement.HOST)
+        with self.assertRaisesRegex(TypeError, "the internal element of addrs"):
+            KvCache.create_cpu_cache(desc, [None])
+
     def test_cache_desc_update_dim_rejects_invalid_index(self):
         cache_desc = CacheDesc(1, [2, 4], DataType.DT_INT8, Placement.DEVICE)
 
