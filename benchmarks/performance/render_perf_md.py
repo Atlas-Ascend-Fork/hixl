@@ -500,6 +500,11 @@ def main() -> int:
     ap.add_argument('--output', type=Path, default=None, help='Output perf.md path (default: benchmarks/perf.md)')
     ap.add_argument('--no-plots', action='store_true', help='Skip PNG chart generation')
     args = ap.parse_args()
+    if args.output is not None and args.output.exists():
+        for source in args.csv_dir.glob('comm_result_*.csv'):
+            if args.output.samefile(source):
+                log.error('Report output would overwrite input CSV: %s', source)
+                return 1
     rows = load_csvs(args.csv_dir)
     if not rows:
         log.warning(f'[WARN] No CSV rows found in {args.csv_dir}')
