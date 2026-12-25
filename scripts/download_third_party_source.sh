@@ -93,10 +93,13 @@ if ! echo "${CANN_CMAKE_ARCHIVE_SHA256}  ${CANN_CMAKE_ARCHIVE}" | sha256sum -c -
 fi
 
 echo "Packing ${OUTPUT_FILE}"
-if ! tar -zcf "${OUTPUT_FILE}" -C "${REPO_ROOT}" opensource; then
+archive_dir=$(mktemp -d "${OUTPUT_FILE}.tmp.XXXXXXXX") || exit 1
+trap 'rm -rf "${archive_dir}"' EXIT
+if ! tar -zcf "${archive_dir}/opensource.tar.gz" -C "${REPO_ROOT}" opensource; then
     echo "Error: failed to generate ${OUTPUT_FILE}."
     exit 1
 fi
+mv -fT "${archive_dir}/opensource.tar.gz" "${OUTPUT_FILE}" || exit 1
 rm -rf "${WORK_DIR}"
 
 echo "Third-party open-source software downloaded and packed: ${OUTPUT_FILE}"
