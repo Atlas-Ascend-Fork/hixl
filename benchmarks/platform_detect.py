@@ -37,7 +37,9 @@ def find_npu_smi() -> str | None:
 def _run_npu_smi(npu_smi: str, args: list[str]) -> str:
     """Run npu-smi with args; return combined stdout and stderr."""
     try:
-        result = subprocess.run([npu_smi, *args], capture_output=True, text=True, timeout=15)
+        result = subprocess.run(
+            [npu_smi, *args], capture_output=True, text=True, errors='replace', timeout=15
+        )
     except (subprocess.TimeoutExpired, OSError):
         return ''
     return (result.stdout or '') + (result.stderr or '')
