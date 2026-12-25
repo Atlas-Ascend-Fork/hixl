@@ -179,7 +179,7 @@ checkopts() {
 
 mk_dir() {
   local create_dir="$1"  # the target to make
-  mkdir -pv "${create_dir}"
+  mkdir -pv "${create_dir}" || return 1
   echo "created ${create_dir}"
 }
 
@@ -216,8 +216,8 @@ move_pkg() {
 
 build() {
   echo "create build directory and build hixl";
-  mk_dir "${BUILD_PATH}"
-  cd "${BUILD_PATH}"
+  mk_dir "${BUILD_PATH}" || return 1
+  cd "${BUILD_PATH}" || return 1
   cmake -D CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} \
         -D CMAKE_INSTALL_PREFIX=${OUTPUT_PATH} \
         -D PACKAGE_TYPE=${PACKAGE_TYPE} \
@@ -231,7 +231,7 @@ build() {
         -D ENABLE_SIGN=${ENABLE_SIGN} \
         ${CUSTOM_SIGN_SCRIPT:+-D CUSTOM_SIGN_SCRIPT=${CUSTOM_SIGN_SCRIPT}} \
         ${CANN_3RD_LIB_PATH:+-D CANN_3RD_LIB_PATH=${CANN_3RD_LIB_PATH}} \
-        ..
+        .. || return 1
 
   make ${VERBOSE} -j${THREAD_NUM} && make package
   if [ $? -ne 0 ]
