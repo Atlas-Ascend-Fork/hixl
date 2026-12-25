@@ -1,0 +1,586 @@
+/**
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
+
+/**
+ * @file hixl_cs_client_mini_server.h
+ * @brief HixlCSClient 测试使用的模拟服务端 MiniServer
+ */
+
+#ifndef CANN_HIXL_TESTS_CS_HIXL_CS_CLIENT_MINI_SERVER_H_
+#define CANN_HIXL_TESTS_CS_HIXL_CS_CLIENT_MINI_SERVER_H_
+
+#include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <thread>
+#include <vector>
+#include <cerrno>
+#include <cstddef>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "common/ctrl_msg.h"
+#include <securec.h>
+namespace hixl {
+
+namespace hixl_cs_client_test {
+
+static constexpr uint32_t kPort = 26370;
+
+static constexpr int kMemReqCnt = 0U;
+
+static constexpr uint32_t kZero = 0U;
+
+static constexpr int kMilliSeconds10 = 10;
+
+static constexpr int kMilliSeconds1 = 11;
+
+static constexpr int kListenN = 16;
+
+static constexpr int kGetMemReqCnt = 2;
+
+static constexpr uint64_t kMatchChannelIndex = 7UL;
+
+enum class MiniSrvMode : uint32_t {
+  kNormal = 0,
+
+  // --- Connect：MatchEndpointResp 正常；CreateChannelResp 相关异常 ---
+  kConnectResp_BadMagic,
+  kConnectResp_BadBodySize,
+  kConnectResp_BadMsgType,
+  kConnectResp_FailResult,
+
+  // --- GetRemoteMemResp 相关异常 ---
+  kGetRemoteMemResp_BadMagic,
+  kGetRemoteMemResp_BadMsgType,
+  kGetRemoteMemResp_BadBodySizeTooSmall,  // body_size <= sizeof(CtrlMsgType)
+  kGetRemoteMemResp_BadJson,
+  kGetRemoteMemResp_MissingFieldResult,
+  kGetRemoteMemResp_MissingFieldMemDescs,
+  kGetRemoteMemResp_FailResult,
+
+  // --- ImportRemoteMem 触发的校验/冲突 ---
+  kGetRemoteMemResp_EmptyList,        // result=0, mem_descs=[]
+  kGetRemoteMemResp_ExportDescEmpty,  // export_desc="" -> handler 会让解析后 export_len=0
+  kGetRemoteMemResp_DuplicateAddr,    // 两个 mem 用同 addr -> RecordMemory(true) 冲突
+  kGetRemoteMemResp_MemImportFail,
+  kGetRemoteMemResp_PartialArrayFail,      // 数组中途解析失败 (覆盖资源释放)
+  kGetRemoteMemResp_ExportDescOutOfRange,  // export_desc 值超过 UINT8_MAX (255)
+  kGetRemoteMemResp_ExportDescNotInt       // export_desc 里面不是整数
+};
+
+class MiniServer {
+ public:
+  MiniServer() = default;
+  ~MiniServer() {
+    Stop();
+  }
+
+  void EnableAltMemResp(bool on) {
+    mem_resp_use_alt_ = on;
+  }
+  void SetConnectMode(MiniSrvMode m) {
+    connect_mode_ = m;
+  }
+  void SetGetRemoteMemMode(MiniSrvMode m) {
+    mem_mode_ = m;
+  }
+  bool GetLastCreateChannelReq(CreateChannelReq &req) const {
+    if (!has_last_create_channel_req_) {
+      return false;
+    }
+    req = last_create_channel_req_;
+    return true;
+  }
+
+  uint16_t Start() {
+    Stop();
+
+    stop_.store(false);
+    port_ = kPort;
+    get_mem_req_cnt_ = 0;
+    has_last_create_channel_req_ = false;
+    last_create_channel_req_ = {};
+
+    worker_ = std::thread([this]() { ThreadMain(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(kMilliSeconds10));
+    return port_;
+  }
+
+  void Stop() {
+    stop_.store(true);
+
+    if (listen_fd_ >= 0) {
+      (void)shutdown(listen_fd_, SHUT_RDWR);
+      (void)close(listen_fd_);
+      listen_fd_ = -1;
+    }
+    if (conn_fd_ >= 0) {
+      (void)shutdown(conn_fd_, SHUT_RDWR);
+      (void)close(conn_fd_);
+      conn_fd_ = -1;
+    }
+
+    if (worker_.joinable()) {
+      worker_.join();
+    }
+    port_ = kZero;
+    get_mem_req_cnt_ = kMemReqCnt;
+  }
+
+ private:
+  static void SetNonBlock(int fd) {
+    int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+      (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+  }
+
+  static bool IsEagainOrWouldBlock(int err) noexcept {
+    return (err == EAGAIN) || (err == EWOULDBLOCK);
+  }
+
+  static bool HandleRetryableErrno(int err) {
+    if (err == EINTR) {
+      return true;  // 直接重试
+    }
+    if (IsEagainOrWouldBlock(err)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(kMilliSeconds1));
+      return true;  // sleep 后重试
+    }
+    return false;  // 不可重试
+  }
+
+  template <typename IoFn>
+  static bool IoAllImpl(int fd, void *buf, size_t n, const IoFn &io_fn) {
+    auto *p = static_cast<char *>(buf);
+    size_t left = n;
+
+    while (left > 0U) {
+      const ssize_t ret = io_fn(fd, p, left);
+      if (ret > 0) {
+        const size_t done = static_cast<size_t>(ret);
+        left -= done;
+        p += static_cast<std::ptrdiff_t>(done);
+        continue;
+      }
+      if (ret == 0) {
+        return false;
+      }
+      const int err = errno;
+      if (HandleRetryableErrno(err)) {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  static bool SendAll(int fd, void *buf, size_t n) {
+    auto fn = [](int f, const char *p, size_t len) -> ssize_t { return ::send(f, p, len, MSG_NOSIGNAL); };
+    return IoAllImpl(fd, buf, n, [fn](int f, char *p, size_t len) { return fn(f, p, len); });
+  }
+
+  // body = [CtrlMsgType][payload...], zero-padded to total_body_bytes (for malformed-size tests).
+  static bool PackCtrlTypeAndPayload(std::vector<uint8_t> &body, uint64_t total_body_bytes, CtrlMsgType msg_type,
+                                     const void *payload, size_t payload_size) {
+    const size_t prefix_and_payload = sizeof(CtrlMsgType) + payload_size;
+    if (total_body_bytes < prefix_and_payload) {
+      return false;
+    }
+    body.assign(static_cast<size_t>(total_body_bytes), 0);
+    size_t off = 0;
+    errno_t rc = memcpy_s(body.data() + off, body.size() - off, &msg_type, sizeof(msg_type));
+    if (rc != EOK) {
+      return false;
+    }
+    off += sizeof(msg_type);
+    rc = memcpy_s(body.data() + off, body.size() - off, payload, payload_size);
+    return rc == EOK;
+  }
+
+  static void SendCtrlResponse(int fd, CtrlMsgHeader &hdr, std::vector<uint8_t> &body) {
+    (void)SendAll(fd, &hdr, sizeof(hdr));
+    (void)SendAll(fd, body.data(), body.size());
+  }
+
+  static bool RecvAll(int fd, void *buf, size_t n) {
+    auto fn = [](int f, char *p, size_t len) -> ssize_t { return ::recv(f, p, len, 0); };
+    return IoAllImpl(fd, buf, n, fn);
+  }
+
+  bool SetupListenSocket() {
+    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_fd_ < 0) {
+      return false;
+    }
+
+    int opt = 1;
+    (void)::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(port_);
+
+    if (::bind(listen_fd_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
+      return false;
+    }
+    if (::listen(listen_fd_, kListenN) != 0) {
+      return false;
+    }
+
+    SetNonBlock(listen_fd_);
+    return true;
+  }
+
+  bool AcceptOnce() {
+    while (!stop_.load()) {
+      sockaddr_in caddr{};
+      socklen_t caddr_len = sizeof(caddr);
+      const int cfd = ::accept(listen_fd_, reinterpret_cast<sockaddr *>(&caddr), &caddr_len);
+      if (cfd >= 0) {
+        conn_fd_ = cfd;
+        return true;
+      }
+      const int err = errno;
+      if (HandleRetryableErrno(err)) {
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  bool RecvOneMessage(CtrlMsgHeader &hdr, std::vector<uint8_t> &body) {
+    if (!RecvAll(conn_fd_, &hdr, sizeof(hdr))) {
+      return false;
+    }
+
+    if (hdr.body_size == 0 || hdr.body_size > (4ULL * 1024ULL * 1024ULL)) {
+      return false;
+    }
+
+    body.assign(static_cast<size_t>(hdr.body_size), 0);
+    if (!RecvAll(conn_fd_, body.data(), body.size())) {
+      return false;
+    }
+
+    if (hdr.body_size < sizeof(CtrlMsgType)) {
+      return false;
+    }
+    return true;
+  }
+
+  bool DispatchMessage(const std::vector<uint8_t> &body) {
+    CtrlMsgType msg_type{};
+    const void *src = static_cast<const void *>(body.data());
+    error_t rc = memcpy_s(&msg_type, sizeof(msg_type), src, sizeof(msg_type));
+    if (rc != EOK) {
+      return false;
+    }
+
+    if (msg_type == CtrlMsgType::kMatchEndpointReq) {
+      HandleMatchEndpoint(conn_fd_);
+      return true;
+    }
+    if (msg_type == CtrlMsgType::kCreateChannelReq) {
+      HandleCreateChannel(conn_fd_, body);
+      return true;
+    }
+    if (msg_type == CtrlMsgType::kGetRemoteMemReq) {
+      HandleGetRemoteMem(conn_fd_);
+      return true;
+    }
+    return false;
+  }
+
+  void HandleRequestsLoop() {
+    while (!stop_.load()) {
+      CtrlMsgHeader hdr{};
+      std::vector<uint8_t> body;
+      if (!RecvOneMessage(hdr, body)) {
+        break;
+      }
+      if (!DispatchMessage(body)) {
+        break;
+      }
+    }
+  }
+
+  void ThreadMain() {
+    if (!SetupListenSocket()) {
+      return;
+    }
+    if (!AcceptOnce()) {
+      return;
+    }
+    if (stop_.load() || conn_fd_ < 0) {
+      return;
+    }
+    HandleRequestsLoop();
+  }
+
+  void HandleMatchEndpoint(int fd) {
+    CtrlMsgHeader resp_hdr{};
+    resp_hdr.magic = kMagicNumber;
+    resp_hdr.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + sizeof(MatchEndpointResp));
+    CtrlMsgType resp_type = CtrlMsgType::kMatchEndpointResp;
+    MatchEndpointResp resp{};
+    resp.result = SUCCESS;
+    resp.dst_ep_handle = 0x12345678ULL;
+    resp.channel_index = kMatchChannelIndex;
+    std::vector<uint8_t> body;
+    if (!PackCtrlTypeAndPayload(body, resp_hdr.body_size, resp_type, &resp, sizeof(resp))) {
+      return;
+    }
+    SendCtrlResponse(fd, resp_hdr, body);
+  }
+
+  void HandleCreateChannel(int fd, const std::vector<uint8_t> &req_body) {
+    CreateChannelReq req{};
+    if (req_body.size() >= sizeof(CtrlMsgType) + sizeof(req)) {
+      const void *src = static_cast<const void *>(req_body.data() + sizeof(CtrlMsgType));
+      errno_t rc = memcpy_s(&req, sizeof(req), src, sizeof(req));
+      if (rc != EOK) {
+        ADD_FAILURE() << "memcpy_s CreateChannelReq failed, rc=" << static_cast<int32_t>(rc);
+      }
+      EXPECT_EQ(req.channel_index, kMatchChannelIndex);
+      last_create_channel_req_ = req;
+      has_last_create_channel_req_ = true;
+    }
+
+    CtrlMsgHeader resp_hdr{};
+    resp_hdr.magic = kMagicNumber;
+    resp_hdr.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + sizeof(CreateChannelResp));
+
+    CtrlMsgType resp_type = CtrlMsgType::kCreateChannelResp;
+
+    CreateChannelResp resp{};
+    resp.result = SUCCESS;
+
+    switch (connect_mode_) {
+      case MiniSrvMode::kConnectResp_BadMagic:
+        resp_hdr.magic = 0xDEADBEEF;
+        break;
+      case MiniSrvMode::kConnectResp_BadBodySize:
+        resp_hdr.body_size += 1;
+        break;
+      case MiniSrvMode::kConnectResp_BadMsgType:
+        resp_type = CtrlMsgType::kGetRemoteMemResp;
+        break;
+      case MiniSrvMode::kConnectResp_FailResult:
+        resp.result = FAILED;
+        break;
+      default:
+        break;
+    }
+
+    std::vector<uint8_t> body;
+    if (!PackCtrlTypeAndPayload(body, resp_hdr.body_size, resp_type, &resp, sizeof(resp))) {
+      return;
+    }
+    SendCtrlResponse(fd, resp_hdr, body);
+  }
+
+  std::string BuildGetRemoteMemJson() const {
+    std::string json_str = GetRemoteMemJsonNormal();
+
+    if (mem_resp_use_alt_ && mem_mode_ == MiniSrvMode::kNormal && get_mem_req_cnt_ >= kGetMemReqCnt) {
+      json_str = GetRemoteMemJsonAlt();
+    }
+
+    ApplySpecialMemJsonByMode(json_str);
+    return json_str;
+  }
+
+  static std::string GetRemoteMemJsonNormal() {
+    return R"({
+    "result": 0,
+    "mem_descs": [
+      { "tag": "_hixl_builtin_dev_trans_flag", "export_desc": [97,98,99,100], "mem": { "type": 0, "addr": 4096, "size": 8 } },
+      { "tag": "a", "export_desc": [101,102,103,104], "mem": { "type": 0, "addr": 1, "size": 1 } },
+      { "tag": "b", "export_desc": [105,106,107,108], "mem": { "type": 1, "addr": 2, "size": 1 } }
+    ]
+  })";
+  }
+
+  static std::string GetRemoteMemJsonAlt() {
+    return R"({
+    "result": 0,
+    "mem_descs": [
+      { "tag": "_hixl_builtin_dev_trans_flag", "export_desc": [109,110,111,112], "mem": { "type": 0, "addr": 8192, "size": 8 } },
+      { "tag": "a", "export_desc": [113,114,115,116], "mem": { "type": 0, "addr": 11, "size": 2 } },
+      { "tag": "b", "export_desc": [117,118,119,120], "mem": { "type": 1, "addr": 22, "size": 3 } }
+    ]
+  })";
+  }
+
+  void ApplySpecialMemJsonByMode(std::string &json_str) const {
+    if (mem_mode_ == MiniSrvMode::kGetRemoteMemResp_EmptyList) {
+      json_str = R"({"result":0,"mem_descs":[]})";
+      return;
+    }
+    if (mem_mode_ == MiniSrvMode::kGetRemoteMemResp_ExportDescEmpty) {
+      json_str = R"({"result":0,"mem_descs":[{"tag":"a","export_desc":[],"mem":{"type":0,"addr":1,"size":1}}]})";
+      return;
+    }
+    if (mem_mode_ == MiniSrvMode::kGetRemoteMemResp_DuplicateAddr) {
+      json_str =
+          R"({"result":0,"mem_descs":[{"tag":"a","export_desc":[120,120],"mem":{"type":0,"addr":1,"size":1}},{"tag":"b","export_desc":[121,121],"mem":{"type":0,"addr":1,"size":1}}]})";
+      return;
+    }
+    if (mem_mode_ == MiniSrvMode::kGetRemoteMemResp_MemImportFail) {
+      json_str =
+          R"({"result":0,"mem_descs":[{"tag":"a","export_desc":[70,65,73,76],"mem":{"type":0,"addr":1,"size":1}}]})";
+    }
+    if (mem_mode_ == MiniSrvMode::kGetRemoteMemResp_PartialArrayFail) {
+      json_str = R"({
+        "result": 0,
+        "mem_descs": [
+          { "tag": "valid_one", "export_desc": [1, 2, 3], "mem": { "type": 0, "addr": 100, "size": 100 } },
+          { "tag": "invalid_one", "export_desc": "not_an_array_to_trigger_fail", "mem": { "type": 0, "addr": 200, "size": 200 } }
+        ]
+      })";
+      return;
+    }
+
+    if (mem_mode_ == MiniSrvMode::kGetRemoteMemResp_ExportDescOutOfRange) {
+      json_str =
+          R"({"result":0,"mem_descs":[{"tag":"bad_val","export_desc":[256],"mem":{"type":0,"addr":1,"size":1}}]})";
+      return;
+    }
+
+    if (mem_mode_ == MiniSrvMode::kGetRemoteMemResp_ExportDescNotInt) {
+      json_str =
+          R"({"result":0,"mem_descs":[{"tag":"bad_type","export_desc":["string_value"],"mem":{"type":0,"addr":1,"size":1}}]})";
+      return;
+    }
+  }
+
+  bool HandleGetRemoteMemExceptionModes(int fd, CtrlMsgHeader &resp_hdr, CtrlMsgType &resp_type,
+                                        std::string &json_str) {
+    switch (mem_mode_) {
+      case MiniSrvMode::kGetRemoteMemResp_BadMagic:
+        resp_hdr.magic = 0xABCD1234U;
+        return false;
+
+      case MiniSrvMode::kGetRemoteMemResp_BadMsgType:
+        resp_type = CtrlMsgType::kCreateChannelResp;
+        return false;
+
+      case MiniSrvMode::kGetRemoteMemResp_BadBodySizeTooSmall:
+        SendBodySizeTooSmall(fd, resp_hdr, resp_type);
+        return true;
+
+      case MiniSrvMode::kGetRemoteMemResp_BadJson:
+        json_str = "{ this is not json";
+        return false;
+
+      case MiniSrvMode::kGetRemoteMemResp_MissingFieldResult:
+        json_str = R"({ "mem_descs": [] })";
+        return false;
+
+      case MiniSrvMode::kGetRemoteMemResp_MissingFieldMemDescs:
+        json_str = R"({ "result": 0 })";
+        return false;
+
+      case MiniSrvMode::kGetRemoteMemResp_FailResult:
+        json_str = std::string("{\"result\":") + std::to_string(static_cast<uint32_t>(FAILED)) + ",\"mem_descs\":[]}";
+        return false;
+
+      default:
+        return false;
+    }
+  }
+
+  void SendBodySizeTooSmall(int fd, CtrlMsgHeader &resp_hdr, const CtrlMsgType &resp_type) {
+    resp_hdr.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType));
+
+    std::vector<uint8_t> body(sizeof(CtrlMsgType), 0);
+    const errno_t rc = memcpy_s(body.data(), body.size(), &resp_type, sizeof(resp_type));
+    if (rc != EOK) {
+      return;
+    }
+
+    (void)SendAll(fd, &resp_hdr, sizeof(resp_hdr));
+    (void)SendAll(fd, body.data(), body.size());
+  }
+
+  void SendGetRemoteMemResponse(int fd, CtrlMsgHeader &resp_hdr, const CtrlMsgType &resp_type,
+                                const std::string &json_str) {
+    resp_hdr.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + json_str.size());
+
+    std::vector<uint8_t> body(static_cast<size_t>(resp_hdr.body_size), 0);
+    size_t off = 0;
+
+    errno_t rc = memcpy_s(body.data() + off, body.size() - off, &resp_type, sizeof(resp_type));
+    if (rc != EOK) {
+      return;
+    }
+    off += sizeof(resp_type);
+
+    if (!json_str.empty()) {
+      rc = memcpy_s(body.data() + off, body.size() - off, json_str.data(), json_str.size());
+      if (rc != EOK) {
+        return;
+      }
+    }
+    (void)SendAll(fd, &resp_hdr, sizeof(resp_hdr));
+    (void)SendAll(fd, body.data(), body.size());
+  }
+  void HandleGetRemoteMem(int fd) {
+    ++get_mem_req_cnt_;
+    // Connect 会先拉取远端内存；第一次响应用 Normal，避免在 mem 异常模式下 Connect 直接失败
+    const MiniSrvMode saved_mem_mode = mem_mode_;
+    struct MemModeScope {
+      MiniSrvMode *ptr;
+      MiniSrvMode saved;
+      ~MemModeScope() {
+        *ptr = saved;
+      }
+    } restore_mem_mode{&mem_mode_, saved_mem_mode};
+    if (get_mem_req_cnt_ == 1 && mem_mode_ != MiniSrvMode::kNormal) {
+      mem_mode_ = MiniSrvMode::kNormal;
+    }
+    CtrlMsgHeader resp_hdr{};
+    resp_hdr.magic = kMagicNumber;
+    CtrlMsgType resp_type = CtrlMsgType::kGetRemoteMemResp;
+    std::string json_str = BuildGetRemoteMemJson();
+    if (HandleGetRemoteMemExceptionModes(fd, resp_hdr, resp_type, json_str)) {
+      return;  // 已经发送完（例如 BadBodySizeTooSmall）
+    }
+    SendGetRemoteMemResponse(fd, resp_hdr, resp_type, json_str);
+  }
+
+ private:
+  std::atomic<bool> stop_{false};
+  uint32_t port_{0};
+  std::thread worker_;
+  int listen_fd_{-1};
+  int conn_fd_{-1};
+
+  int get_mem_req_cnt_{0};
+  bool mem_resp_use_alt_{false};
+  bool has_last_create_channel_req_{false};
+  CreateChannelReq last_create_channel_req_{};
+
+  MiniSrvMode connect_mode_{MiniSrvMode::kNormal};
+  MiniSrvMode mem_mode_{MiniSrvMode::kNormal};
+};
+
+}  // namespace hixl_cs_client_test
+
+}  // namespace hixl
+
+#endif  // CANN_HIXL_TESTS_CS_HIXL_CS_CLIENT_MINI_SERVER_H_

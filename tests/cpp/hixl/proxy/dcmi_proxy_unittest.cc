@@ -9,7 +9,7 @@
  */
 
 /**
- * @file dcmi_proxy_ut.cc
+ * @file dcmi_proxy_unittest.cc
  * @brief DCMI Proxy 模块单元测试
  *
  * 测试覆盖：
@@ -24,9 +24,6 @@
  */
 
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <memory>
 #include <atomic>
 #include <thread>
 #include <chrono>

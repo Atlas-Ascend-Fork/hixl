@@ -1,0 +1,300 @@
+/**
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
+
+#include <memory>
+#include <vector>
+#include <map>
+#include <cstdint>
+#include <utility>
+#include <gtest/gtest.h>
+#include <gmock/gmock.h>
+
+#define private public
+#include "engine/transport/ub_multi_channel_transport.h"
+#undef private
+#include "engine/hixl_client/hixl_client_test_helpers.h"
+
+using namespace ::testing;
+
+namespace hixl {
+
+using namespace hixl_client_test;
+
+// ===================== UbMultiChannelTransport 用例 =====================
+class UbMultiChannelTransportUTest : public HixlClientUTest {};
+
+static std::unique_ptr<UbMultiChannelTransport> MakeUbMultiTransport(
+    const std::map<CommType, std::pair<HixlCSClient *, HixlCSClient *>> &clients) {
+  auto transport =
+      hixl::MakeUnique<UbMultiChannelTransport>("local_engine", "remote_engine", std::map<CommType, EndpointPair>{});
+  for (const auto &[type, pair] : clients) {
+    MultiChannelDispatcher &dispatcher = transport->dispatchers_[type];
+    dispatcher.handles_ = {static_cast<HixlClientHandle>(pair.first), static_cast<HixlClientHandle>(pair.second)};
+    EXPECT_EQ(dispatcher.InitPool(kDefaultSplitBatchSize), SUCCESS);
+  }
+  return transport;
+}
+
+TEST_F(UbMultiChannelTransportUTest, RegisterMemTargetsAllWorkerHandles) {
+  HixlCSClient d2d_client1, d2d_client2, h2h_client1, h2h_client2;
+  ASSERT_EQ(CreateStatusHostClient(d2d_client1), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(d2d_client2), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(h2h_client1), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(h2h_client2), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&d2d_client1, &d2d_client2}},
+                                         {CommType::COMM_TYPE_UB_H2H, {&h2h_client1, &h2h_client2}}});
+  int32_t buf = 0;
+  const auto info = MakeHostMemInfo(&buf);
+  ASSERT_EQ(transport->RegisterMem(info), SUCCESS);
+  // 本用例只验证多 worker 视图定位：host 内存注册到 H2H 链路的全部 worker（2 个）
+  // 幂等/精确注销/段清理与基类同路径，由基类套件及 RollsBackCleanly 用例覆盖
+  EXPECT_EQ(transport->handle_to_mem_record_.at(info.mem_handle).handles.size(), 2U);
+}
+
+TEST_F(UbMultiChannelTransportUTest, RegisterMemDeviceMemTargetsD2DAndD2H) {
+  HixlCSClient d2d_a, d2d_b, d2h_a, d2h_b;
+  ASSERT_EQ(CreateStatusHostClient(d2d_a), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(d2d_b), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(d2h_a), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(d2h_b), SUCCESS);
+  auto transport = MakeUbMultiTransport(
+      {{CommType::COMM_TYPE_UB_D2D, {&d2d_a, &d2d_b}}, {CommType::COMM_TYPE_UB_D2H, {&d2h_a, &d2h_b}}});
+  int32_t buf = 0;
+  const auto info = MakeDeviceMemInfo(&buf);
+  ASSERT_EQ(transport->RegisterMem(info), SUCCESS);
+  // device 内存注册到 D2H + D2D 两条链路各 2 个 worker
+  EXPECT_EQ(transport->handle_to_mem_record_.at(info.mem_handle).handles.size(), 4U);
+  EXPECT_EQ(transport->DeregisterMem(info.mem_handle), SUCCESS);
+}
+
+TEST_F(UbMultiChannelTransportUTest, AsyncAllCompletedConvergesToCompleted) {
+  HixlCSClient d2d_client, h2h_client;
+  ASSERT_EQ(CreateStatusHostClient(d2d_client), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(h2h_client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&d2d_client, &d2d_client}},
+                                         {CommType::COMM_TYPE_UB_H2H, {&h2h_client, &h2h_client}}});
+  // 全部子请求终态为 COMPLETED → COMPLETED 并整笔淘汰
+  TransferReq fake_req = reinterpret_cast<TransferReq>(0x5000);
+  UbMultiChannelTransport::SubReqList sub_reqs;
+  sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req, TransferStatus::COMPLETED});
+  sub_reqs.push_back({CommType::COMM_TYPE_UB_H2H, fake_req + 1, TransferStatus::COMPLETED});
+  transport->async_workers_[fake_req] = std::move(sub_reqs);
+
+  TransferStatus status = TransferStatus::FAILED;
+  EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
+  EXPECT_EQ(status, TransferStatus::COMPLETED);
+  EXPECT_EQ(transport->async_workers_.count(fake_req), 0U);
+}
+
+TEST_F(UbMultiChannelTransportUTest, AsyncPartialWaitingReturnsWaiting) {
+  HixlCSClient d2d_client, h2h_client;
+  ASSERT_EQ(CreateStatusHostClient(d2d_client), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(h2h_client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&d2d_client, &d2d_client}},
+                                         {CommType::COMM_TYPE_UB_H2H, {&h2h_client, &h2h_client}}});
+  // 向 d2d dispatcher 注入已完成 WorkerEntry，向 h2h dispatcher 注入 PENDING WorkerEntry
+  // （transport 对所有非 COMPLETED 子请求都会下查 dispatcher；WAITING 非终态，
+  //   H2H 的 PENDING entry 经 HixlCSClientQueryCompleteStatus 查到 WAITING）
+  TransferReq d2d_sub_req = reinterpret_cast<TransferReq>(0x6000);
+  MultiChannelDispatcher::WorkerEntry done_entry{};
+  done_entry.client_idx = 0U;
+  done_entry.handle = reinterpret_cast<CompleteHandle>(d2d_sub_req);
+  done_entry.state = MultiChannelDispatcher::WorkerState::COMPLETED;
+  transport->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_[d2d_sub_req] = {done_entry};
+
+  static uint64_t h2h_flag = 0U;
+  TransferReq h2h_sub_req = reinterpret_cast<TransferReq>(0x6600);
+  MultiChannelDispatcher::WorkerEntry pending_entry{};
+  pending_entry.client_idx = 0U;
+  pending_entry.handle = MakeHostCompleteHandle(&h2h_flag);
+  pending_entry.state = MultiChannelDispatcher::WorkerState::PENDING;
+  transport->dispatchers_[CommType::COMM_TYPE_UB_H2H].async_workers_[h2h_sub_req] = {pending_entry};
+
+  TransferReq fake_req = reinterpret_cast<TransferReq>(0x6500);
+  UbMultiChannelTransport::SubReqList sub_reqs;
+  sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, d2d_sub_req, TransferStatus::WAITING});
+  sub_reqs.push_back({CommType::COMM_TYPE_UB_H2H, h2h_sub_req, TransferStatus::WAITING});
+  transport->async_workers_[fake_req] = std::move(sub_reqs);
+
+  TransferStatus status = TransferStatus::FAILED;
+  EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
+  EXPECT_EQ(status, TransferStatus::WAITING);
+  EXPECT_EQ(transport->async_workers_.count(fake_req), 1U);
+  delete pending_entry.handle;
+}
+
+TEST_F(UbMultiChannelTransportUTest, AsyncAnyFailureConvergesToFailed) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
+  TransferReq fake_req = reinterpret_cast<TransferReq>(0x6000);
+  // sub1 已终态缓存；sub2 走自然失败路径：dispatcher 级收敛返回 SUCCESS + FAILED
+  UbMultiChannelTransport::SubReqList sub_reqs;
+  sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req, TransferStatus::COMPLETED});
+  sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req + 1, TransferStatus::WAITING});
+  transport->async_workers_[fake_req] = std::move(sub_reqs);
+  MultiChannelDispatcher::WorkerEntry failed_entry{};
+  failed_entry.client_idx = 0U;
+  failed_entry.state = MultiChannelDispatcher::WorkerState::FAILED;
+  transport->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_[fake_req + 1] = {failed_entry};
+
+  TransferStatus status = TransferStatus::WAITING;
+  EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
+  EXPECT_EQ(status, TransferStatus::FAILED);
+  EXPECT_EQ(transport->async_workers_.count(fake_req), 0U);
+}
+
+TEST_F(UbMultiChannelTransportUTest, FinalizeClearsAllState) {
+  HixlCSClient client1, client2;
+  ASSERT_EQ(CreateStatusHostClient(client1), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(client2), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client1, &client2}}});
+  int32_t buf = 0;
+  const auto info = MakeHostMemInfo(&buf);
+  ASSERT_EQ(transport->RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport->handle_to_mem_record_.size(), 1U);
+
+  EXPECT_EQ(transport->Finalize(), SUCCESS);
+  EXPECT_EQ(transport->handle_to_mem_record_.size(), 0U);
+  EXPECT_EQ(transport->connected_types_.size(), 0U);
+  EXPECT_EQ(transport->local_segments_.size(), 0U);
+  EXPECT_EQ(transport->remote_segments_.size(), 0U);
+}
+
+TEST_F(UbMultiChannelTransportUTest, CheckStatusEmptyReturnsFailed) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
+  TransferStatus status = TransferStatus::COMPLETED;
+  EXPECT_EQ(transport->GetTransferStatus(reinterpret_cast<TransferReq>(0x7777), status), FAILED);
+  EXPECT_EQ(status, TransferStatus::FAILED);
+}
+
+TEST_F(UbMultiChannelTransportUTest, CheckStatusInvalidReqReturnsParamInvalid) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
+  // 先放一条非目标记录，使 async_workers_ 非空，才能走到 find 分支
+  transport->async_workers_[reinterpret_cast<TransferReq>(0x1111)] = {};
+  TransferStatus status = TransferStatus::COMPLETED;
+  EXPECT_EQ(transport->GetTransferStatus(reinterpret_cast<TransferReq>(0x7777), status), PARAM_INVALID);
+}
+
+TEST_F(UbMultiChannelTransportUTest, ConnectWithoutDispatchersReturnsFailed) {
+  auto transport = MakeUbMultiTransport({});
+  EXPECT_EQ(transport->Connect(kDefaultTimeoutMs), FAILED);
+}
+
+TEST_F(UbMultiChannelTransportUTest, ConnectNonLazyAlreadyConnectedShortCircuits) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
+  transport->connected_types_.insert(CommType::COMM_TYPE_UB_D2D);
+  EXPECT_EQ(transport->Connect(kDefaultTimeoutMs), ALREADY_CONNECTED);
+}
+
+TEST_F(UbMultiChannelTransportUTest, ConnectLazyDefersAndRejectsRepeat) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
+  transport->lazy_mode_ = true;
+  EXPECT_EQ(transport->Connect(kDefaultTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport->connect_triggered_, true);
+  EXPECT_EQ(transport->Connect(kDefaultTimeoutMs), ALREADY_CONNECTED);
+}
+
+TEST_F(UbMultiChannelTransportUTest, EnsureLinksConnectedUnknownTypeFails) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
+  EXPECT_EQ(transport->EnsureLinksConnected({CommType::COMM_TYPE_UB_D2D}, kDefaultTimeoutMs), FAILED);
+  EXPECT_TRUE(transport->connected_types_.empty());
+}
+
+TEST_F(UbMultiChannelTransportUTest, EnsureLinksConnectedKnownTypeIsNoopWhenConnected) {
+  HixlCSClient client;
+  ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&client, &client}}});
+  transport->connected_types_.insert(CommType::COMM_TYPE_UB_H2H);
+  EXPECT_EQ(transport->EnsureLinksConnected({CommType::COMM_TYPE_UB_H2H}, kDefaultTimeoutMs), SUCCESS);
+  EXPECT_EQ(transport->connected_types_.size(), 1U);
+}
+
+TEST_F(UbMultiChannelTransportUTest, RegisterMemPartialFailureRollsBackCleanly) {
+  HixlCSClient ok_client;
+  HixlCSClient fail_client;
+  ASSERT_EQ(CreateStatusHostClient(ok_client), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(fail_client), SUCCESS);
+  // 预注册重叠区间，使 fail_client 的 RegMem 因内存重叠返回 PARAM_INVALID
+  MemHandle pre_handle = nullptr;
+  CommMem pre_mem{};
+  pre_mem.type = COMM_MEM_TYPE_HOST;
+  pre_mem.addr = reinterpret_cast<void *>(0x5000U);
+  pre_mem.size = sizeof(int32_t);
+  ASSERT_EQ(fail_client.RegMem(nullptr, &pre_mem, &pre_handle), SUCCESS);
+
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&ok_client, &fail_client}}});
+  const auto info = MakeHostMemInfo(reinterpret_cast<int32_t *>(0x5000U));
+  EXPECT_EQ(transport->RegisterMem(info), PARAM_INVALID);
+  // P2-1：部分失败回滚后 mem_handles_ 无孤儿句柄
+  EXPECT_TRUE(transport->mem_handles_[CommType::COMM_TYPE_UB_H2H].empty());
+  // 不留半注册记录，本地段同步清理
+  EXPECT_TRUE(transport->handle_to_mem_record_.empty());
+  EXPECT_TRUE(transport->local_segments_.empty());
+  // 回滚后 ok_client 已干净，与另一个干净 client 组成双 worker 重新注册成功
+  HixlCSClient ok_client2;
+  ASSERT_EQ(CreateStatusHostClient(ok_client2), SUCCESS);
+  auto transport2 = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&ok_client, &ok_client2}}});
+  ASSERT_EQ(transport2->RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport2->handle_to_mem_record_.at(info.mem_handle).handles.size(), 2U);
+}
+
+TEST_F(UbMultiChannelTransportUTest, RecordAsyncWorkersAllNullRejected) {
+  MultiChannelDispatcher dispatcher;
+  dispatcher.handles_ = {reinterpret_cast<HixlClientHandle>(0x1000)};
+  TransferReq req = reinterpret_cast<TransferReq>(0x7777);
+  std::vector<MultiChannelDispatcher::WorkerEntry> entries(2U);
+  entries[0].client_idx = 0U;
+  entries[1].client_idx = 1U;
+  EXPECT_EQ(dispatcher.RecordAsyncWorkers(req, entries), PARAM_INVALID);
+  EXPECT_TRUE(dispatcher.async_workers_.empty());
+}
+
+TEST_F(UbMultiChannelTransportUTest, FinalizeUnregistersMemBeforeDestroy) {
+  HixlCSClient c1;
+  HixlCSClient c2;
+  ASSERT_EQ(CreateStatusHostClient(c1), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(c2), SUCCESS);
+  // 若 Finalize 只清记账不 Unreg，c1/c2 上残留 0x5000 注册，第二次注册将因重叠失败
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&c1, &c2}}});
+  const auto info = MakeHostMemInfo(reinterpret_cast<int32_t *>(0x5000U));
+  ASSERT_EQ(transport->RegisterMem(info), SUCCESS);
+  EXPECT_EQ(transport->Finalize(), SUCCESS);
+
+  auto transport2 = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&c1, &c2}}});
+  EXPECT_EQ(transport2->RegisterMem(info), SUCCESS);
+}
+
+TEST_F(UbMultiChannelTransportUTest, ImportRemoteMemTargetsAllWorkerHandles) {
+  HixlCSClient c1;
+  HixlCSClient c2;
+  ASSERT_EQ(CreateStatusHostClient(c1), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(c2), SUCCESS);
+  auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_H2H, {&c1, &c2}}});
+  transport->connected_types_.insert(CommType::COMM_TYPE_UB_H2H);
+  EXPECT_EQ(transport->ImportRemoteMem("not-json", 1000U), PARAM_INVALID);
+  EXPECT_TRUE(transport->remote_mem_changed_);
+
+  // Valid empty JSON succeeds on worker 0; null worker 1 verifies every worker handle is visited.
+  transport->dispatchers_[CommType::COMM_TYPE_UB_H2H].handles_[1] = nullptr;
+  EXPECT_EQ(transport->ImportRemoteMem("[]", 1000U), PARAM_INVALID);
+}
+
+}  // namespace hixl

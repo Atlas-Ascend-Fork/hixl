@@ -10,7 +10,6 @@
 
 #include <cstdarg>
 #include <cstdint>
-#include <cstdio>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -93,7 +92,7 @@ TEST_F(LogFallbackUt, HixlLogFallsBackToDlog) {
   EXPECT_EQ(g_log_call.record_count, 1);
   EXPECT_EQ(g_log_call.module_id, GE);
   EXPECT_EQ(g_log_call.level, DLOG_INFO);
-  EXPECT_NE(g_log_call.message.find("[log_fallback_ut.cc:" + std::to_string(line) + "]"), std::string::npos);
+  EXPECT_NE(g_log_call.message.find("[log_fallback_unittest.cc:" + std::to_string(line) + "]"), std::string::npos);
   EXPECT_NE(g_log_call.message.find("fallback value:7"), std::string::npos);
 }
 
@@ -105,7 +104,7 @@ TEST_F(LogFallbackUt, LlmLogFallsBackToDlog) {
   EXPECT_EQ(g_log_call.record_count, 1);
   EXPECT_EQ(g_log_call.module_id, GE);
   EXPECT_EQ(g_log_call.level, DLOG_WARN);
-  EXPECT_NE(g_log_call.message.find("[log_fallback_ut.cc:" + std::to_string(line) + "]"), std::string::npos);
+  EXPECT_NE(g_log_call.message.find("[log_fallback_unittest.cc:" + std::to_string(line) + "]"), std::string::npos);
   EXPECT_NE(g_log_call.message.find("fallback warning:8"), std::string::npos);
 }
 
@@ -128,7 +127,8 @@ TEST_F(LogFallbackUt, RuntimeVersionAtThresholdUsesDlogForEvent) {
   EXPECT_EQ(g_log_call.module_id,
             static_cast<int32_t>(static_cast<uint32_t>(RUN_LOG_MASK) | static_cast<uint32_t>(GE)));
   EXPECT_EQ(g_log_call.level, DLOG_INFO);
-  EXPECT_NE(g_log_call.message.find("[log_fallback_ut.cc:" + std::to_string(event_line) + "]"), std::string::npos);
+  EXPECT_NE(g_log_call.message.find("[log_fallback_unittest.cc:" + std::to_string(event_line) + "]"),
+            std::string::npos);
   EXPECT_NE(g_log_call.message.find("event value:9"), std::string::npos);
 }
 

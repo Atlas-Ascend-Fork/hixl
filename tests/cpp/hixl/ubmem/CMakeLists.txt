@@ -18,10 +18,10 @@ set(UBMEM_TEST_FILES
         ubmem_config_parser_unittest.cc
         ubmem_aicpu_kernel_unittest.cc
         ubmem_virtual_memory_manager_unittest.cc
-        ubmem_aicpu_param_ut.cc
-        ubmem_endpoint_ut.cc
-        ubmem_cs_client_ut.cc
-        ubmem_cs_server_ut.cc
+        ubmem_aicpu_param_unittest.cc
+        ubmem_endpoint_unittest.cc
+        ubmem_cs_client_unittest.cc
+        ubmem_cs_server_unittest.cc
 )
 
 set(UBMEM_STUB_SRC_FILES

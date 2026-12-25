@@ -10,11 +10,13 @@
 
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <vector>
+#include <cstddef>
 
 #include <gtest/gtest.h>
+
+#include <securec.h>
 
 #include "ascend_hal_error.h"
 #include "cs/ubmem/ubmem_aicpu_types.h"
@@ -183,8 +185,9 @@ void ResetRtsqStub() {
 
 uint32_t RawWord(const UbMemRtsqEntry &entry, uint32_t word_index) {
   uint32_t value = 0U;
-  std::memcpy(&value, entry.bytes + static_cast<size_t>(word_index) * sizeof(uint32_t), sizeof(value));
-  return value;
+  const errno_t rc =
+      memcpy_s(&value, sizeof(value), entry.bytes + static_cast<size_t>(word_index) * sizeof(uint32_t), sizeof(value));
+  return rc == EOK ? value : 0U;
 }
 
 UbMemAicpuKernelParam MakeParam(const void *descs, uint32_t desc_count, UbMemAicpuTransferDirection direction) {

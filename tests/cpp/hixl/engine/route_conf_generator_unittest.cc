@@ -9,7 +9,7 @@
  */
 
 /**
- * @file route_conf_generator_ut.cc
+ * @file route_conf_generator_unittest.cc
  * @brief RouteConfGenerator 类单元测试
  *
  * 测试覆盖：
@@ -18,7 +18,7 @@
 
 #include <gtest/gtest.h>
 #include <string>
-#include <vector>
+#include <cstdint>
 
 #include "route_conf_generator.h"
 #include "common/hixl_inner_types.h"

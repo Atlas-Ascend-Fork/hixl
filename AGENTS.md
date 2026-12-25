@@ -63,7 +63,8 @@ pre-commit run --files <changed-files>     # 只检查受影响文件
 
 ## 测试要求
 
-- 测试文件命名：C++ 以 `_unittest.cc` 或 `_ut.cc` 结尾，Python 以 `test_*.py` 命名。
+- 测试文件命名：C++ 单元测试文件统一以 `_unittest.cc` 结尾（系统测试文件沿用 `test_*.cc`），Python 以 `test_*.py` 命名。
+- 测试代码行数：单个 C++ 测试文件不超过 2000 行，单个用例的非空非注释行数不超过 50 行。文件超出时按夹具或被测功能拆分到与原文件同名的子目录，各文件共用的桩、常量和夹具放入 `*_test_helpers.h`。
 - 行为变更必须补齐或更新测试。
 - C++ 用例按 suite 放置：`tests/cpp/llm_datadist/`、`tests/cpp/adxl/`、`tests/cpp/hixl/`（含 `ubmem/`）；新增用例使用的固定监听端口需避开已用端口，以用例文件内注释为准。
 - Python 用例放在 `tests/python/test_*.py`。

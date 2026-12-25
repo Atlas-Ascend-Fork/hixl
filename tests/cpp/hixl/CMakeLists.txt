@@ -9,63 +9,94 @@
 # ----------------------------------------------------------------------------
 
 set(HIXL_TEST_FILES
-        proxy/aclrt_proxy_ut.cc
-        proxy/ascend_hal_proxy_ut.cc
-        common/thread_pool_ut.cc
-        common/atomic_slot_bitmap_ut.cc
-        common/json_utils_ut.cc
-        common/ctrl_msg_plugin_ut.cc
-        common/tls/tls_config_ut.cc
-        common/tls/tls_context_ut.cc
-        common/tls/tls_session_ut.cc
-        common/tls/tls_manager_ut.cc
-        proxy/hccp_proxy_ut.cc
-        proxy/dcmi_proxy_ut.cc
-        common/segment_ut.cc
-        llm_datadist_timer_ut.cc
-        proxy/dsmi_proxy_ut.cc
-        proxy/ibverbs_proxy_ut.cc
-        common/log_macro_ut.cc
+        proxy/aclrt_proxy_unittest.cc
+        proxy/ascend_hal_proxy_unittest.cc
+        common/thread_pool_unittest.cc
+        common/atomic_slot_bitmap_unittest.cc
+        common/json_utils_unittest.cc
+        common/ctrl_msg_plugin_unittest.cc
+        common/tls/tls_config_unittest.cc
+        common/tls/tls_context_unittest.cc
+        common/tls/tls_session_unittest.cc
+        common/tls/tls_manager_unittest.cc
+        proxy/hccp_proxy_unittest.cc
+        proxy/dcmi_proxy_unittest.cc
+        common/segment_unittest.cc
+        llm_datadist_timer_unittest.cc
+        proxy/dsmi_proxy_unittest.cc
+        proxy/ibverbs_proxy_unittest.cc
+        common/log_macro_unittest.cc
         engine/engine_md_unittest.cc
-        cs/endpoint_store_ut.cc
-        cs/endpoint_factory_ut.cc
-        cs/channel_factory_ut.cc
-        cs/host_roce_ut.cc
+        cs/endpoint_store_unittest.cc
+        cs/endpoint_factory_unittest.cc
+        cs/channel_factory_unittest.cc
+        cs/host_roce_unittest.cc
+        cs/host_roce/host_roce_batch_unittest.cc
+        cs/host_roce/host_roce_host_flag_unittest.cc
+        cs/host_roce/host_roce_registration_unittest.cc
+        cs/host_roce/host_roce_flush_unittest.cc
+        cs/host_roce/host_roce_qos_unittest.cc
         cs/test_hixl_cs_server.cc
         cs/test_hixl_cs_server_tls.cc
-        cs/hixl_cs_server_handshake_ut.cc
-        cs/hixl_cs_cleanup_ut.cc
-        cs/resource_lifecycle_ut.cc
-        cs/hixl_cs_client_ut.cc
-        cs/hixl_mem_store_basic_ut.cc
-        cs/hixl_mem_store_uboe_ut.cc
-        cs/hixl_cs_client_basic_ut.cc
-        cs/hixl_cs_client_ub_ut.cc
-        cs/transfer_pool_ut.cc
-        cs/host_register_proxy_ut.cc
-        cs/msg_receiver_ut.cc
+        cs/hixl_cs_server_handshake_unittest.cc
+        cs/hixl_cs_cleanup_unittest.cc
+        cs/resource_lifecycle_unittest.cc
+        cs/hixl_cs_client_unittest.cc
+        cs/hixl_cs_client/hixl_cs_client_connect_unittest.cc
+        cs/hixl_cs_client/hixl_cs_client_remote_mem_unittest.cc
+        cs/hixl_cs_client/hixl_cs_client_config_unittest.cc
+        cs/hixl_mem_store_basic_unittest.cc
+        cs/hixl_mem_store_uboe_unittest.cc
+        cs/hixl_cs_client_basic_unittest.cc
+        cs/hixl_cs_client_ub_unittest.cc
+        cs/hixl_cs_client/hixl_cs_client_ub_args_unittest.cc
+        cs/hixl_cs_client/hixl_cs_client_ub_slot_unittest.cc
+        cs/hixl_cs_client/hixl_cs_client_ub_protocol_unittest.cc
+        cs/hixl_cs_client/hixl_cs_client_ub_failure_unittest.cc
+        cs/transfer_pool_unittest.cc
+        cs/host_register_proxy_unittest.cc
+        cs/msg_receiver_unittest.cc
         engine/hixl_server_unittest.cpp
         engine/hixl_client_unittest.cc
+        engine/hixl_client/hixl_client_endpoint_matcher_unittest.cc
+        engine/hixl_client/hixl_client_transport_unittest.cc
+        engine/hixl_client/hixl_client_transport_mem_unittest.cc
+        engine/hixl_client/hixl_client_connect_unittest.cc
+        engine/hixl_client/hixl_client_ub_multichannel_unittest.cc
         engine/hixl_utils_unittest.cc
         engine/hixl_named_engine_unittest.cc
         engine/hixl_options_unittest.cc
-        engine/client_transport_config_helper_ut.cc
-        engine/client_transport_factory_ut.cc
-        engine/endpoint_matcher_route_plans_ut.cc
-        engine/routing_client_transport_ut.cc
-        engine/health_monitor_ut.cc
-        engine/transfer_request_manager_ut.cc
+        engine/client_transport_config_helper_unittest.cc
+        engine/client_transport_factory_unittest.cc
+        engine/endpoint_matcher_route_plans_unittest.cc
+        engine/routing_client_transport_unittest.cc
+        engine/health_monitor_unittest.cc
+        engine/transfer_request_manager_unittest.cc
         engine/hixl_engine_unittest.cc
+        engine/hixl_engine/hixl_engine_mem_unittest.cc
+        engine/hixl_engine/hixl_engine_netcfg_unittest.cc
+        engine/hixl_engine/hixl_engine_ubmem_unittest.cc
+        engine/hixl_engine/hixl_engine_transfer_unittest.cc
+        engine/hixl_engine/hixl_engine_client_manager_unittest.cc
         engine/hixl_api_unittest.cc
         engine/test_hixl_api.cc
-        engine/endpoint_generator_ut.cc
-        engine/host_roce_endpoint_generator_ut.cc
+        engine/endpoint_generator_unittest.cc
+        engine/endpoint_generator/endpoint_generator_autogen_unittest.cc
+        engine/endpoint_generator/endpoint_generator_ubctp_unittest.cc
+        engine/endpoint_generator/endpoint_generator_config_unittest.cc
+        engine/endpoint_generator/endpoint_generator_desc_unittest.cc
+        engine/endpoint_generator/endpoint_generator_context_unittest.cc
+        engine/endpoint_generator/endpoint_generator_device_unittest.cc
+        engine/host_roce_endpoint_generator_unittest.cc
         engine/hixl_profiling_unittest.cc
         engine/hixl_engine_uboe_unittest.cc
         engine/hixl_engine_ubg_unittest.cc
         engine/direct_multi_channel_transport_unittest.cc
-        engine/local_comm_res_ut.cc
-        engine/route_conf_generator_ut.cc
+        engine/local_comm_res_unittest.cc
+        engine/local_comm_res/local_comm_res_parse_unittest.cc
+        engine/local_comm_res/local_comm_res_edge_unittest.cc
+        engine/local_comm_res/local_comm_res_generate_unittest.cc
+        engine/route_conf_generator_unittest.cc
         engine/tcp_step_barrier_unittest.cc
         ../ops/hixl_kernel/hixl_kernel_basic_unittest.cc
         "${HIXL_CODE_DIR}/benchmarks/comm_benchmark/common/tcp_client_server.cpp"
@@ -91,7 +122,7 @@ file(GLOB HIXL_SRC_LIST
         "${HIXL_CODE_DIR}/src/ops/hixl_kernel/*.cc"
 )
 list(REMOVE_ITEM HIXL_SRC_LIST "${HIXL_CODE_DIR}/src/ops/hixl_kernel/task_exception_handler.cc")
-list(APPEND HIXL_SRC_LIST "${CMAKE_CURRENT_SOURCE_DIR}/../ops/hixl_kernel/task_exception_handler_ut.cc")
+list(APPEND HIXL_SRC_LIST "${CMAKE_CURRENT_SOURCE_DIR}/../ops/hixl_kernel/task_exception_handler_unittest.cc")
 
 file(GLOB ADXL_SRC_LIST
         "${HIXL_CODE_DIR}/src/llm_datadist/api/adxl_engine_impl.cc"
@@ -113,7 +144,7 @@ set(HIXL_STUB_SRC_FILES
         "${HIXL_CODE_DIR}/tests/depends/llm_datadist/src/data_cache_engine_test_helper.cc"
 )
 
-# transfer_pool_ut.cc includes the implementation to isolate its process-local callback state.
+# transfer_pool_unittest.cc includes the implementation to isolate its process-local callback state.
 # Keep HIXL_SRC_LIST intact for the UB_MEM suite, which compiles the production source normally.
 set(HIXL_SUITE_SRC_LIST ${HIXL_SRC_LIST})
 list(REMOVE_ITEM HIXL_SUITE_SRC_LIST "${HIXL_CODE_DIR}/src/hixl/cs/resource/transfer_pool.cc")
@@ -125,7 +156,7 @@ add_executable(hixl_test
         ${HIXL_SUITE_SRC_LIST}
         )
 
-add_executable(log_fallback_test common/log_fallback_ut.cc)
+add_executable(log_fallback_test common/log_fallback_unittest.cc)
 target_compile_options(log_fallback_test PRIVATE ${DT_COMMON_COMPILE_OPTION} -Wall -Wfloat-equal)
 target_compile_definitions(log_fallback_test PRIVATE _GLIBCXX_USE_CXX11_ABI=0)
 target_include_directories(log_fallback_test PRIVATE
@@ -149,7 +180,7 @@ set_target_properties(log_fallback_test PROPERTIES CXX_STANDARD 17)
 
 file(GLOB PROFILING_SRC_LIST "${HIXL_CODE_DIR}/src/hixl/profiling/*.cc")
 add_executable(profiling_fallback_test
-        engine/hixl_profiling_fallback_ut.cc
+        engine/hixl_profiling_fallback_unittest.cc
         ${PROFILING_SRC_LIST})
 target_compile_options(profiling_fallback_test PRIVATE ${DT_COMMON_COMPILE_OPTION} -Wall -Wfloat-equal)
 target_compile_definitions(profiling_fallback_test PRIVATE _GLIBCXX_USE_CXX11_ABI=0)

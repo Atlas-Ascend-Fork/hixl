@@ -11,9 +11,10 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
+#include <cstddef>
+#include <memory>
 
 #include "nlohmann/json.hpp"
 
@@ -98,6 +99,23 @@ TEST_F(UbMemEndpointUt, InitializeUsesEndpointItselfAsHandleWithoutHcomm) {
   EXPECT_EQ(endpoint.Finalize(), SUCCESS);
 }
 
+namespace {
+
+// 模拟另一个进程发来的导出描述：VA 和长度不变，但 share_handle 被改成不是本进程导出的值
+void MakeForeignExportDesc(const HixlMemDesc &desc, std::string &foreign_desc) {
+  const std::string payload(static_cast<const char *>(desc.export_desc), desc.export_len);
+  nlohmann::json items = nlohmann::json::parse(payload);
+  ASSERT_TRUE(items.is_array());
+  ASSERT_EQ(items.size(), 1U);
+  nlohmann::json &share_handle = items[0]["share_handle"];
+  ASSERT_TRUE(share_handle.is_array());
+  ASSERT_FALSE(share_handle.empty());
+  share_handle[0] = static_cast<uint8_t>(share_handle[0].get<uint8_t>() ^ 0xFFU);
+  foreign_desc = items.dump();
+}
+
+}  // namespace
+
 TEST_F(UbMemEndpointUt, RegisterExportThenForeignImportMapsAndRewritesRemoteVa) {
   constexpr size_t kLen = 32U;
   UbMemEndpoint local(MakeUbMemEndpoint(ENDPOINT_LOC_TYPE_HOST));
@@ -123,15 +141,8 @@ TEST_F(UbMemEndpointUt, RegisterExportThenForeignImportMapsAndRewritesRemoteVa) 
   EXPECT_GT(exported[0].export_len, 0U);
 
   // What a peer in another process sends: the same VA and length, but a handle this process never made.
-  const std::string payload(static_cast<const char *>(exported[0].export_desc), exported[0].export_len);
-  nlohmann::json items = nlohmann::json::parse(payload);
-  ASSERT_TRUE(items.is_array());
-  ASSERT_EQ(items.size(), 1U);
-  nlohmann::json &share_handle = items[0]["share_handle"];
-  ASSERT_TRUE(share_handle.is_array());
-  ASSERT_FALSE(share_handle.empty());
-  share_handle[0] = static_cast<uint8_t>(share_handle[0].get<uint8_t>() ^ 0xFFU);
-  const std::string foreign_desc = items.dump();
+  std::string foreign_desc;
+  ASSERT_NO_FATAL_FAILURE(MakeForeignExportDesc(exported[0], foreign_desc));
   const auto *desc_ptr = foreign_desc.data();
   const auto desc_len = static_cast<uint32_t>(foreign_desc.size());
 
@@ -289,15 +300,8 @@ TEST_F(UbMemEndpointUt, MemUnimportReleasesImportedMappingAndAllowsReimport) {
   ASSERT_NE(exported[0].export_desc, nullptr);
 
   // What a real peer sends: the same VA and length, but a handle this process never exported.
-  const std::string payload(static_cast<const char *>(exported[0].export_desc), exported[0].export_len);
-  nlohmann::json items = nlohmann::json::parse(payload);
-  ASSERT_TRUE(items.is_array());
-  ASSERT_EQ(items.size(), 1U);
-  nlohmann::json &share_handle = items[0]["share_handle"];
-  ASSERT_TRUE(share_handle.is_array());
-  ASSERT_FALSE(share_handle.empty());
-  share_handle[0] = static_cast<uint8_t>(share_handle[0].get<uint8_t>() ^ 0xFFU);
-  const std::string foreign_desc = items.dump();
+  std::string foreign_desc;
+  ASSERT_NO_FATAL_FAILURE(MakeForeignExportDesc(exported[0], foreign_desc));
   const auto *desc_ptr = foreign_desc.data();
   const auto desc_len = static_cast<uint32_t>(foreign_desc.size());
 

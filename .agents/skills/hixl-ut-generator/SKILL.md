@@ -25,7 +25,8 @@ license: CANN Open Software License Agreement Version 2.0
 
 - 使用 `GoogleTest`。
 - 测试执行入口统一为 `bash tests/run_test.sh`。
-- 文件命名：推荐 `_unittest.cc`，但优先贴合目标目录既有模式（仓内也有 `_ut.cc`、`_unit_test.cc`、`test_*.cc`、`*_system_test.cc`）。
+- 文件命名：新增单元测试文件统一以 `_unittest.cc` 结尾，不使用 `_ut.cc`；系统测试文件（`test_*.cc`、`*_system_test.cc`）保持原有命名。
+- 避免单文件过大：单个测试文件不超过 2000 行。目标文件加入新用例后会超出时，按夹具或被测功能拆分到与其同名的子目录，各文件共用的桩、常量和夹具放进 `*_test_helpers.h`；单个用例的非空非注释行数不超过 50 行，超出时把准备或检查步骤提取为辅助函数。
 - 避免 C++20 专属语法；按仓库 C++17 编译基线书写，尽量保持 C++14 友好。
 - 不依赖真实 Ascend NPU、多机、多卡。
 - 新增测试草稿需包含仓库许可证头，避免 OAT 合规阻塞。
@@ -101,9 +102,9 @@ source ${ASCEND_INSTALL_PATH}/cann/set_env.sh
 - 配置完成后继续后续步骤。
 
 2. **探测改动**
-   
+
    支持三种输入源，按优先级处理：
-   
+
    a. **用户指定的 commit id**（最高优先级）
       - 若用户提供 commit id（如 `abc123` 或完整 SHA），执行：
         ```bash
@@ -116,18 +117,18 @@ source ${ASCEND_INSTALL_PATH}/cann/set_env.sh
         ```
         获取该 commit 引入的所有文件变更。
       - 若 commit 不存在，提示用户提供有效的 commit id。
-   
+
    b. **用户指定的目标文件**（次优先级）
       - 若用户提供目标文件路径（如 `src/hixl/engine/channel.cpp`），直接以该文件为分析对象。
       - 需验证文件是否存在。
-   
+
    c. **当前工作区改动**（默认）
       - 执行 `git diff --name-only` 获取未提交改动。
       - 若无未提交改动，执行 `git diff --cached --name-only` 获取暂存改动。
       - 若仍无改动，执行 `git diff HEAD~1 --name-only` 获取最近一次提交的改动。
-   
+
    重点关注：`src/hixl/`、`src/llm_datadist/`、`include/hixl/`、`include/llm_datadist/`。
-   
+
    若无任何可定位改动：明确说明"无可定位改动"，请求用户提供目标文件或 commit id。
 
 3. **识别受影响行为**
@@ -294,7 +295,8 @@ pip install diff-cover
 - 说明硬件隔离与错误路径注入方式。
 
 ### 4. 文件落点建议
-- 给出建议新增文件路径（贴合 `tests/cpp/` 现有组织）。
+- 给出建议新增文件路径（贴合 `tests/cpp/` 现有组织），文件名以 `_unittest.cc` 结尾。
+- 说明新用例写入后目标文件的行数；目标文件会超过 2000 行时，给出按夹具或被测功能拆分的方案。
 
 ### 5. 测试代码草稿
 - 输出尽量可编译的 GoogleTest 草稿。
@@ -334,4 +336,3 @@ pip install diff-cover
 3. 提供保守但可执行的测试计划。
 4. 在假设范围内输出代码草稿。
 5. 清晰区分“已确认”与“推断”。
-

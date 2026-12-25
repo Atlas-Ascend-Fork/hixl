@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <memory>
 #include <string>
@@ -18,6 +19,8 @@
 #include <cstring>
 #include <vector>
 #include <limits>
+#include <cstdint>
+#include <cstddef>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -396,7 +399,7 @@ TEST_F(TlsSessionUt, HasPendingReflectsSslBuffer) {
 
   EXPECT_FALSE(server_session->HasPending());
   char payload[64] = {};
-  (void)memset(payload, 'a', sizeof(payload));
+  std::fill(payload, payload + sizeof(payload), 'a');
   int32_t err_no = 0;
   ASSERT_EQ(client_session->Send(payload, sizeof(payload), 1000U, err_no), SUCCESS);
 

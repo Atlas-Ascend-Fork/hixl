@@ -15,6 +15,9 @@ set(LLM_DATADIST_TEST_FILES
         llm_datadist_v2_api_unittest.cc
         llm_utils_v2_unittest.cc
         data_cache_engine_unittest.cc
+        data_cache_engine/data_cache_engine_pull_unittest.cc
+        data_cache_engine/data_cache_engine_d2d_unittest.cc
+        data_cache_engine/data_cache_engine_ops_unittest.cc
         data_transfer_utils_unittest.cc
         comm_entity_resource_unittest.cc
         comm_mem_manager_unittest.cc

@@ -10,7 +10,6 @@
 
 #include <cstdarg>
 #include <cstdint>
-#include <cstdio>
 #include <memory>
 #include <string>
 #include <thread>
@@ -102,7 +101,7 @@ TEST_F(LogMacroUt, HixlAclRecordPreservesContext) {
   ASSERT_EQ(slog_->logs.size(), 1U);
   EXPECT_EQ(slog_->logs[0].module_id, GE);
   EXPECT_EQ(slog_->logs[0].level, DLOG_INFO);
-  EXPECT_NE(slog_->logs[0].message.find("[log_macro_ut.cc:" + std::to_string(acl_line) + "]"), std::string::npos);
+  EXPECT_NE(slog_->logs[0].message.find("[log_macro_unittest.cc:" + std::to_string(acl_line) + "]"), std::string::npos);
   EXPECT_NE(slog_->logs[0].message.find("acl value:7"), std::string::npos);
   const llm::LogCallStats stats = llm::GetLogCallStats();
   EXPECT_EQ(stats.acl_record_count, 1);
@@ -129,7 +128,8 @@ TEST_F(LogMacroUt, EventUsesMaskedAclRecordForNewRuntime) {
   const llm::LogCallStats stats = llm::GetLogCallStats();
   EXPECT_EQ(evaluations, 1);
   ASSERT_EQ(slog_->logs.size(), 1U);
-  EXPECT_NE(slog_->logs[0].message.find("[log_macro_ut.cc:" + std::to_string(event_line) + "]"), std::string::npos);
+  EXPECT_NE(slog_->logs[0].message.find("[log_macro_unittest.cc:" + std::to_string(event_line) + "]"),
+            std::string::npos);
   EXPECT_NE(slog_->logs[0].message.find("event value:1"), std::string::npos);
   EXPECT_EQ(HixlGetRunLogRecord(), acllogRecord);
   EXPECT_EQ(stats.acl_record_count, 1);
@@ -200,7 +200,8 @@ TEST_F(LogMacroUt, LlmEventUsesMaskedAclRecordForNewRuntime) {
 
   const llm::LogCallStats stats = llm::GetLogCallStats();
   ASSERT_EQ(slog_->logs.size(), 1U);
-  EXPECT_NE(slog_->logs[0].message.find("[log_macro_ut.cc:" + std::to_string(event_line) + "]"), std::string::npos);
+  EXPECT_NE(slog_->logs[0].message.find("[log_macro_unittest.cc:" + std::to_string(event_line) + "]"),
+            std::string::npos);
   EXPECT_NE(slog_->logs[0].message.find("event value:11"), std::string::npos);
   EXPECT_EQ(stats.acl_record_count, 1);
   EXPECT_EQ(stats.slog_record_count, 0);

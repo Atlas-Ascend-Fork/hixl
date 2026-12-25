@@ -10,13 +10,16 @@
 
 #include <unistd.h>
 #include <cstdarg>
-#include <cstdio>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
+#include <cstdint>
+#include <cstdlib>
 
 #include "gtest/gtest.h"
+
+#include <securec.h>
 
 #include "acl/acl.h"
 #include "ascendcl_stub.h"
@@ -113,7 +116,9 @@ class LevelCapturingSlog : public llm::SlogStub {
   void Log(int module_id, int level, const char *fmt, va_list args) override {
     (void)module_id;
     char buffer[2048] = {};
-    vsnprintf(buffer, sizeof(buffer), fmt, args);
+    if (vsnprintf_s(buffer, sizeof(buffer), sizeof(buffer) - 1, fmt, args) < 0) {
+      buffer[sizeof(buffer) - 1] = '\0';
+    }
     logs.push_back({level, buffer});
   }
 

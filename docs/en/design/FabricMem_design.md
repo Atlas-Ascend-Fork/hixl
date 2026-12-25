@@ -330,13 +330,13 @@ Status TransferOneBatch(UbMemEngine &engine, bool is_get, const HixlOneSideOpDes
 
 ### Unit tests
 
-- `tests/cpp/hixl/cs/endpoint_factory_ut.cc`
-- `tests/cpp/hixl/ubmem/ubmem_endpoint_ut.cc`
-- `tests/cpp/hixl/ubmem/ubmem_cs_client_ut.cc`
-- `tests/cpp/hixl/ubmem/ubmem_cs_server_ut.cc`
-- `tests/cpp/hixl/ubmem/ubmem_aicpu_param_ut.cc`
-- `tests/cpp/hixl/engine/client_transport_factory_ut.cc`
-- `tests/cpp/hixl/engine/endpoint_generator_ut.cc`
+- `tests/cpp/hixl/cs/endpoint_factory_unittest.cc`
+- `tests/cpp/hixl/ubmem/ubmem_endpoint_unittest.cc`
+- `tests/cpp/hixl/ubmem/ubmem_cs_client_unittest.cc`
+- `tests/cpp/hixl/ubmem/ubmem_cs_server_unittest.cc`
+- `tests/cpp/hixl/ubmem/ubmem_aicpu_param_unittest.cc`
+- `tests/cpp/hixl/engine/client_transport_factory_unittest.cc`
+- `tests/cpp/hixl/engine/endpoint_generator_unittest.cc`
 - `tests/cpp/hixl/engine/hixl_options_unittest.cc`
 - `tests/cpp/hixl/engine/hixl_engine_unittest.cc`
 - `tests/cpp/hixl/ubmem/ubmem_unittest.cc`
