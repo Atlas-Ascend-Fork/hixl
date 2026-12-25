@@ -30,6 +30,7 @@ import multiprocessing
 import os
 import queue
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 _E2E_DIR = Path(__file__).resolve().parent
@@ -500,8 +501,6 @@ def _require_worker_results(result_q, direction):
 def _join_workers(direction, client, server, done):
     client.join(timeout=CLIENT_TIMEOUT_S)
     if client.is_alive():
-        _stop_process(client, done)
-        _stop_process(server, done)
         raise RuntimeError(f"{direction} client timed out after {CLIENT_TIMEOUT_S}s")
     done.set()
     server.join(timeout=SERVER_JOIN_TIMEOUT_S)
@@ -530,22 +529,24 @@ def run_one_direction(direction, op_name, server_port):
         target=server_main,
         args=(op_name, server_port, ready, done, client_ok, addr_q, result_q),
     )
-    server.start()
-    if not ready.wait(timeout=READY_TIMEOUT_S):
-        _stop_process(server, done)
-        raise RuntimeError(
-            f"{direction} server startup timed out after {READY_TIMEOUT_S}s"
+    with ExitStack() as workers:
+        server.start()
+        workers.callback(_stop_process, server, done)
+        if not ready.wait(timeout=READY_TIMEOUT_S):
+            raise RuntimeError(
+                f"{direction} server startup timed out after {READY_TIMEOUT_S}s"
+            )
+        remote_addr = addr_q.get(timeout=10)
+        if remote_addr is None:
+            raise RuntimeError(f"{direction} server failed during startup")
+        client = ctx.Process(
+            target=client_main,
+            args=(op_name, server_port, remote_addr, client_ok, result_q),
         )
-    remote_addr = addr_q.get(timeout=10)
-    if remote_addr is None:
-        _stop_process(server, done)
-        raise RuntimeError(f"{direction} server failed during startup")
-    client = ctx.Process(
-        target=client_main,
-        args=(op_name, server_port, remote_addr, client_ok, result_q),
-    )
-    client.start()
-    _join_workers(direction, client, server, done)
+        client.start()
+        workers.callback(_stop_process, client, done)
+        _join_workers(direction, client, server, done)
+        workers.pop_all()  # Both workers have already been joined.
     _require_worker_results(result_q, direction)
     logger.info("%s passed", direction)
 
