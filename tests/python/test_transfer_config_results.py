@@ -64,6 +64,30 @@ class TransferConfigResultsTest(unittest.TestCase):
             cluster_id, [100 + layer * 200, 200 + layer * 200], range(layer, layer + 1)
         )
 
+    def test_block_indices_are_stable_across_layers(self):
+        src, dst = [0], [1]
+        calls = []
+
+        class ReusedLists(ReadyLayers):
+            def synchronize_layer(self, layer_index, timeout_in_millis):
+                if layer_index == 1:
+                    src[0], dst[0] = 2, 3
+                return True
+
+        class BlockBackend(RecordingBackend):
+            def transfer_cache_v2(self, task_id, transfer_config, block_config):
+                calls.append((list(block_config[1]), list(block_config[2])))
+                return LLMStatusCode.LLM_SUCCESS.value
+
+        manager = CacheManager(BlockBackend(), {})
+        desc = CacheDesc(4, [4, 4], DataType.DT_FLOAT16, Placement.DEVICE)
+        cache = manager.register_blocks_cache(desc, [10, 20, 30, 40])
+        task = manager.transfer_cache_async(
+            cache, ReusedLists(), [TransferConfig(1, [100, 200, 300, 400])], src, dst
+        )
+        self.assertEqual(task.synchronize(), LLMStatusCode.LLM_SUCCESS)
+        self.assertEqual(calls, [([0], [1]), ([0], [1])])
+
     def test_same_destination_keeps_completed_config_success(self):
         task, backend = self.task([self.config(1, 0), self.config(1, 1)], fail_call=2)
         self.assertEqual(

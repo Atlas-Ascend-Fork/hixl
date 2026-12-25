@@ -152,8 +152,9 @@ class TransferCacheJob:
                  layer_synchronizer: LayerSynchronizer,
                  transfer_cache_func):
         self._transfer_configs = [copy(config) for config in params.transfer_configs]
-        self._src_block_indices = params.src_block_indices
-        self._dst_block_indices = params.dst_block_indices
+        # The caller may reuse these lists while the worker waits for later layers.
+        self._src_block_indices = copy(params.src_block_indices)
+        self._dst_block_indices = copy(params.dst_block_indices)
         self._dst_block_memory_size = params.dst_block_memory_size
         self._cache_id = params.src_cache.cache_id
         self._cache_desc = params.src_cache.cache_desc
