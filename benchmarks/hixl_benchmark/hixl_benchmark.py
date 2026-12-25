@@ -36,6 +36,7 @@ Examples:
     python3 hixl_benchmark.py --remote 192.168.1.10:16000
 """
 
+from contextlib import ExitStack, contextmanager
 import ctypes
 import logging
 import os
@@ -420,10 +421,18 @@ def acl_teardown(device_id):
         )
 
 
+@contextmanager
+def device_scope(device_id):
+    with ExitStack() as cleanup:
+        acl_setup(device_id)
+        cleanup.callback(acl_teardown, device_id)
+        yield cleanup
+
+
 class EngineSession:
     """hixl engine lifecycle: alloc -> register -> transfer -> disconnect -> deregister.
 
-    Exiting guarantees disconnect / deregister / finalize / buffer free / ACL teardown
+    Exiting guarantees disconnect / deregister / finalize / buffer free
     in that order on both success and failure paths (mirrors hixl_comm_bench cleanup).
     """
 
@@ -461,7 +470,6 @@ class EngineSession:
         self.deregister()
         self.engine.finalize()
         free_buffer(self.buffer)
-        acl_teardown(self.device_id)
 
     def alloc(self):
         self.buffer = alloc_buffer(
@@ -520,7 +528,11 @@ class EngineSession:
 
 
 def run_target(config):
-    acl_setup(config.target_device)
+    with device_scope(config.target_device) as device:
+        return _run_target(config, device)
+
+
+def _run_target(config, device):
     coord = CoordServer(config.target_coord_port)
     conn = None
     try:
@@ -549,6 +561,8 @@ def run_target(config):
 
             coord.serve(conn, on_verify)
             LOG.info("Target received done, cleaning up")
+        # Reset before acknowledging cleanup. ExitStack also handles early failures.
+        device.close()
         cleanup_ok = coord.send_cleanup_done(conn)
     finally:
         if conn is not None:
@@ -646,8 +660,9 @@ def transfer(session, config, remote_addr):
 
 
 def run_initiator(config, target_proc=None):
-    acl_setup(config.initiator_device)
-    with EngineSession(config, target_side=False) as session:
+    with device_scope(config.initiator_device), EngineSession(
+        config, target_side=False
+    ) as session:
         buffer = session.alloc()
         fill_pattern(buffer, CLIENT_FILL_PATTERN)
         session.register()
