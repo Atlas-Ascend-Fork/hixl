@@ -514,7 +514,7 @@ ge::Status CacheManager::CopyCacheForBlocks(const CacheEntry &src_cache_entry, c
       LLM_CHK_BOOL_RET_STATUS(src_block_index < src_cache_entry.num_blocks, ge::LLM_PARAM_INVALID,
                               "src_block_index:%lu out of range [0, %lu)", src_block_index, src_cache_entry.num_blocks);
       LLM_CHK_BOOL_RET_STATUS(dst_block_index < dst_cache_entry.num_blocks, ge::LLM_PARAM_INVALID,
-                              "dst_block_index:%lu out of range [0, %lu)", dst_block_index, src_cache_entry.num_blocks);
+                              "dst_block_index:%lu out of range [0, %lu)", dst_block_index, dst_cache_entry.num_blocks);
       auto src_addr = src_addr_base + block_size * src_block_index;
       auto dst_addr = dst_addr_base + block_size * dst_block_index;
       LLM_CHK_STATUS_RET(copy_job.AddCopyTask(dst_addr, block_size, src_addr, block_size, copy_kind),
