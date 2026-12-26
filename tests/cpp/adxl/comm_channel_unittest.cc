@@ -8,13 +8,19 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <memory>
+#include <mutex>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 
+#include "common/scope_guard.h"
 #include "depends/ctrl_msg_test_helper.h"
 
 #include "depends/llm_datadist/src/data_cache_engine_test_helper.h"
@@ -95,6 +101,122 @@ TEST_F(CommChannelFinalizeUnitTest, FinalizeCleansLocalResourcesWhenUnbindFails)
   EXPECT_EQ(errno, EBADF);
   socket_fds[0] = -1;
   close(socket_fds[1]);
+}
+
+ChannelPtr CreateHeartbeatTestChannel(const char *channel_id, int &peer_fd) {
+  peer_fd = -1;
+  int socket_fds[2] = {-1, -1};
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, socket_fds) != 0) {
+    return nullptr;
+  }
+  ChannelInfo channel_info{};
+  channel_info.channel_type = ChannelType::kClient;
+  channel_info.channel_id = channel_id;
+  auto channel = std::make_shared<CommChannel>(channel_info);
+  auto conn = hixl::CtrlMsgPluginTestAccess::Own(socket_fds[0]);
+  if (conn == nullptr || channel->SetSocketNonBlocking(conn) != SUCCESS) {
+    (void)close(socket_fds[1]);
+    return nullptr;
+  }
+  peer_fd = socket_fds[1];
+  return channel;
+}
+
+TEST_F(CommChannelFinalizeUnitTest, SendHeartBeatSkipsCallbackAfterStopHeartbeatAndFailsWithoutConnection) {
+  int peer_fd = -1;
+  auto channel = CreateHeartbeatTestChannel("comm_channel_heartbeat_test", peer_fd);
+  ASSERT_NE(channel, nullptr);
+  hixl::ScopeGuard close_peer([&peer_fd]() {
+    if (peer_fd >= 0) {
+      (void)close(peer_fd);
+    }
+  });
+
+  int callback_calls = 0;
+  auto count_cb = [&callback_calls](const hixl::CtrlMsgPluginPtr &) {
+    ++callback_calls;
+    return SUCCESS;
+  };
+  EXPECT_EQ(channel->SendHeartBeat(count_cb), SUCCESS);
+  EXPECT_EQ(callback_calls, 1);
+
+  channel->StopHeartbeat();
+  EXPECT_EQ(channel->SendHeartBeat(count_cb), SUCCESS);
+  EXPECT_EQ(callback_calls, 1);
+
+  // With heartbeat enabled but connection detached/null, SendHeartBeat must return FAILED without calling func.
+  channel->connection_.reset();
+  channel->with_heartbeat_.store(true, std::memory_order_release);
+  EXPECT_EQ(channel->SendHeartBeat(count_cb), FAILED);
+  EXPECT_EQ(callback_calls, 1);
+}
+
+struct HeartbeatGate {
+  std::mutex mu;
+  std::condition_variable cv;
+  bool entered = false;
+  bool release = false;
+
+  void WaitEntered() {
+    std::unique_lock<std::mutex> lk(mu);
+    cv.wait(lk, [this]() { return entered; });
+  }
+
+  void SignalRelease() {
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      release = true;
+    }
+    cv.notify_one();
+  }
+
+  void EnterAndWait() {
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      entered = true;
+    }
+    cv.notify_one();
+    std::unique_lock<std::mutex> lk(mu);
+    cv.wait(lk, [this]() { return release; });
+  }
+};
+
+TEST_F(CommChannelFinalizeUnitTest, StopHeartbeatSerializesWithInFlightSendHeartBeat) {
+  int peer_fd = -1;
+  auto channel = CreateHeartbeatTestChannel("comm_channel_heartbeat_concurrency_test", peer_fd);
+  ASSERT_NE(channel, nullptr);
+  hixl::ScopeGuard close_peer([&peer_fd]() { (void)close(peer_fd); });
+
+  HeartbeatGate gate;
+  std::atomic<bool> stop_done{false};
+  std::thread sender([&]() {
+    EXPECT_EQ(channel->SendHeartBeat([&](const hixl::CtrlMsgPluginPtr &) {
+      gate.EnterAndWait();
+      EXPECT_FALSE(stop_done.load(std::memory_order_acquire));
+      return SUCCESS;
+    }),
+              SUCCESS);
+  });
+
+  gate.WaitEntered();
+  std::thread stopper([&]() {
+    channel->StopHeartbeat();
+    stop_done.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  EXPECT_FALSE(stop_done.load(std::memory_order_acquire));
+  gate.SignalRelease();
+  sender.join();
+  stopper.join();
+  EXPECT_TRUE(stop_done.load(std::memory_order_acquire));
+
+  int late_calls = 0;
+  EXPECT_EQ(channel->SendHeartBeat([&late_calls](const hixl::CtrlMsgPluginPtr &) {
+    ++late_calls;
+    return SUCCESS;
+  }),
+            SUCCESS);
+  EXPECT_EQ(late_calls, 0);
 }
 
 }  // namespace

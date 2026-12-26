@@ -12,6 +12,7 @@
 #include <sys/epoll.h>
 #include <netinet/tcp.h>
 #include <unistd.h>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -341,10 +342,20 @@ Status ChannelManager::HandleReadEvent(const ChannelPtr &channel) const {
     return FAILED;
   }
   if (n < 0) {
-    if (errno == EAGAIN || errno == EINTR) {
+    const int32_t saved_errno = errno;
+    if (saved_errno == EAGAIN || saved_errno == EINTR) {
       return SUCCESS;
     }
-    LLMLOGE(FAILED, "recv error on channel:%s, errno:%s", channel->GetChannelId().c_str(), strerror(errno));
+    if (saved_errno == ECONNRESET) {
+      if (channel->IsDisconnecting() || channel->IsFinalized() || stop_signal_.load(std::memory_order_acquire)) {
+        LLMLOGI("Connection reset by peer during disconnect, fd:%d, channel:%s.", fd, channel->GetChannelId().c_str());
+      } else {
+        LLMLOGW("Connection reset by peer, fd:%d, channel:%s.", fd, channel->GetChannelId().c_str());
+      }
+    } else {
+      LLMLOGE(FAILED, "Call api:recv failed, fd:%d, channel:%s, errno:%d, error_msg:%s.", fd,
+              channel->GetChannelId().c_str(), saved_errno, strerror(saved_errno));
+    }
     NotifyConnectionBroken(channel);
     ResetRecvState(channel);
     return FAILED;

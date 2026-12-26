@@ -9,11 +9,13 @@
  */
 
 #include <gtest/gtest.h>
+#include <arpa/inet.h>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
+#include <netinet/in.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <type_traits>
@@ -22,6 +24,7 @@
 #include <thread>
 
 #include "depends/ctrl_msg_test_helper.h"
+#include "depends/slog/src/slog_stub.h"
 
 #include "common/ctrl_msg_plugin.h"
 #include "common/scope_guard.h"
@@ -797,6 +800,175 @@ TEST_F(ChannelManagerUnitTest, HandleSocketEventKeepsServerChannelAliveWhenNotif
   EXPECT_FALSE(channel->IsPeerDisconnected());
   EXPECT_FALSE(channel->IsFinalized());
   EXPECT_EQ(channel->notify_messages_.size(), kMaxNotifyStorageSize);
+}
+
+bool CreateLoopbackTcpPair(int &server_fd, int &client_fd) {
+  server_fd = -1;
+  client_fd = -1;
+  int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (listen_fd < 0) {
+    return false;
+  }
+  hixl::ScopeGuard close_listen([&listen_fd]() {
+    if (listen_fd >= 0) {
+      (void)close(listen_fd);
+    }
+  });
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;
+  if (bind(listen_fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 || listen(listen_fd, 1) != 0) {
+    return false;
+  }
+  socklen_t addr_len = sizeof(addr);
+  if (getsockname(listen_fd, reinterpret_cast<sockaddr *>(&addr), &addr_len) != 0) {
+    return false;
+  }
+  int cfd = socket(AF_INET, SOCK_STREAM, 0);
+  if (cfd < 0) {
+    return false;
+  }
+  if (connect(cfd, reinterpret_cast<sockaddr *>(&addr), addr_len) != 0) {
+    (void)close(cfd);
+    return false;
+  }
+  int sfd = accept(listen_fd, nullptr, nullptr);
+  if (sfd < 0) {
+    (void)close(cfd);
+    return false;
+  }
+  server_fd = sfd;
+  client_fd = cfd;
+  return true;
+}
+
+void ResetTcpPeer(int &peer_fd) {
+  linger l{1, 0};
+  ASSERT_EQ(setsockopt(peer_fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l)), 0);
+  ASSERT_EQ(close(peer_fd), 0);
+  peer_fd = -1;
+}
+
+class ScopedLogCapture {
+ public:
+  explicit ScopedLogCapture(int level = DLOG_INFO)
+      : prev_level_(llm::SlogStub::GetInstance()->GetLevel()), stub_(std::make_shared<llm::LogCaptureStub>()) {
+    stub_->SetLevel(level);
+    llm::SlogStub::SetInstance(stub_);
+  }
+
+  ~ScopedLogCapture() {
+    llm::SlogStub::SetInstance(nullptr);
+    // Destroy stub_ before restoring prev_level_ because ~SlogStub() resets ge_log_level to DLOG_ERROR.
+    stub_.reset();
+    llm::SlogStub::GetInstance()->SetLevel(prev_level_);
+  }
+
+  bool Contains(const std::string &first, const std::string &second = "") const {
+    for (const auto &line : stub_->GetCapturedLogs()) {
+      if (line.find(first) != std::string::npos && (second.empty() || line.find(second) != std::string::npos)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  int prev_level_;
+  std::shared_ptr<llm::LogCaptureStub> stub_;
+};
+
+void CloseFdIfOpen(int &fd) {
+  if (fd >= 0) {
+    (void)close(fd);
+    fd = -1;
+  }
+}
+
+TEST_F(ChannelManagerUnitTest, HandleReadEventLogsInfoOnResetDuringDisconnect) {
+  int server_fd = -1;
+  int client_fd = -1;
+  ASSERT_TRUE(CreateLoopbackTcpPair(server_fd, client_fd));
+  hixl::ScopeGuard close_fds([&]() {
+    CloseFdIfOpen(server_fd);
+    CloseFdIfOpen(client_fd);
+  });
+
+  ScopedLogCapture log_capture(DLOG_INFO);
+  manager_.epoll_fd_ = epoll_create1(0);
+  ASSERT_GE(manager_.epoll_fd_, 0);
+  bool closed_notified = false;
+  manager_.SetChannelClosedCallback(
+      [&closed_notified](const std::string &id) { closed_notified = (id == kChannelId); });
+
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kClient;
+  info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(info);
+  auto client_conn = hixl::CtrlMsgPluginTestAccess::Own(client_fd);
+  client_fd = -1;
+  ASSERT_EQ(channel->SetSocketNonBlocking(client_conn), SUCCESS);
+  ASSERT_EQ(manager_.AddSocketToEpoll(client_conn, channel), SUCCESS);
+  channel->StopHeartbeat();
+  ASSERT_TRUE(channel->IsDisconnecting());
+
+  ASSERT_NO_FATAL_FAILURE(ResetTcpPeer(server_fd));
+  ASSERT_EQ(manager_.HandleEpoolEvents(), SUCCESS);
+  EXPECT_TRUE(channel->IsPeerDisconnected());
+  EXPECT_TRUE(closed_notified);
+  EXPECT_TRUE(log_capture.Contains("[INFO]", "Connection reset by peer during disconnect"));
+  EXPECT_FALSE(log_capture.Contains("[WARNING]"));
+  EXPECT_FALSE(log_capture.Contains("[ERROR]"));
+}
+
+TEST_F(ChannelManagerUnitTest, HandleReadEventLogsWarningOnUnexpectedPeerReset) {
+  int server_fd = -1;
+  int client_fd = -1;
+  ASSERT_TRUE(CreateLoopbackTcpPair(server_fd, client_fd));
+  hixl::ScopeGuard close_fds([&]() {
+    CloseFdIfOpen(server_fd);
+    CloseFdIfOpen(client_fd);
+  });
+
+  ScopedLogCapture log_capture(DLOG_INFO);
+  manager_.epoll_fd_ = epoll_create1(0);
+  ASSERT_GE(manager_.epoll_fd_, 0);
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(info);
+  auto server_conn = hixl::CtrlMsgPluginTestAccess::Own(server_fd);
+  server_fd = -1;
+  ASSERT_EQ(channel->SetSocketNonBlocking(server_conn), SUCCESS);
+  manager_.channels_[{ChannelType::kServer, kChannelId}] = channel;
+  ASSERT_EQ(manager_.AddSocketToEpoll(server_conn, channel), SUCCESS);
+
+  ASSERT_NO_FATAL_FAILURE(ResetTcpPeer(client_fd));
+  ASSERT_EQ(manager_.HandleEpoolEvents(), SUCCESS);
+  EXPECT_EQ(manager_.GetChannel(ChannelType::kServer, kChannelId), nullptr);
+  EXPECT_TRUE(channel->IsPeerDisconnected());
+  EXPECT_TRUE(channel->IsFinalized());
+  EXPECT_TRUE(log_capture.Contains("[WARNING]", "Connection reset by peer"));
+  EXPECT_FALSE(log_capture.Contains("[ERROR]"));
+}
+
+TEST_F(ChannelManagerUnitTest, HandleReadEventLogsErrorOnNonResetRecvFailure) {
+  const int raw_fd = socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_GE(raw_fd, 0);
+
+  ScopedLogCapture log_capture(DLOG_INFO);
+  ChannelInfo info{};
+  info.channel_type = ChannelType::kServer;
+  info.channel_id = kChannelId;
+  auto channel = std::make_shared<CommChannel>(info);
+  auto conn = hixl::CtrlMsgPluginTestAccess::Own(raw_fd);
+  ASSERT_EQ(channel->SetSocketNonBlocking(conn), SUCCESS);
+
+  // An unconnected SOCK_STREAM socket returns ENOTCONN on recv(), exercising the non-ECONNRESET error path.
+  EXPECT_EQ(manager_.HandleReadEvent(channel), FAILED);
+  EXPECT_TRUE(channel->IsPeerDisconnected());
+  EXPECT_TRUE(log_capture.Contains("[ERROR]", "Call api:recv failed"));
 }
 }  // namespace
 }  // namespace adxl

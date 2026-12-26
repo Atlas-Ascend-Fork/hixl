@@ -604,10 +604,14 @@ Status CommChannel::SendControlMsg(const std::function<Status(const hixl::CtrlMs
 }
 
 Status CommChannel::SendHeartBeat(const std::function<Status(const hixl::CtrlMsgPluginPtr &)> &func) const {
-  if (with_heartbeat_.load(std::memory_order_acquire)) {
-    return CommWithFd(func);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!with_heartbeat_.load(std::memory_order_acquire)) {
+    return SUCCESS;
   }
-  return SUCCESS;
+  if (connection_ == nullptr) {
+    return FAILED;
+  }
+  return func(connection_);
 }
 
 void CommChannel::SetHeartbeatTimeout(int64_t timeout_in_millis) {
