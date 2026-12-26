@@ -482,10 +482,8 @@ TEST_F(EndpointGeneratorUTest, AutoGenUbgByInterconTypeWhenNoProtocolDescOnDefau
 
   std::string local_comm_res;
   std::vector<EndpointConfig> endpoint_list;
-  HixlOptions parsed;
-  ASSERT_EQ(HixlOptions::Parse(options, parsed), SUCCESS);
-  // GenerateLocalCommRes 找不到 topo 文件时终止。ScaleOut 端点已先写入列表。
-  EXPECT_NE(EndpointGenerator::BuildEndpointList(parsed, "127.0.0.1:26000", local_comm_res, endpoint_list), SUCCESS);
+  // 默认场景 topo 缺失时继续。ScaleOut 仍写入，没有 topo 时不生成 ub_ctp。
+  CallBuildEndpointList(options, "127.0.0.1:26000", local_comm_res, endpoint_list);
   ASSERT_GE(endpoint_list.size(), 1U);
   EXPECT_EQ(endpoint_list[0].protocol, kProtocolUbRtp);
   EXPECT_EQ(endpoint_list[0].comm_id.substr(14, 2), "80");
@@ -507,9 +505,8 @@ TEST_F(EndpointGeneratorUTest, AutoGenUboeByInterconTypeWhenNoProtocolDescOnDefa
 
   std::string local_comm_res;
   std::vector<EndpointConfig> endpoint_list;
-  HixlOptions parsed;
-  ASSERT_EQ(HixlOptions::Parse(options, parsed), SUCCESS);
-  EXPECT_NE(EndpointGenerator::BuildEndpointList(parsed, "127.0.0.1:26000", local_comm_res, endpoint_list), SUCCESS);
+  // 默认场景 topo 缺失时继续。ScaleOut 仍写入，没有 topo 时不生成 ub_ctp。
+  CallBuildEndpointList(options, "127.0.0.1:26000", local_comm_res, endpoint_list);
   ASSERT_GE(endpoint_list.size(), 1U);
   EXPECT_EQ(endpoint_list[0].protocol, kProtocolUboe);
 

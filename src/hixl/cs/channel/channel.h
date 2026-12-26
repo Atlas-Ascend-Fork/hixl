@@ -110,6 +110,10 @@ class Channel {
   virtual Status DoConnect(const ChannelDesc &channel_desc, uint32_t timeout_ms) = 0;
   virtual Status StepClientHandshake(const ChannelDesc &channel_desc, const std::vector<uint8_t> &in_payload,
                                      std::vector<uint8_t> &out_payload, bool &done);
+  virtual Status CheckTransferSupported(bool is_get) const {
+    (void)is_get;
+    return SUCCESS;
+  }
   virtual Status DoBatchTransferSync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                      uint32_t timeout_ms) = 0;
   virtual Status DoBatchTransferAsync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
@@ -133,7 +137,7 @@ class Channel {
  private:
   bool NeedLocalMemValidation() const;
   // Validates that the descriptors stay inside registered memory. Protocols that let the peer address
-  // local memory directly (hccs/ubmem device) skip the local-memory half of the check.
+  // local memory directly (hccs/pcie/ubmem device) skip the local-memory half of the check.
   Status ValidateAddress(uint32_t list_num, const HixlOneSideOpDesc *desc_list) const;
   Status BatchTransferSync(bool is_get, const char *op, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                            uint32_t timeout_ms);

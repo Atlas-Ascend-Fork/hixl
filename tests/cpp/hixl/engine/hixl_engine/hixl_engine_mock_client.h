@@ -71,7 +71,7 @@ class MockClientTransport : public IClientTransport {
   uint32_t transfer_async_calls = 0U;
   Status TransferSync(const std::vector<TransferOpDesc> &, TransferOp, uint32_t) override {
     ++transfer_sync_calls;
-    return SUCCESS;
+    return transfer_async_ret;
   }
   uint32_t transfer_sync_calls = 0U;
   Status GetTransferStatus(const TransferReq &req, TransferStatus &status) override {

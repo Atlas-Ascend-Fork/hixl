@@ -96,6 +96,7 @@ set(HIXL_TEST_FILES
         engine/local_comm_res/local_comm_res_parse_unittest.cc
         engine/local_comm_res/local_comm_res_edge_unittest.cc
         engine/local_comm_res/local_comm_res_generate_unittest.cc
+        engine/std_card_local_comm_res_unittest.cc
         engine/route_conf_generator_unittest.cc
         engine/tcp_step_barrier_unittest.cc
         ../ops/hixl_kernel/hixl_kernel_basic_unittest.cc

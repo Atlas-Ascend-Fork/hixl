@@ -162,11 +162,11 @@ hixl_tool local_comm_res [options]
 | `--topo_file_path <path>` | 硬件拓扑 JSON 文件路径（可选） | 缺省按 mainboard id 选默认 topo |
 | `--comm_resource_config <json\|path>` | `comm_resource_config`内的字段，JSON对象字符串或JSON文件路径。例如`{"nic_topo_path":"/etc/hixl/nic_topo.json"}`。后续新增的通信资源字段也写在这个对象里 | 不配置 |
 | `--device_id <id1,id2,...>` | 目标用户设备 ID，逗号分隔 | 自动识别全部设备 |
-| `--protocol_desc <desc>` | 协议描述，`ub_ctp`或`protocol:placement`格式，逗号分隔 | ScaleOut 按 InterconType 自动选择 + `ub_ctp:device`。`HCCL_INTRA_ROCE_ENABLE=1`时只生成Host RoCE |
+| `--protocol_desc <desc>` | 协议描述，`ub_ctp`或`protocol:placement`格式，逗号分隔 | ScaleOut 按 InterconType 自动选择 + `ub_ctp:device`，topo 有当前 NPU 的 `PCIE` 边时再生成 `pcie:device`。`HCCL_INTRA_ROCE_ENABLE=1`时只生成Host RoCE |
 | `--output <dir>` | 输出目录 | `/etc/` |
 | `--file_name_prefix <prefix>` | 输出文件名前缀 | `local_comm_res` |
 
-缺省的 `--topo_file_path` 在 `/usr/local/Ascend/driver/topo/950/` 下按 mainboard id 选文件。mainboard id 为 `0x23`、`0x25`、`0x27`、`0x29`、`0x2B` 且 DCMI `super_pod_type` 为 3 时用 `atlas_850_2.json`。文件不存在则失败，不回退到 `atlas_850_1.json`。这五个 id 上读取 `super_pod_type` 失败同样不回退。
+缺省的 `--topo_file_path` 在 `/usr/local/Ascend/driver/topo/950/` 下按 mainboard id 选文件。mainboard id 为 `0x23`、`0x25`、`0x27`、`0x29`、`0x2B` 且 DCMI `super_pod_type` 为 3 时用 `atlas_850_2.json`，这五个 id 在 `super_pod_type` 不为 3 时用 `atlas_850_1.json`；其他形态按设计文档中的映射表选择。未配置 `--protocol_desc` 时按尽力而为处理：默认 topo 文件缺失或解析失败只记日志并继续生成 ScaleOut，跳过依赖 topo 的 UB CTP 和 PCIe；标卡仍输出固定模板。显式配置需要 topo 的 `--protocol_desc`（如 `ub_ctp` 或 `pcie:device`）时，默认 topo 文件不存在或解析失败则生成失败；这五个 id 上读取 `super_pod_type` 失败同样不回退到 `atlas_850_1.json`。`0x68` 对应 `atlas_350_1.json`，`0x6A` 对应 `atlas_350_2.json`，`0x6C` 对应 `atlas_350_3.json`。这三档是标卡：默认路径的 fullmesh 不从 topo 文件里取边，只有 `0x6C` 写出 3 条 device fullmesh，`0x68` 和 `0x6A` 暂不写 fullmesh。未显式请求 `pcie:device` 时，文件缺失仍可出固定 fullmesh。显式 `pcie:device` 时文件缺失则整次生成失败。用户传入 `--topo_file_path` 时不查 mainboard id 来选文件，也不套用标卡模板。
 
 ### 4.3 产物格式
 
@@ -207,9 +207,9 @@ hixl_tool local_comm_res [options]
 
 - `version`：产物格式版本号（`1.3`）
 - `net_instance_id`：网络实例 ID
-- `server_id`：本机服务器标识（仅 `--protocol_desc` 含 `ub_ctp:host` 时生成；device-only 不输出该字段）
+- `server_id`：本机服务器标识。非标卡在device-only下不输出该字段，除非用户JSON或某条端点（例如PCIe）已经带了`server_id`。`--protocol_desc`含`ub_ctp:host`时，按用户字符串、ACL super pod server id、两个host 8口PG EID用`_`拼接的顺序填写。标卡（`0x68` / `0x6A` / `0x6C`）始终写物理网卡IP，包括device-only和不写fullmesh的情况。
 - `endpoint_list`：端点列表
-  - `protocol`：协议类型（`ub_ctp` / `uboe` / `ub_rtp`）
+  - `protocol`：协议类型（`ub_ctp` / `uboe` / `ub_rtp` / `pcie`）
   - `comm_id`：通信标识（EID 或 IP）
   - `placement`：位置（`device` / `host`）
   - `plane`：平面（`plane_pg_0` / `plane_pg_1`）
@@ -228,12 +228,13 @@ hixl_tool local_comm_res [options]
 | `uboe:device` | 生成 UBoE ScaleOut 端点 |
 | `ub_rtp:device` | 生成 UB_RTP（UBG）ScaleOut 端点 |
 | `roce:host` | 生成Host RoCE端点。失败则该设备生成失败 |
+| `pcie:device` | 生成 PCIe device 端点。必须写全 `pcie:device`，不支持 `pcie` 简写或 `pcie:host`。topo 中当前 NPU 没有 `PCIE` 边时不生成 |
 
 约束：
 
 - `uboe` 与 `ub_rtp` **互斥**，不能同时出现
 - `uboe` / `ub_rtp` 仅支持 `device` placement
-- 不传 `--protocol_desc` 且未设置 `HCCL_INTRA_ROCE_ENABLE` 时：ScaleOut 按 `InterconType` 自动选择 + 生成 `ub_ctp:device`
+- 不传 `--protocol_desc` 且未设置 `HCCL_INTRA_ROCE_ENABLE` 时：ScaleOut 按 `InterconType` 自动选择 + 生成 `ub_ctp:device`，topo 有当前 NPU 的 `PCIE` 边时再生成 `pcie:device`
 - 设置 `HCCL_INTRA_ROCE_ENABLE=1` 时：只生成 Host RoCE（`roce:host`），`--protocol_desc` 中的其它协议不生效
 - `ub_ctp:device,ub_ctp:host`与`ub_ctp`等价，均生成Device+Host资源并使用纯URMA流程
 - 单独配置`ub_ctp:host`时，仅保留Host侧ub_ctp端点

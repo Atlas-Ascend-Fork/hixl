@@ -529,9 +529,18 @@ def _add_transfer_args(parser) -> None:
     )
     parser.add_argument(
         '--transport',
-        choices=['hccs', 'roce', 'fabric_mem', 'uboe', 'ub_rtp', 'ub', 'all'],
+        choices=['hccs', 'roce', 'fabric_mem', 'uboe', 'ub_rtp', 'ub', 'pcie', 'all'],
         default=None,
-        help='Transport path. Dual-machine default: all platform-supported transports.',
+        help='Transport path. Dual-machine default: all platform-supported transports. '
+        'pcie injects protocol_desc pcie:device and is not included in all.',
+    )
+    parser.add_argument(
+        '--op',
+        choices=['read', 'write', 'mix', 'read_write_read'],
+        default=None,
+        help='Override the direction op. read_write_read runs read, then write, then read on the same link. '
+        'With --transport=pcie the write must return UNSUPPORTED and the following read must succeed. '
+        'Requires one device-to-device direction, for example --direction=rD2D.',
     )
     parser.add_argument(
         '--host_roce_ip',
@@ -692,8 +701,14 @@ def _common_role_options(args, memory: str, lane_index: int = 0) -> list[str]:
     return options
 
 
+def resolved_op(args, bench_type: str) -> str:
+    if args.op:
+        return args.op
+    return TYPE_MAP[bench_type][2]
+
+
 def data_verify_option(args, bench_type: str) -> str:
-    enabled = args.data_verify == 'true' and TYPE_MAP[bench_type][2] == 'read'
+    enabled = args.data_verify == 'true' and resolved_op(args, bench_type) in ('read', 'read_write_read')
     return f"--data_verify={'true' if enabled else 'false'}"
 
 
@@ -705,7 +720,7 @@ def target_options(args, bench_type: str, lane_index: int = 0) -> list[str]:
 
 
 def initiator_options(args, bench_type: str, lane_index: int = 0) -> list[str]:
-    (im, tm, op) = TYPE_MAP[bench_type]
+    (im, tm, _) = TYPE_MAP[bench_type]
     options = [
         *_common_role_options(args, im, lane_index),
         f'--output_dir={args.output_dir}',
@@ -713,7 +728,7 @@ def initiator_options(args, bench_type: str, lane_index: int = 0) -> list[str]:
         f'--loops={args.loops}',
         f'--connect_timeout_ms={args.connect_timeout_ms}',
         f'--remote_memory={tm}',
-        f'--op={op}',
+        f'--op={resolved_op(args, bench_type)}',
         data_verify_option(args, bench_type),
     ]
     if args.transfer_size is not None:
@@ -806,6 +821,8 @@ def _peer_launcher_common_args(spec: PeerLauncherSpec) -> list[str]:
     cmd.extend(peer_launcher_hixl_flags(args))
     if args.host_roce_ip:
         cmd.append(f'--host_roce_ip={args.host_roce_ip}')
+    if args.op is not None:
+        cmd.append(f'--op={args.op}')
     return cmd
 
 
@@ -1498,6 +1515,25 @@ def _normalize_launch_args(args) -> bool:
             args.type = 'all'
     elif args.type is None:
         args.type = 'all' if transport_explicit else 'D2rD'
+    return _validate_read_write_read(args)
+
+
+def _validate_read_write_read(args) -> bool:
+    if args.op != 'read_write_read':
+        return True
+    if args.type in (None, 'all'):
+        log.error(
+            f'[ERROR] --op=read_write_read requires one direction '
+            f'(--type/--direction in D2rD, rD2D), got {args.type}'
+        )
+        return False
+    (initiator_memory, target_memory, _) = TYPE_MAP[args.type]
+    if initiator_memory != 'device' or target_memory != 'device':
+        log.error(
+            f'[ERROR] --op=read_write_read only supports device-to-device directions '
+            f'D2rD or rD2D, got {args.type}'
+        )
+        return False
     return True
 
 

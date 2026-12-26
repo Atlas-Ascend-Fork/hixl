@@ -162,11 +162,11 @@ hixl_tool local_comm_res [options]
 | `--topo_file_path <path>` | Hardware topology JSON path (optional)                                                                                                                                                                   | Default file selected by mainboard id |
 | `--comm_resource_config <json\|path>` | Fields inside `comm_resource_config`, as a JSON object string or a JSON file path. For example `{"nic_topo_path":"/etc/hixl/nic_topo.json"}`. Later communication-resource fields also go in this object | Unset |
 | `--device_id <id1,id2,...>` | Target user device IDs, comma-separated                                                                                                                                                                  | Auto-detect all devices |
-| `--protocol_desc <desc>` | Protocol description in `ub_ctp` or `protocol:placement` form, comma-separated                                                                                                                           | ScaleOut selected by InterconType + `ub_ctp:device`. `HCCL_INTRA_ROCE_ENABLE=1` generates Host RoCE only |
+| `--protocol_desc <desc>` | Protocol description in `ub_ctp` or `protocol:placement` form, comma-separated                                                                                                                           | ScaleOut selected by InterconType + `ub_ctp:device`, plus `pcie:device` when the topo has a `PCIE` edge for this NPU. `HCCL_INTRA_ROCE_ENABLE=1` generates Host RoCE only |
 | `--output <dir>` | Output directory                                                                                                                                                                                         | `/etc/` |
 | `--file_name_prefix <prefix>` | Output file-name prefix                                                                                                                                                                                  | `local_comm_res` |
 
-When `--topo_file_path` is omitted, the tool selects a file under `/usr/local/Ascend/driver/topo/950/` by mainboard id. Mainboard ids `0x23`, `0x25`, `0x27`, `0x29`, and `0x2B` use `atlas_850_2.json` when DCMI `super_pod_type` is 3. If that file is missing, generation fails. It does not fall back to `atlas_850_1.json`. A failure while reading `super_pod_type` for those five ids also does not fall back.
+When `--topo_file_path` is omitted, the tool selects a file under `/usr/local/Ascend/driver/topo/950/` by mainboard id. Mainboard ids `0x23`, `0x25`, `0x27`, `0x29`, and `0x2B` use `atlas_850_2.json` when DCMI `super_pod_type` is 3, and use `atlas_850_1.json` when `super_pod_type` is not 3; other product forms select their files according to the mapping table in the design document. When `--protocol_desc` is not configured, the default topo is best-effort: a missing or invalid file only logs and continues with ScaleOut, skipping the topo-dependent UB CTP and PCIe; a standard card still emits its fixed template. When an explicit `--protocol_desc` needs topo (such as `ub_ctp` or `pcie:device`), a missing or invalid default topo fails generation. A failure while reading `super_pod_type` for those five ids also does not fall back to `atlas_850_1.json`. `0x68` selects `atlas_350_1.json`, `0x6A` selects `atlas_350_2.json`, and `0x6C` selects `atlas_350_3.json`. These three ids are standard cards. The default path does not take fullmesh edges from the topo file. Only `0x6C` writes three device fullmesh edges. `0x68` and `0x6A` write no fullmesh yet. Without an explicit `pcie:device` request, a missing file still allows the fixed fullmesh. An explicit `pcie:device` request fails the whole generation when the file is missing. A caller-supplied `--topo_file_path` does not query the mainboard id to choose the file and does not apply the standard-card template.
 
 ### 4.3 Output format
 
@@ -207,9 +207,9 @@ Field description:
 
 - `version`: artifact format version (`1.3`)
 - `net_instance_id`: network instance ID
-- `server_id`: local server identifier (generated only when `--protocol_desc` includes `ub_ctp:host`; omitted for device-only)
+- `server_id`: local server identifier. A non-standard card omits it for device-only, unless the user JSON or an endpoint (for example PCIe) already has `server_id`. When `--protocol_desc` includes `ub_ctp:host`, the value is the user string, then the ACL super-pod server id, then the two host 8-port PG EIDs joined by `_`. A standard card (`0x68` / `0x6A` / `0x6C`) always writes the physical NIC address, including device-only and when no fullmesh is written.
 - `endpoint_list`: endpoint list
-  - `protocol`: protocol type (`ub_ctp` / `uboe` / `ub_rtp`)
+  - `protocol`: protocol type (`ub_ctp` / `uboe` / `ub_rtp` / `pcie`)
   - `comm_id`: communication identifier (EID or IP)
   - `placement`: location (`device` / `host`)
   - `plane`: plane (`plane_pg_0` / `plane_pg_1`)
@@ -228,12 +228,13 @@ The format is `ub_ctp` or `protocol:placement`. Separate multiple entries with a
 | `uboe:device` | Generate UBoE ScaleOut endpoints |
 | `ub_rtp:device` | Generate UB_RTP (UBG) ScaleOut endpoints |
 | `roce:host` | Generate Host RoCE endpoints. Failure fails this device |
+| `pcie:device` | Generate a PCIe device endpoint. The value must be `pcie:device`. Bare `pcie` and `pcie:host` are illegal. No endpoint is generated when the topo has no `PCIE` edge for this NPU |
 
 Constraints:
 
 - `uboe` and `ub_rtp` are **mutually exclusive**
 - `uboe` / `ub_rtp` support only the `device` placement
-- When `--protocol_desc` is omitted and `HCCL_INTRA_ROCE_ENABLE` is unset: ScaleOut is selected by `InterconType`, and `ub_ctp:device` is generated
+- When `--protocol_desc` is omitted and `HCCL_INTRA_ROCE_ENABLE` is unset: ScaleOut is selected by `InterconType`, `ub_ctp:device` is generated, and `pcie:device` is also generated when the topo has a `PCIE` edge for this NPU
 - When `HCCL_INTRA_ROCE_ENABLE=1`: only Host RoCE (`roce:host`) is generated, and other `--protocol_desc` values are ignored
 - `ub_ctp:device,ub_ctp:host` is equivalent to `ub_ctp`; both generate Device+Host resources for pure URMA
 - When only `ub_ctp:host` is configured, only host-side ub_ctp endpoints are retained

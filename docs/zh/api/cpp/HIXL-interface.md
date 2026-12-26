@@ -271,13 +271,13 @@ options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] =
 <a id="grc_protocol_desc"></a>
 
 - **protocol_desc**：配置可使用的通信协议以及通信设备位置范围。UB CTP纯URMA模式可使用 `ub_ctp`，其他配置使用 `${protocol}:${placement}`。
-  - 支持值：`"ub_ctp"`、`"ubmem"`、`"roce:device"`、`"hccs:device"`、`"ub_ctp:device"`、`"ub_ctp:host"`、`"uboe:device"`、`"ub_rtp:device"`、`"roce:host"`。
+  - 支持值：`"ub_ctp"`、`"ubmem"`、`"pcie:device"`、`"roce:device"`、`"hccs:device"`、`"ub_ctp:device"`、`"ub_ctp:host"`、`"uboe:device"`、`"ub_rtp:device"`、`"roce:host"`。PCIe 必须写成 `"pcie:device"`，不支持 `"pcie"` 简写，`pcie:host` 非法。未配置 `protocol_desc` 时，只要 topo 中当前 NPU 有 `PCIE` 边，默认生成 PCIe；显式配置 `protocol_desc` 时，仅当包含 `"pcie:device"` 才生成并保留 PCIe。
   - 过滤行为：配置后会对 `LocalCommRes` 中显式配置的 `endpoint_list` 和自动生成的 `endpoint_list` 按该范围进行过滤；显式配置的 `LocalCommRes` 在未配置本字段时不进行额外过滤。
   - 优先级：配置多个取值时，书写顺序代表使用优先级，排在前面的取值优先。`protocol:placement`对应协议和位置都相同的链路，`"ubmem"`对应ubmem链路；`"ub_ctp"`、`"ub_ctp:device"`、`"ub_ctp:host"`都对应UB CTP组；配置中出现`"ub_ctp:device"`时，仅Device的UB CTP专用规则也按这三个取值中最早的位置参与排序，并先于UB CTP组尝试（两侧的UB CTP端点都只有Device时才参与）。未配置的协议不参与选边，没有可用规则命中时建链失败。该顺序决定首选链路，以及开启failover后备用链路的尝试顺序，例如配置为`["roce:device", "hccs:device"]`时优先使用RoCE。该顺序仅在本端生效，对端配置不影响本端发起传输所使用的链路。设置环境变量`HCCL_INTRA_ROCE_ENABLE=1`时，本字段在选边阶段不参与排序和校验。
-  - 内置顺序：未配置本字段或配置为空时，同实例下先尝试仅Device的UB CTP链路（两侧的UB CTP都只有Device时才参与），再依次为`"ubmem"`、`ub_ctp`、`"hccs:device"`、`"uboe:device"`、`"ub_rtp:device"`、`"roce:device"`、`"roce:host"`；跨实例下依次为`"uboe:device"`、`"ub_rtp:device"`、`"roce:device"`、`"roce:host"`。
+  - 内置顺序：未配置本字段或配置为空时，同实例下先尝试仅Device的UB CTP链路（两侧的UB CTP都只有Device时才参与），再依次为`"ubmem"`、`ub_ctp`、`"hccs:device"`、`"pcie:device"`、`"uboe:device"`、`"ub_rtp:device"`、`"roce:device"`、`"roce:host"`；跨实例下依次为`"uboe:device"`、`"ub_rtp:device"`、`"roce:device"`、`"roce:host"`。
   <!-- npu="950" id59 -->
   - Ascend 950PR&950DT系列产品说明：
-    - 未配置该字段或`protocol_desc`配置为空时，HIXL会尝试生成`"ub_ctp:device"`、`"uboe:device"`、`"ub_rtp:device"`所需的LocalCommRes资源，且不对生成结果过滤。
+    - 未配置该字段或`protocol_desc`配置为空时，HIXL会尝试生成`"ub_ctp:device"`、`"uboe:device"`、`"ub_rtp:device"`所需的LocalCommRes资源，且不对生成结果过滤。topo中当前NPU有`PCIE`边时，同时默认生成`pcie:device`。`pcie:device`由V2自动生成，适用于Ascend 950PR&950DT。Atlas A2、Atlas A3的V1路径不生成PCIe端点，只配置`"pcie:device"`时过滤后的列表可能为空并导致初始化失败。
     - 仅配置`"ub_ctp:device"`时，自动生成Device UB资源，Host内存通过UBMEM映射到Device地址后使用Device UB链路传输；同时配置`"ub_ctp:device"`和`"ub_ctp:host"`时，自动生成Device+Host UB资源并使用纯URMA路径；配置`"ub_ctp"`与上述组合等价；单独配置`"ub_ctp:host"`时仅保留Host UB CTP Endpoint。
     - 显式配置`"roce:host"`时，hixl engine会生成Host RoCE所需的资源。可配置`nic_topo_path`指定亲和关系；满足部分条件时，未配置`nic_topo_path`将按DCMI接口探测结果自动选择，具体详见[nic_topo_path](#grc_nic_topo_path)。
     - 显式配置`"ubmem"`时，自动生成Device ubmem endpoint。
@@ -1241,8 +1241,11 @@ Status TransferSync(const AscendString &remote_engine,
 - TIMEOUT：传输超时
 - RESOURCE_EXHAUSTED：资源耗尽
 - 其他：失败
+- UNSUPPORTED：PCIe 通道不支持本次传输方向
 
 **约束说明**
+
+PCIe 通道只支持 read 传输。建链成功后通道保留。当次 `TransferOp` 为 write 时，本次传输返回 `UNSUPPORTED` 并打印错误日志，不拆除通道，随后仍可继续提交 read 任务。`TransferAsync` 使用同一规则。
 
   <!-- npu="A3,910b" id21 -->
 - 调用该接口之前，需要先调用Connect接口完成与对端的建链或者在HIXL初始化时开启了链路池机制（通过配置options中的OPTION_GLOBAL_RESOURCE_CONFIG参数进行开启）。该约束支持的型号如下：
@@ -1325,9 +1328,12 @@ Status TransferSync(const AscendString &remote_engine,
 - SUCCESS：成功
 - NOT\_CONNECTED：没有与对端创建连接
 - RESOURCE_EXHAUSTED：资源耗尽
+- UNSUPPORTED：PCIe 通道不支持本次传输方向
 - 其他：失败
 
 **约束说明**
+
+PCIe 通道只支持 read 传输。建链成功后通道保留。当次 `TransferOp` 为 write 时，本次传输返回 `UNSUPPORTED` 并打印错误日志，不拆除通道，随后仍可继续提交 read 任务。规则与 `TransferSync` 相同。
 
 - 调用该接口之前，存在如下约束：
   - 需要先调用Connect接口完成与对端的建链。

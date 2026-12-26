@@ -478,6 +478,8 @@ std::string ProtocolToString(CommProtocol protocol) {
       return kProtocolUbRtp;
     case COMM_PROTOCOL_UB_MEM:
       return kProtocolUbmem;
+    case COMM_PROTOCOL_PCIE:
+      return kProtocolPcie;
     default:
       return "UNKNOWN(" + std::to_string(static_cast<int32_t>(protocol)) + ")";
   }

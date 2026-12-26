@@ -218,8 +218,8 @@ HixlStatus HixlCSClientBatchPutAsync(HixlClientHandle client_handle, uint32_t li
     *complete_handle = raw_handle;
     HIXL_LOGI("HixlCSClientBatchPutAsync complete_handle create, complete_handle is %p.", raw_handle);
   }
-  if (ret == hixl::RESOURCE_EXHAUSTED) {
-    return ret;  // A full pool is an expected result the caller retries.
+  if (hixl::IsCallerTransferResult(ret)) {
+    return ret;  // A full pool or an unsupported direction is returned to the caller.
   }
   HIXL_CHK_STATUS_RET(ret, "HixlCSClientBatchPutAsync failed, client_handle is %p, list_num:%u", client_handle,
                       list_num);
@@ -245,8 +245,8 @@ HixlStatus HixlCSClientBatchGetAsync(HixlClientHandle client_handle, uint32_t li
     *complete_handle = raw_handle;
     HIXL_LOGI("HixlCSClientBatchGetAsync complete_handle create, complete_handle is %p.", raw_handle);
   }
-  if (ret == hixl::RESOURCE_EXHAUSTED) {
-    return ret;  // A full pool is an expected result the caller retries.
+  if (hixl::IsCallerTransferResult(ret)) {
+    return ret;  // A full pool or an unsupported direction is returned to the caller.
   }
   HIXL_CHK_STATUS_RET(ret, "HixlCSClientBatchGetAsync failed, client_handle is %p, list_num:%u", client_handle,
                       list_num);
@@ -266,8 +266,8 @@ HixlStatus HixlCSClientBatchPutSync(HixlClientHandle client_handle, uint32_t lis
   }
   auto client = static_cast<hixl::HixlCSClient *>(client_handle);
   const hixl::Status put_ret = client->BatchPutSync(desc_list, list_num, timeout_ms);
-  if (put_ret == hixl::RESOURCE_EXHAUSTED) {
-    return put_ret;  // A full pool is an expected result the caller retries.
+  if (hixl::IsCallerTransferResult(put_ret)) {
+    return put_ret;  // A full pool or an unsupported direction is returned to the caller.
   }
   HIXL_CHK_STATUS_RET(put_ret, "HixlCSClientBatchPutSync failed, client_handle is %p, list_num:%u", client_handle,
                       list_num);
@@ -287,8 +287,8 @@ HixlStatus HixlCSClientBatchGetSync(HixlClientHandle client_handle, uint32_t lis
   }
   auto client = static_cast<hixl::HixlCSClient *>(client_handle);
   const hixl::Status get_ret = client->BatchGetSync(desc_list, list_num, timeout_ms);
-  if (get_ret == hixl::RESOURCE_EXHAUSTED) {
-    return get_ret;  // A full pool is an expected result the caller retries.
+  if (hixl::IsCallerTransferResult(get_ret)) {
+    return get_ret;  // A full pool or an unsupported direction is returned to the caller.
   }
   HIXL_CHK_STATUS_RET(get_ret, "HixlCSClientBatchGetSync failed, client_handle is %p, list_num:%u", client_handle,
                       list_num);

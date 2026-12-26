@@ -224,6 +224,14 @@ Status HcommDeviceChannel::InitRdmaNotifyResources(bool register_notify_mem) {
   return RegisterNotifyMemForAllSlots(all_slots);
 }
 
+Status PcieDeviceChannel::CheckTransferSupported(bool is_get) const {
+  if (is_get) {
+    return SUCCESS;
+  }
+  HIXL_LOGE(UNSUPPORTED, "[PcieDeviceChannel] PCIe only supports read transfer, reject write");
+  return UNSUPPORTED;
+}
+
 Status RoceDeviceChannel::InitNotifyResources() {
   return InitRdmaNotifyResources(false);
 }

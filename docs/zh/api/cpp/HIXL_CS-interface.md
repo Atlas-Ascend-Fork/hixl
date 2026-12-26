@@ -24,6 +24,7 @@ static const uint32_t HIXL_PARAM_INVALID = 103900U;
 static const uint32_t HIXL_TIMEOUT = 103901U;
 static const uint32_t HIXL_FAILED = 503900U;
 static const uint32_t HIXL_RESOURCE_EXHAUSTED = 203900U;
+static const uint32_t HIXL_UNSUPPORTED = 103905U;
 ```
 
 具体错误码含义如下。
@@ -35,6 +36,7 @@ static const uint32_t HIXL_RESOURCE_EXHAUSTED = 203900U;
 | HIXL_TIMEOUT | 处理超时 | 否 | 保留现场，获取Host/Device日志，并备份。 |
 | HIXL_FAILED | 通用失败 | 否 | 保留现场，获取Host/Device日志，并备份。 |
 | HIXL_RESOURCE_EXHAUSTED | 资源耗尽（如传输任务槽位、传输描述符缓存池（含严格模式下的槽位和完成标志）或TLS并发握手数达到上限） | 是 | 先通过HixlCSClientQueryCompleteStatus确认在途传输任务状态并释放任务槽位与描述符缓存池资源后重试；TLS握手受限时降低建链并发。 |
+| HIXL_UNSUPPORTED | 当前通道不支持该传输方向。PCIe 只支持 read，write 返回本码 | 是 | 改为 read 后在原链路上继续传输。本返回码不使 client 进入失败态。 |
 
 ## 句柄类型
 
@@ -626,12 +628,14 @@ HixlStatus HixlCSClientBatchPutAsync(HixlClientHandle client_handle,
 - HIXL_SUCCESS：任务提交成功（不代表完成）
 - HIXL_PARAM_INVALID：参数错误
 - HIXL_RESOURCE_EXHAUSTED：并发任务资源耗尽，需调用HixlCSClientQueryCompleteStatus释放已完成任务后重试
+- HIXL_UNSUPPORTED：PCIe 通道不支持 write。client 不进入失败态，随后仍可提交 read
 - 其他：提交失败
 
 **约束说明**
 
 - 最大支持4K个并发未查询完成的传输任务（非单次下发的list_num上限），下发任务后需及时调用HixlCSClientQueryCompleteStatus接口查询任务状态以释放资源。
 - 如果任一次批量传输返回 `HIXL_FAILED` 或 `HIXL_TIMEOUT`，当前client会进入失败态，后续批量传输接口会直接返回 `HIXL_FAILED`；如需继续使用，请重新创建client。
+- 返回 `HIXL_UNSUPPORTED` 或 `HIXL_RESOURCE_EXHAUSTED` 时，client 不进入失败态。
 
 ### HixlCSClientBatchGetAsync
 
@@ -698,12 +702,14 @@ HixlStatus HixlCSClientBatchPutSync(HixlClientHandle client_handle,
 - HIXL_SUCCESS：整批传输已完成
 - HIXL_PARAM_INVALID：参数错误（如 `list_num == 0`、`desc_list` 非法、`client_handle` 为NULL等）
 - HIXL_TIMEOUT：在 `timeout_ms` 内未完成
+- HIXL_UNSUPPORTED：PCIe 通道不支持 write。client 不进入失败态，随后仍可提交 read
 - 其他：传输或内部错误（见日志与 `HixlStatus` 码）
 
 **约束说明**
 
 - 调用前须已完成与Server的建链（如 `HixlCSClientConnect`），且 `desc_list` 中的地址须为已注册/已通过 `HixlCSClientGetRemoteMem` 等途径获得的合法单边访问地址。
 - 与异步接口相同，建议关注最大并发子任务规模等限制（参见异步批量接口说明）。
+- 返回 `HIXL_UNSUPPORTED` 或 `HIXL_RESOURCE_EXHAUSTED` 时，client 不进入失败态。
 
 ### HixlCSClientBatchGetSync
 

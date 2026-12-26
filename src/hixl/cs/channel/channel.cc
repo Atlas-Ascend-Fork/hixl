@@ -138,9 +138,10 @@ Status Channel::EnsureInitialized(const char *op) const {
 }
 
 bool Channel::NeedLocalMemValidation() const {
-  // hccs/ubmem:device链路不经hcomm注册本地内存，跳过本地内存校验
+  // hccs/pcie/ubmem:device链路不经hcomm注册本地内存，跳过本地内存校验
   const EndpointDesc &local_ep = ctx_.local_endpoint->GetEndpoint();
-  return !((local_ep.protocol == COMM_PROTOCOL_HCCS || IsUbMemProtocol(local_ep.protocol)) &&
+  return !((local_ep.protocol == COMM_PROTOCOL_HCCS || local_ep.protocol == COMM_PROTOCOL_PCIE ||
+            IsUbMemProtocol(local_ep.protocol)) &&
            local_ep.loc.locType == ENDPOINT_LOC_TYPE_DEVICE);
 }
 
@@ -160,7 +161,8 @@ void Channel::LatchTransferFailure(Status ret) {
 }
 
 Status Channel::LatchTransferFailureIfNeeded(Status ret) {
-  if (ret != SUCCESS && ret != RESOURCE_EXHAUSTED) {
+  // UNSUPPORTED and RESOURCE_EXHAUSTED go back to the caller and leave the channel usable.
+  if (ret != SUCCESS && !IsCallerTransferResult(ret)) {
     LatchTransferFailure(ret);
   }
   return ret;
@@ -172,6 +174,13 @@ Status Channel::BatchTransferSync(bool is_get, const char *op, const HixlOneSide
   HIXL_CHK_BOOL_RET_STATUS(!transfer_failure_latched_, FAILED,
                            "[Channel] %s rejected after prior transfer failure. last_status=%u, list_num=%u", op,
                            static_cast<uint32_t>(transfer_failure_status_), list_num);
+  const Status direction_ret = CheckTransferSupported(is_get);
+  if (direction_ret == UNSUPPORTED) {
+    // The channel already logged the error. Do not report an inner error or latch the channel.
+    return direction_ret;
+  }
+  HIXL_CHK_STATUS_RET(direction_ret, "[Channel] %s rejected: transfer direction unsupported, list_num=%u", op,
+                      list_num);
   if (list_num > 0U && desc_list != nullptr && ctx_.local_endpoint->NeedHostVaMapping()) {
     std::vector<HixlOneSideOpDesc> converted_descs;
     const HixlOneSideOpDesc *effective_descs = desc_list;
@@ -190,6 +199,13 @@ Status Channel::BatchTransferAsync(bool is_get, const char *op, const HixlOneSid
   HIXL_CHK_BOOL_RET_STATUS(!transfer_failure_latched_, FAILED,
                            "[Channel] %s rejected after prior transfer failure. last_status=%u, list_num=%u", op,
                            static_cast<uint32_t>(transfer_failure_status_), list_num);
+  const Status direction_ret = CheckTransferSupported(is_get);
+  if (direction_ret == UNSUPPORTED) {
+    // The channel already logged the error. Do not report an inner error or latch the channel.
+    return direction_ret;
+  }
+  HIXL_CHK_STATUS_RET(direction_ret, "[Channel] %s rejected: transfer direction unsupported, list_num=%u", op,
+                      list_num);
   if (list_num > 0U && desc_list != nullptr && ctx_.local_endpoint->NeedHostVaMapping()) {
     std::vector<HixlOneSideOpDesc> converted_descs;
     const HixlOneSideOpDesc *effective_descs = desc_list;

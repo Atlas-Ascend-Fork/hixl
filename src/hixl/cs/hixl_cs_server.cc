@@ -147,7 +147,9 @@ Status HixlCSServer::InitTransFinishedFlag() {
     } else if (flag_kind == TransFlagKind::kDeviceOnly || flag_kind == TransFlagKind::kDeviceWithPool) {
       if (flag_kind == TransFlagKind::kDeviceWithPool) {
         needs_transfer_pool = true;
-        if (desc.protocol != COMM_PROTOCOL_HCCS) {
+        // PCIe shares the HCCS completion semantics: the kernel records the notify, so it is not
+        // counted as a non-HCCS device endpoint here and does not force notify address resolution.
+        if (desc.protocol != COMM_PROTOCOL_HCCS && desc.protocol != COMM_PROTOCOL_PCIE) {
           has_non_hccs_device_ep = true;
         }
       }

@@ -30,6 +30,7 @@ struct MatchKey {
   std::string placement;
   int32_t local_id = -1;    // device_info.local_id; negative means unset
   std::string own_dst_eid;  // query only: the querying endpoint's own dst_eid
+  std::string server_id;    // compared by the npu dst/local match and map ordering
 
   bool operator<(const MatchKey &other) const {
     if (dst_eid != other.dst_eid) {
@@ -41,7 +42,10 @@ struct MatchKey {
     if (placement != other.placement) {
       return placement < other.placement;
     }
-    return local_id < other.local_id;
+    if (local_id != other.local_id) {
+      return local_id < other.local_id;
+    }
+    return server_id < other.server_id;
   }
 
   // Both non-empty dst_eid values match on comm_id, or on mutual npu:<local_id>.

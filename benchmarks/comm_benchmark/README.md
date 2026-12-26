@@ -116,7 +116,7 @@ for i in {0..7}; do hccn_tool -i $i -tls -s enable 0; done
 | 参数 | 说明 | 可选值 | 默认值 |
 |---|---|---|---|
 | `--direction` | 传输方向 | `D2rD`…`rD2H`, `all` | 单机：未指定 transport 时 `D2rD`；已指定 transport 或双机：`all` |
-| `--transport` | 传输路径 | `hccs` / `roce` / `fabric_mem` / `uboe` / `ub_rtp` / `ub` / `all` | 单机 `hccs`；双机 `all`（`all` **仅双机**） |
+| `--transport` | 传输路径 | `hccs` / `roce` / `fabric_mem` / `uboe` / `ub_rtp` / `ub` / `pcie` / `all` | 单机 `hccs`；双机 `all`（`all` **仅双机**，且不含 `pcie`） |
 | `--pattern` | 通信拓扑 | `pairwise` / `one_to_many` / `many_to_one` | `pairwise` |
 | `--role` | 双机角色；省略则为单机 | `target` / `initiator` | （无，单机） |
 | `--target-host` | target 机 IP；`--role=initiator` 时必填 | IP | （无） |
@@ -148,8 +148,8 @@ for i in {0..7}; do hccn_tool -i $i -tls -s enable 0; done
 | `--role` | `target` / `initiator` | 必填 |
 | `--memory` | 本地 buffer：`host` / `device` | 必填（按角色） |
 | `--remote_memory` | initiator：远端 buffer 类型 | initiator 必填 |
-| `--op` | initiator：`read` / `write` / `mix` | initiator 必填 |
-| `--transport` | `hccs` / `roce` / `fabric_mem` / `uboe` / `ub_rtp` / `ub` | `hccs` |
+| `--op` | initiator：`read` / `write` / `mix` / `read_write_read` | initiator 必填 |
+| `--transport` | `hccs` / `roce` / `fabric_mem` / `uboe` / `ub_rtp` / `ub` / `pcie` | `hccs` |
 | `--device_id` | 设备 ID（可逗号列表） | initiator `0`，target `1` |
 | `--local_engine` / `--remote_engine` | HIXL endpoint `host:port` | 见 binary usage |
 | `--peer_count` | target 等待的 initiator 数 | `1` |
@@ -234,6 +234,15 @@ python3 benchmarks/comm_benchmark/scripts/run_comm_benchmark.py \
 - 跨机建议 target 侧加 `--host=<本机对外 IP>`，避免广告到错误地址
 - 双机默认 `--device_ids=0`（与单机默认 `0,1` 不同）
 - **A5 / `--transport=roce`**：必须加 `--host_roce_ip`（本机 Host RoCE 网卡 IP，数据面 `LocalCommRes`；与 `--host` / `--target-host` 控制面地址不是同一字段）。target 与 initiator 各填**本机**地址；多 lane 且每卡一块 NIC 时用逗号分隔
+- **`--transport=pcie`**：向 `hixl_comm_bench` 注入 `protocol_desc` `pcie:device`，不必再导出 `ASCEND_GLOBAL_RESOURCE_CONFIG`。不进入 `--transport=all`。若同时用 `-H GlobalResourceConfig=...` 或 `LocalCommRes`，则不再自动注入。
+- **`--op=read_write_read`**：同一条已建链上按 read、write、read 各做一次。需同时指定一个 device 到 device 的方向，例如 `--direction=rD2D`。`--transport=pcie` 时期望 write 返回 `UNSUPPORTED`（103905），随后的 read 仍然成功。进程退出码为 0 即这条序列通过。
+
+```bash
+python3 benchmarks/comm_benchmark/scripts/run_comm_benchmark.py \
+  --transport=pcie --direction=rD2D --op=read_write_read \
+  --device_ids=0,4 --block_sizes=1M --transfer_size=1M --buffer_size=1M \
+  --loops=1 --skip_plot
+```
 
 **1:1（默认 pairwise）**：
 

@@ -116,7 +116,7 @@ From the **Initiator** perspective:
 | Parameter | Description | Options | Default |
 |---|---|---|---|
 | `--direction` | Transfer direction | `D2rD`…`rD2H`, `all` | Single: `D2rD` if transport omitted; `all` if transport set or dual-machine |
-| `--transport` | Transport path | `hccs` / `roce` / `fabric_mem` / `uboe` / `ub_rtp` / `ub` / `all` | Single `hccs`; dual `all` (`all` is **dual-only**) |
+| `--transport` | Transport path | `hccs` / `roce` / `fabric_mem` / `uboe` / `ub_rtp` / `ub` / `pcie` / `all` | Single `hccs`; dual `all` (`all` is **dual-only** and does not include `pcie`) |
 | `--pattern` | Topology | `pairwise` / `one_to_many` / `many_to_one` | `pairwise` |
 | `--role` | Dual-machine role; omit for single-machine | `target` / `initiator` | (none, single) |
 | `--target-host` | Target host IP; required when `--role=initiator` | IP | (none) |
@@ -148,8 +148,8 @@ From the **Initiator** perspective:
 | `--role` | `target` / `initiator` | Required |
 | `--memory` | Local buffer: `host` / `device` | Required (by role) |
 | `--remote_memory` | Initiator: remote buffer type | Required on initiator |
-| `--op` | Initiator: `read` / `write` / `mix` | Required on initiator |
-| `--transport` | `hccs` / `roce` / `fabric_mem` / `uboe` / `ub_rtp` / `ub` | `hccs` |
+| `--op` | Initiator: `read` / `write` / `mix` / `read_write_read` | Required on initiator |
+| `--transport` | `hccs` / `roce` / `fabric_mem` / `uboe` / `ub_rtp` / `ub` / `pcie` | `hccs` |
 | `--device_id` | Device id (comma list allowed) | Initiator `0`, target `1` |
 | `--local_engine` / `--remote_engine` | HIXL endpoint `host:port` | See binary usage |
 | `--peer_count` | Initiators the target waits for | `1` |
@@ -237,6 +237,15 @@ Start the **target** host first, then the **initiator** host. The target prints 
 - Across machines, prefer `--host=<this host public IP>` on the target so the advertised address is correct
 - Dual-machine default `--device_ids=0` (single-machine default is `0,1`)
 - **A5 / `--transport=roce`**: you must pass `--host_roce_ip` (this host's RoCE NIC IP for data-plane `LocalCommRes`; not the same as control-plane `--host` / `--target-host`). Target and initiator each use **their own** address; for multiple lanes with one NIC per card, use a comma-separated list
+- **`--transport=pcie`**: injects `protocol_desc` `pcie:device` into `hixl_comm_bench`. `ASCEND_GLOBAL_RESOURCE_CONFIG` is not required. `pcie` is not part of `--transport=all`. An explicit `-H GlobalResourceConfig=...` or `LocalCommRes` suppresses this injection.
+- **`--op=read_write_read`**: on one established link, run read, then write, then read. Pass one device-to-device direction, for example `--direction=rD2D`. With `--transport=pcie`, the write must return `UNSUPPORTED` (103905) and the following read must still succeed. Exit code 0 means that sequence passed.
+
+```bash
+python3 benchmarks/comm_benchmark/scripts/run_comm_benchmark.py \
+  --transport=pcie --direction=rD2D --op=read_write_read \
+  --device_ids=0,4 --block_sizes=1M --transfer_size=1M --buffer_size=1M \
+  --loops=1 --skip_plot
+```
 
 **1:1 (default pairwise)**:
 

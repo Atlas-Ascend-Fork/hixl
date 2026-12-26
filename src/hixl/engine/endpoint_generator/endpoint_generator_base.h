@@ -48,8 +48,10 @@ class EndpointGeneratorBase {
   static std::string BuildProtocolDescKey(const std::string &protocol, const std::string &placement);
   static bool IsSupportedProtocolDesc(const std::string &protocol, const std::string &placement);
   static Status ParseProtocolDesc(const std::vector<std::string> &protocol_desc, std::set<std::string> &desc_set);
+  // allow_empty keeps an empty result and skips the ub_ctp device+host pair check. AutoGen uses it
+  // only for the endpoints around a standard-card template, which is put back afterwards.
   static Status FilterEndpointsByProtocolDescList(const std::vector<std::string> &protocol_desc,
-                                                  std::vector<EndpointConfig> &endpoint_list);
+                                                  std::vector<EndpointConfig> &endpoint_list, bool allow_empty = false);
 };
 
 }  // namespace hixl

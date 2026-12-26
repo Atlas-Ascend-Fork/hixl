@@ -646,6 +646,9 @@ std::string BenchmarkConfig::ComputeDirection(const std::string &initiator_mem, 
     return "mix:" + ComputeDirection(initiator_mem, target_mem, "write") + "/" +
            ComputeDirection(initiator_mem, target_mem, "read");
   }
+  if (op_type == "read_write_read") {
+    return "read_write_read:" + ComputeDirection(initiator_mem, target_mem, "read");
+  }
   const bool wr = (op_type == "write");
   if (initiator_mem == "device" && target_mem == "device") return wr ? "D2rD" : "rD2D";
   if (initiator_mem == "device" && target_mem == "host") return wr ? "D2rH" : "rH2D";
@@ -654,63 +657,69 @@ std::string BenchmarkConfig::ComputeDirection(const std::string &initiator_mem, 
   return "unknown";
 }
 
+namespace {
+
+const char kCommBenchUsage[] =
+    "Usage: hixl_comm_bench key=value ...\n"
+    "Required: --role=target|initiator\n"
+    "Role-specific required keys:\n"
+    "  target:    --memory=host|device\n"
+    "  initiator: --memory=host|device --remote_memory=host|device --op=read|write|mix|read_write_read\n"
+    "Keys:\n"
+    "  --role|-r            target|initiator\n"
+    "  --group              result grouping name (default default)\n"
+    "  --transport          hccs|roce|fabric_mem|uboe|ub_rtp|ub|pcie "
+    "(hccs: D2D everywhere; extra H2rD|rD2H on A3-class SOC only; fabric_mem adds EnableUseUbMem=1; "
+    "hccs/roce/uboe/ub_rtp/pcie add GlobalResourceConfig protocol_desc by default unless LocalCommRes is set; "
+    "ub adds LocalCommRes with version:1.3, only on A5; "
+    "roce: RDMA over Converged Ethernet, supported on A2, A3 and A5; on A5 uses HixlCS LocalCommRes with "
+    "protocol:roce placement:host and requires --host_roce_ip)\n"
+    "  --host_roce_ip       Host RoCE NIC IP address for LocalCommRes endpoint (data plane; required for "
+    "transport=roce\n"
+    " on A5 unless -H LocalCommRes is used; ignored on A2/A3). Note: this is separate from host IP used by\n"
+    " --local_engine/--remote_engine for HIXL engine/control-plane coordination.\n"
+    "  --memory             local buffer memory type: host|device\n"
+    "  --remote_memory      initiator only: target buffer memory type host|device\n"
+    "  --op|-o              initiator only: read|write|mix|read_write_read\n"
+    "                       read_write_read runs read, write, then read on the same link. transport=pcie expects\n"
+    "                       the write to return UNSUPPORTED and the following read to succeed.\n"
+    "  --output_dir         CSV/JSONL result output directory (default output)\n"
+    "  --device_id|-d       device id (int), or comma list e.g. 0,1 (broadcast if single value)\n"
+    "  --local_engine|-l    local HIXL endpoint(s), comma-separated; IPv6 use [ip]:port\n"
+    "  --remote_engine|-e   initiator: one or more target host:port (comma-separated); HIXL uses this endpoint\n"
+    "                        directly, peer TCP coordination uses an internally derived port\n"
+    "                        target: optional remote hint; multi-value not supported\n"
+    "  --peer_wait_s|-w     target only: max wall time for peer connect phase in seconds (default 30)\n"
+    "  --peer_count|-c      target only: initiator peers to wait for before proceed (default 1, max %" PRIu32
+    ")\n"
+    "  --transfer_size|-t   bytes transferred per block-size step (default %" PRIu64
+    ")\n"
+    "  --buffer_size        allocation/register size (default %" PRIu64
+    ")\n"
+    "  --block_sizes        block size list/range, e.g. 4K,64K,1M or 4K:1M; default equals transfer_size\n"
+    "                        size units: K/M/G/T, KB/MB/GB/TB, KiB/MiB/GiB/TiB (binary 1024)\n"
+    "  --loops|-n           repeat full step ladder (default %u)\n"
+    "  --use_async|-x       true|false (default false), enable async transfer mode\n"
+    "  --data_verify        true|false (default false), currently verifies read data after each transfer\n"
+    "  --async_batch_num|-y async requests per batch (default 1), requires: transfer_size %% async_batch_num == 0\n"
+    "  --connect_timeout_ms|-C connect timeout in ms (default 60000)\n"
+    "  --hixl_option|-H     HIXL Initialize() option, form KEY=VALUE (repeatable); "
+    "KEY e.g. LocalCommRes, BufferPool, RdmaTrafficClass, RdmaServiceLevel, adxl.*\n"
+    "                       If neither BufferPool nor adxl.BufferPool is set, BufferPool=0:0 is added (benchmark "
+    "default).\n"
+    "Peer TCP coordination port is derived from the engine port internally (+10000 or -10000); no separate "
+    "--tcp_port is required.\n"
+    "Multi-endpoint: lengths must match max(n_d,n_l,n_r) after broadcasting single values; target allows only one.\n"
+    "Initiator: one local + many remotes uses one HIXL and concurrent TCP/HIXL per remote; many locals use one "
+    "thread "
+    "per lane.\n"
+    "Defaults: initiator device_id=0 local_engine=127.0.0.1:16000 remote_engine=127.0.0.1:16001\n"
+    "          target device_id=1 local_engine=127.0.0.1:16001 remote_engine=127.0.0.1\n";
+
+}  // namespace
+
 void BenchmarkConfigParser::PrintUsage(FILE *out) {
-  fprintf(
-      out,
-      "Usage: hixl_comm_bench key=value ...\n"
-      "Required: --role=target|initiator\n"
-      "Role-specific required keys:\n"
-      "  target:    --memory=host|device\n"
-      "  initiator: --memory=host|device --remote_memory=host|device --op=read|write|mix\n"
-      "Keys:\n"
-      "  --role|-r            target|initiator\n"
-      "  --group              result grouping name (default default)\n"
-      "  --transport          hccs|roce|fabric_mem|uboe|ub_rtp|ub "
-      "(hccs: D2D everywhere; extra H2rD|rD2H on A3-class SOC only; fabric_mem adds EnableUseUbMem=1; "
-      "hccs/roce/uboe/ub_rtp add GlobalResourceConfig protocol_desc by default unless LocalCommRes is set; "
-      "ub adds LocalCommRes with version:1.3, only on A5; "
-      "roce: RDMA over Converged Ethernet, supported on A2, A3 and A5; on A5 uses HixlCS LocalCommRes with "
-      "protocol:roce placement:host and requires --host_roce_ip)\n"
-      "  --host_roce_ip       Host RoCE NIC IP address for LocalCommRes endpoint (data plane; required for "
-      "transport=roce\n"
-      " on A5 unless -H LocalCommRes is used; ignored on A2/A3). Note: this is separate from host IP used by\n"
-      " --local_engine/--remote_engine for HIXL engine/control-plane coordination.\n"
-      "  --memory             local buffer memory type: host|device\n"
-      "  --remote_memory      initiator only: target buffer memory type host|device\n"
-      "  --op|-o              initiator only: read|write|mix\n"
-      "  --output_dir         CSV/JSONL result output directory (default output)\n"
-      "  --device_id|-d       device id (int), or comma list e.g. 0,1 (broadcast if single value)\n"
-      "  --local_engine|-l    local HIXL endpoint(s), comma-separated; IPv6 use [ip]:port\n"
-      "  --remote_engine|-e   initiator: one or more target host:port (comma-separated); HIXL uses this endpoint\n"
-      "                        directly, peer TCP coordination uses an internally derived port\n"
-      "                        target: optional remote hint; multi-value not supported\n"
-      "  --peer_wait_s|-w     target only: max wall time for peer connect phase in seconds (default 30)\n"
-      "  --peer_count|-c      target only: initiator peers to wait for before proceed (default 1, max %" PRIu32
-      ")\n"
-      "  --transfer_size|-t   bytes transferred per block-size step (default %" PRIu64
-      ")\n"
-      "  --buffer_size        allocation/register size (default %" PRIu64
-      ")\n"
-      "  --block_sizes        block size list/range, e.g. 4K,64K,1M or 4K:1M; default equals transfer_size\n"
-      "                        size units: K/M/G/T, KB/MB/GB/TB, KiB/MiB/GiB/TiB (binary 1024)\n"
-      "  --loops|-n           repeat full step ladder (default %u)\n"
-      "  --use_async|-x       true|false (default false), enable async transfer mode\n"
-      "  --data_verify        true|false (default false), currently verifies read data after each transfer\n"
-      "  --async_batch_num|-y async requests per batch (default 1), requires: transfer_size %% async_batch_num == 0\n"
-      "  --connect_timeout_ms|-C connect timeout in ms (default 60000)\n"
-      "  --hixl_option|-H     HIXL Initialize() option, form KEY=VALUE (repeatable); "
-      "KEY e.g. LocalCommRes, BufferPool, RdmaTrafficClass, RdmaServiceLevel, adxl.*\n"
-      "                       If neither BufferPool nor adxl.BufferPool is set, BufferPool=0:0 is added (benchmark "
-      "default).\n"
-      "Peer TCP coordination port is derived from the engine port internally (+10000 or -10000); no separate "
-      "--tcp_port is required.\n"
-      "Multi-endpoint: lengths must match max(n_d,n_l,n_r) after broadcasting single values; target allows only one.\n"
-      "Initiator: one local + many remotes uses one HIXL and concurrent TCP/HIXL per remote; many locals use one "
-      "thread "
-      "per lane.\n"
-      "Defaults: initiator device_id=0 local_engine=127.0.0.1:16000 remote_engine=127.0.0.1:16001\n"
-      "          target device_id=1 local_engine=127.0.0.1:16001 remote_engine=127.0.0.1\n",
-      kTcpClientCountMax, kDefaultTotalSize, kDefaultBufferSize, kDefaultLoops);
+  fprintf(out, kCommBenchUsage, kTcpClientCountMax, kDefaultTotalSize, kDefaultBufferSize, kDefaultLoops);
 }
 
 namespace {
@@ -803,6 +812,8 @@ void AddDefaultProtocolDesc(const BenchmarkConfig &cfg, std::map<AscendString, A
     protocol_desc = "uboe:device";
   } else if (cfg.transport == "ub_rtp") {
     protocol_desc = "ub_rtp:device";
+  } else if (cfg.transport == "pcie") {
+    protocol_desc = "pcie:device";
   } else {
     return;
   }
@@ -856,8 +867,8 @@ bool BenchmarkConfigParser::ApplyTransportEnvironment(const BenchmarkConfig &cfg
     }
     return true;
   }
-  // hccs / fabric_mem / uboe / ub_rtp / ub: do not modify HCCL environment variables (fabric_mem uses init options
-  // only)
+  // hccs / fabric_mem / uboe / ub_rtp / ub / pcie: do not modify HCCL environment variables (fabric_mem uses
+  // init options only)
   return true;
 }
 
@@ -1004,8 +1015,8 @@ bool ValidateMemoryTypeValue(const std::string &mem) {
 }
 
 bool ValidateTransferOp(const std::string &op) {
-  if (op != "write" && op != "read" && op != "mix") {
-    BENCH_LOGE("Invalid op: %s\n", op.c_str());
+  if (op != "write" && op != "read" && op != "mix" && op != "read_write_read") {
+    BENCH_LOGE("Invalid op: %s (expect read|write|mix|read_write_read)\n", op.c_str());
     return false;
   }
   return true;
@@ -1013,8 +1024,8 @@ bool ValidateTransferOp(const std::string &op) {
 
 bool ValidateTransport(const std::string &transport) {
   if (transport != "hccs" && transport != "roce" && transport != "fabric_mem" && transport != "uboe" &&
-      transport != "ub_rtp" && transport != "ub") {
-    BENCH_LOGE("Invalid transport: %s (expect hccs|roce|fabric_mem|uboe|ub_rtp|ub)\n", transport.c_str());
+      transport != "ub_rtp" && transport != "ub" && transport != "pcie") {
+    BENCH_LOGE("Invalid transport: %s (expect hccs|roce|fabric_mem|uboe|ub_rtp|ub|pcie)\n", transport.c_str());
     return false;
   }
   return true;
@@ -1197,6 +1208,10 @@ bool ValidateBenchmarkWorkload(BenchmarkConfig *cfg) {
     }
   }
   if (!ValidateRoleRequiredOptions(cfg) || !ValidateTransferOp(cfg->op)) {
+    return false;
+  }
+  if (cfg->op == "read_write_read" && cfg->use_async) {
+    BENCH_LOGE("op=read_write_read requires sync transfer: use_async=true is invalid, expect use_async=false\n");
     return false;
   }
   if (!ValidateTransport(cfg->transport) || !ValidateMemoryTypeValue(cfg->initiator_memory_type) ||

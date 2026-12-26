@@ -1154,7 +1154,7 @@ Status HostRoceChannel::QueryCompleteStatus(void *handle, HixlCompleteStatus *st
     return SUCCESS;
   }
   *status = failed ? HIXL_COMPLETE_STATUS_FAILED : HIXL_COMPLETE_STATUS_COMPLETED;
-  if (failed && ret != NOT_CONNECTED) {
+  if (failed && ret != NOT_CONNECTED && !IsCallerTransferResult(ret)) {
     LatchTransferFailure(ret);
   }
   return SUCCESS;

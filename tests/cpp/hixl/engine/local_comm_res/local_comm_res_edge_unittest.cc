@@ -269,7 +269,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesIgnoresNetLayer) {
   EXPECT_EQ(ret, SUCCESS);
   ASSERT_EQ(edges.size(), 1U);
   EXPECT_EQ(edges[0].comm_id, "eid_self");
-  EXPECT_EQ(edges[0].dst_eid, "npu:1");
+  EXPECT_EQ(edges[0].dst_eid, "eid_peer");
 }
 
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesMatchSuccessFromLocalB) {
@@ -280,7 +280,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesMatchSuccessFromLocalB) {
   EXPECT_EQ(ret, SUCCESS);
   ASSERT_EQ(edges.size(), 1U);
   EXPECT_EQ(edges[0].comm_id, "eid_bbb");
-  EXPECT_EQ(edges[0].dst_eid, "npu:0");
+  EXPECT_EQ(edges[0].dst_eid, "eid_aaa");
 }
 
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesSkipNonPeer2Peer) {
@@ -363,7 +363,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesMatchSuccess) {
   EXPECT_EQ(edges[0].protocol, kProtocolUbCtp);
   EXPECT_EQ(edges[0].comm_id, "eid_aaa");
   EXPECT_EQ(edges[0].placement, kPlacementDevice);
-  EXPECT_EQ(edges[0].dst_eid, "npu:1");
+  EXPECT_EQ(edges[0].dst_eid, "eid_bbb");
 }
 
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16ServerIndexOne) {
@@ -373,6 +373,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16ServerIndexOne) {
   link.local_b = 0;
   link.local_a_ports = {"0/1"};
   TopoData topo_data = MakeSingleLinkTopoData(link);
+  topo_data.is_fm16 = true;
   std::map<int32_t, NpuRootInfo> npu_rootinfos;
   npu_rootinfos[7] = MakeRootInfo("0/1", "eid_high");
   std::vector<EndpointConfig> edges;
@@ -386,6 +387,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16KeepsInvisiblePeer) {
   TopoLink link = MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh);
   link.local_b = 8;
   TopoData topo_data = MakeSingleLinkTopoData(link);
+  topo_data.is_fm16 = true;
   std::map<int32_t, NpuRootInfo> npu_rootinfos;
   npu_rootinfos[0] = MakeRootInfo("0/1", "eid_self");
   std::vector<EndpointConfig> edges;
@@ -397,6 +399,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16KeepsInvisiblePeer) {
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16LogicIdOutOfRange) {
   DcmiStubForceLogicId(8);
   TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
+  topo_data.is_fm16 = true;
   auto npu_rootinfos = MakeNpuRootinfos(0, MakeRootInfo("0/1", "eid_aaa"), 1, MakeRootInfo("0/2", "eid_bbb"));
   std::vector<EndpointConfig> edges;
   EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), PARAM_INVALID);
@@ -405,6 +408,7 @@ TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16LogicIdOutOfRange) {
 TEST_F(LocalCommResEdgeTest, GenerateD2DEdgesFm16BadServerIndex) {
   DcmiStubSetServerIndex(2);
   TopoData topo_data = MakeSingleLinkTopoData(MakeStandardTopoLink(0, kLinkTypePeer2Peer, kTopoType1DMesh));
+  topo_data.is_fm16 = true;
   auto npu_rootinfos = MakeNpuRootinfos(0, MakeRootInfo("0/1", "eid_aaa"), 1, MakeRootInfo("0/2", "eid_bbb"));
   std::vector<EndpointConfig> edges;
   EXPECT_EQ(GenerateD2DEdges(topo_data, npu_rootinfos, 0, edges), PARAM_INVALID);

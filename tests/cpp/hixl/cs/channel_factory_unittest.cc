@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstdint>
 #include <memory>
 #include <limits>
 #include <string>
@@ -19,6 +20,7 @@
 #include "gtest/gtest.h"
 #include "cs/channel/channel_factory.h"
 #include "cs/global_config.h"
+#include "cs/resource/hixl_mem_store.h"
 #include "cs/endpoint/endpoint.h"
 #include "cs/channel/hcomm_device_channel.h"
 #include "cs/channel/hcomm_host_channel.h"
@@ -47,6 +49,56 @@ bool IsHostChannel(const ChannelPtr &channel) {
 
 bool IsHccsDeviceChannel(const ChannelPtr &channel) {
   return std::dynamic_pointer_cast<HccsDeviceChannel>(channel) != nullptr;
+}
+
+bool IsPcieDeviceChannel(const ChannelPtr &channel) {
+  return std::dynamic_pointer_cast<PcieDeviceChannel>(channel) != nullptr;
+}
+
+class TestPcieDeviceChannel : public PcieDeviceChannel {
+ public:
+  explicit TestPcieDeviceChannel(Endpoint &local_endpoint) : PcieDeviceChannel(local_endpoint) {}
+  Status CheckTransferSupportedForTest(bool is_get) const {
+    return CheckTransferSupported(is_get);
+  }
+};
+
+// Counts transport entries. A rejected PCIe write must not call the transport or latch the channel.
+class PcieTransferProbe : public PcieDeviceChannel {
+ public:
+  explicit PcieTransferProbe(Endpoint &local_endpoint) : PcieDeviceChannel(local_endpoint) {}
+  Status Initialize(const ChannelContext &ctx) override {
+    return InitContext(ctx);
+  }
+  Status Destroy() override {
+    initialized_ = false;
+    return SUCCESS;
+  }
+  int32_t transport_calls() const {
+    return transport_calls_;
+  }
+  bool last_is_get() const {
+    return last_is_get_;
+  }
+
+ protected:
+  Status DoBatchTransferSync(bool is_get, const HixlOneSideOpDesc *, uint32_t, uint32_t) override {
+    ++transport_calls_;
+    last_is_get_ = is_get;
+    return SUCCESS;
+  }
+
+ private:
+  int32_t transport_calls_{0};
+  bool last_is_get_{false};
+};
+
+HixlOneSideOpDesc MakeOneSideDesc(void *local_buf, void *remote_buf, uint64_t len) {
+  HixlOneSideOpDesc desc{};
+  desc.local_buf = local_buf;
+  desc.remote_buf = remote_buf;
+  desc.len = len;
+  return desc;
 }
 
 bool IsRoceDeviceChannel(const ChannelPtr &channel) {
@@ -130,8 +182,51 @@ TEST(ChannelFactoryUt, SelectsUbDeviceChannelForUbg) {
   EXPECT_TRUE(IsUbDeviceChannel(ChannelFactory::Create(*endpoint)));
 }
 
-TEST(ChannelFactoryUt, RejectsUnsupportedDeviceProtocol) {
+TEST(ChannelFactoryUt, SelectsPcieDeviceChannelForPcie) {
   auto endpoint = Endpoint::Create(MakeEndpoint(ENDPOINT_LOC_TYPE_DEVICE, COMM_PROTOCOL_PCIE));
+  ASSERT_NE(endpoint, nullptr);
+  EXPECT_TRUE(IsPcieDeviceChannel(ChannelFactory::Create(*endpoint)));
+}
+
+TEST(ChannelFactoryUt, PcieDeviceChannelSupportsReadOnly) {
+  auto endpoint = Endpoint::Create(MakeEndpoint(ENDPOINT_LOC_TYPE_DEVICE, COMM_PROTOCOL_PCIE));
+  ASSERT_NE(endpoint, nullptr);
+  TestPcieDeviceChannel channel(*endpoint);
+  EXPECT_EQ(channel.CheckTransferSupportedForTest(true), SUCCESS);
+  EXPECT_EQ(channel.CheckTransferSupportedForTest(false), UNSUPPORTED);
+}
+
+// Same order as the benchmark mix step: read, then write, then read again.
+// PCIe write returns UNSUPPORTED and must leave the following read on the same channel usable.
+TEST(ChannelFactoryUt, PcieReadThenWriteThenReadKeepsTheChannel) {
+  auto endpoint = Endpoint::Create(MakeEndpoint(ENDPOINT_LOC_TYPE_DEVICE, COMM_PROTOCOL_PCIE));
+  ASSERT_NE(endpoint, nullptr);
+  GlobalConfig config;
+  HixlMemStore store;
+  uint8_t local_buf[16] = {};
+  uint8_t remote_buf[16] = {};
+  ASSERT_EQ(store.RecordMemory(true, remote_buf, sizeof(remote_buf)), SUCCESS);
+  PcieTransferProbe channel(*endpoint);
+  ChannelContext ctx{};
+  ctx.local_endpoint = endpoint.get();
+  ctx.device_id = 0;
+  ctx.global_config = &config;
+  ctx.mem_store = &store;
+  ASSERT_EQ(channel.Initialize(ctx), SUCCESS);
+
+  const HixlOneSideOpDesc desc = MakeOneSideDesc(local_buf, remote_buf, sizeof(local_buf));
+  EXPECT_EQ(channel.BatchGetSync(&desc, 1U, 1000U), SUCCESS);
+  EXPECT_EQ(channel.transport_calls(), 1);
+  EXPECT_TRUE(channel.last_is_get());
+  EXPECT_EQ(channel.BatchPutSync(&desc, 1U, 1000U), UNSUPPORTED);
+  EXPECT_EQ(channel.transport_calls(), 1);
+  EXPECT_EQ(channel.BatchGetSync(&desc, 1U, 1000U), SUCCESS);
+  EXPECT_EQ(channel.transport_calls(), 2);
+  EXPECT_TRUE(channel.last_is_get());
+}
+
+TEST(ChannelFactoryUt, RejectsUnsupportedDeviceProtocol) {
+  auto endpoint = Endpoint::Create(MakeEndpoint(ENDPOINT_LOC_TYPE_DEVICE, COMM_PROTOCOL_SIO));
   ASSERT_NE(endpoint, nullptr);
   EXPECT_EQ(ChannelFactory::Create(*endpoint), nullptr);
 }

@@ -28,7 +28,8 @@ Status DirectClientTransport::Create(const TransportSessionArgs &args, const Tra
   const auto &pair = spec.pairs[0];
   // HCCS and fabric mem both drive a fixed-size queue whose depth is bounded by
   // kMaxFixedQueueTransferCountPerBatch, so the per-batch descriptor count must stay inside that budget.
-  if (pair.local.protocol == kProtocolHccs || pair.type == CommType::COMM_TYPE_UBMEM) {
+  if (pair.local.protocol == kProtocolHccs || pair.local.protocol == kProtocolPcie ||
+      pair.type == CommType::COMM_TYPE_UBMEM) {
     HIXL_CHK_BOOL_RET_STATUS(args.MaxTransferCountPerBatch() <= kMaxFixedQueueTransferCountPerBatch, PARAM_INVALID,
                              "max_transfer_count_per_batch=%u exceeds %s range [1, %u]",
                              args.MaxTransferCountPerBatch(), CommTypeToString(pair.type),
@@ -91,9 +92,10 @@ Status DirectClientTransport::Disconnect() {
 }
 
 Status DirectClientTransport::RegisterMem(const MemHandleInfo &mem_info) {
-  if (mem_info.mem.local_only && (pair_.type == CommType::COMM_TYPE_HCCS || pair_.type == CommType::COMM_TYPE_UBMEM)) {
+  if (mem_info.mem.local_only && (pair_.type == CommType::COMM_TYPE_HCCS || pair_.type == CommType::COMM_TYPE_PCIE ||
+                                  pair_.type == CommType::COMM_TYPE_UBMEM)) {
     HIXL_LOGI(
-        "[DirectClientTransport] Skip client mem registration for hccs/ubmem local_only=true, "
+        "[DirectClientTransport] Skip client mem registration for hccs/pcie/ubmem local_only=true, "
         "mem_handle:%p, addr:0x%lx",
         mem_info.mem_handle, mem_info.mem.addr);
     return SUCCESS;
@@ -152,14 +154,14 @@ Status DirectClientTransport::TransferAsync(const std::vector<TransferOpDesc> &o
     std::lock_guard<std::mutex> lock(mutex_);
     if (operation == WRITE) {
       const Status put_ret = HixlCSClientBatchPutAsync(handle_, list_num, hixl_descs.data(), &complete_handle);
-      if (put_ret == RESOURCE_EXHAUSTED) {
-        return put_ret;  // The pool is full; the caller retries.
+      if (IsCallerTransferResult(put_ret)) {
+        return put_ret;  // A full pool or an unsupported direction is returned to the caller.
       }
       HIXL_CHK_STATUS_RET(put_ret);
     } else {
       const Status get_ret = HixlCSClientBatchGetAsync(handle_, list_num, hixl_descs.data(), &complete_handle);
-      if (get_ret == RESOURCE_EXHAUSTED) {
-        return get_ret;  // The pool is full; the caller retries.
+      if (IsCallerTransferResult(get_ret)) {
+        return get_ret;  // A full pool or an unsupported direction is returned to the caller.
       }
       HIXL_CHK_STATUS_RET(get_ret);
     }

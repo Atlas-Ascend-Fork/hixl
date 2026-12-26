@@ -177,10 +177,10 @@ options 键 `EnableUseFabricMem` 为 `1` 且原来没有 `ubmem` 时，会把整
 
 ### topo_file_path
 
-通过`GlobalResourceConfig.topo_file_path`参数配置，用于让用户自己指定自动生成使用的topo。只服务 V2 的AutoGen中的 UB CTP 自动生成。
+通过`GlobalResourceConfig.topo_file_path`参数配置，用于让用户自己指定自动生成使用的topo。V2 AutoGen里，UB CTP和PCIe共用这一次解析出的topo。
 
-- 非空：用这个 JSON 作为硬件 topo。自动生成路径上会检查它是普通文件，且不超过 1 MiB。已经提供了手工 `endpoint_list` 时跳过检查，因为不会读 topo。
-- 空或未配：`GenerateLocalCommRes` 用物理设备的 mainboard id，到 `/usr/local/Ascend/driver/topo/950/` 里找默认 topo。找不到则 UB 生成失败。
+- 非空：用这个JSON作为硬件topo。自动生成路径上会检查它是普通文件，且不超过1 MiB。JSON非法时初始化失败，显式路径不是尽力而为。已经提供了手工`endpoint_list`时跳过检查，因为不会读topo。
+- 空或未配：按物理设备的mainboard id，到`/usr/local/Ascend/driver/topo/950/`里找默认topo。`protocol_desc`为空时，所有产品形态都按尽力而为处理：默认topo文件缺失或解析失败只记日志并继续生成ScaleOut，跳过依赖topo的UB CTP（标卡仍出固定fullmesh模板）和PCIe。`protocol_desc`非空且需要UB CTP或`pcie:device`时，默认topo缺失或解析失败使本次初始化失败；例外是标卡请求`ub_ctp`且不含`pcie:device`时仍可回退固定fullmesh模板。标卡（`0x68` / `0x6A` / `0x6C`）的固定fullmesh模板，在`protocol_desc`为空，或请求了`ub_ctp`且不含`pcie:device`时，不依赖磁盘上的topo文件，文件缺失仍出模板。显式请求`pcie:device`时必须解析到默认topo里的PCIE边，文件缺失或解析失败则整次生成失败，固定模板也不会发出。
 
 topo 里的 `link_type`（`PEER2PEER` / `PEER2NET`）和 `topo_type`（`1DMESH` / `CLOS`）决定生成哪些 UB 边，和下面的 `link_priority` 不是同一个字段。
 
@@ -338,7 +338,7 @@ ScaleOut 只认两个取值：`uboe:device` 和 `ub_rtp:device`。`protocol_desc
 
 ### 4.3 UB CTP（进阶）：`AppendUbCtpEndpoints` → `GenerateLocalCommRes`
 
-`ResolveUbCtpNeedAndMode` 决定要不要进这个入口，以及 host 边是不是硬需求：
+`ResolveProtocolDescNeeds` 决定要不要进这个入口，以及 host 边是不是硬需求：
 
 | protocol_desc                                 | 是否进入 | `LocalCommResGenerateMode`                 |
 | --------------------------------------------- | ---- | ------------------------------------------ |
@@ -348,7 +348,7 @@ ScaleOut 只认两个取值：`uboe:device` 和 `ub_rtp:device`。`protocol_desc
 | 只有 `ub_ctp:device`                            | 进入   | `kDeviceOnly`                              |
 | 非空，且没有 `ub_ctp`、`ub_ctp:device`、`ub_ctp:host` | 不进入  | —                                          |
 
-这一列是 `GenerateLocalCommRes` 的生成模式，不是最终 `endpoint_list`。只写 `ub_ctp:host` 时，`ResolveUbCtpNeedAndMode` 看到 host 取值就把模式设成 `kDeviceAndHost`。`CollectForwardEdges` 仍会先做 D2D/D2U 这些 device 边，再做 route 和 H2U/H2D/D2H。`AppendUbCtpEndpoints` 会把这些边全部并进列表。随后 `FilterEndpointsByProtocolDescList` 只保留 `ub_ctp:host`，device 边被丢掉。不带位置的 `ub_ctp` 才会在过滤后检查 device 和 host 是否都还在；`ub_ctp:host` 不做这道检查。device 边生成失败时，过滤还没执行，初始化已经失败。
+这一列是 `GenerateLocalCommRes` 的生成模式，不是最终 `endpoint_list`。只写 `ub_ctp:host` 时，`ResolveProtocolDescNeeds` 看到 host 取值就把模式设成 `kDeviceAndHost`。`CollectForwardEdges` 仍会先做 D2D/D2U 这些 device 边，再做 route 和 H2U/H2D/D2H。`AppendUbCtpEndpoints` 会把这些边全部并进列表。随后 `FilterEndpointsByProtocolDescList` 只保留 `ub_ctp:host`，device 边被丢掉。不带位置的 `ub_ctp` 才会在过滤后检查 device 和 host 是否都还在；`ub_ctp:host` 不做这道检查。device 边生成失败时，过滤还没执行，初始化已经失败。
 
 `AppendUbCtpEndpoints` 把 `aclrtGetPhyDevIdByLogicDevId` 得到的物理号、`topo_file_path`（缺省为空串）和用户 `LocalCommRes` 原文传进去。`topo_file_path` 为空时，`ResolveDefaultLocalCommResPaths` 用物理号查 mainboard id。mainboard id 为 `0x23`、`0x25`、`0x27`、`0x29`、`0x2B` 时，会读一次 DCMI `SPOD_INFO` 的 `super_pod_type`。然后在 `/usr/local/Ascend/driver/topo/950/` 里按产品形态找文件：
 
@@ -361,6 +361,9 @@ ScaleOut 只认两个取值：`uboe:device` 和 `ub_rtp:device`。`protocol_desc
 | `0x48`                                           | `atlas_550EL_200.json` |
 | Server 区间（`0x21`–`0x2B` 的奇数，或 `0x40`–`0x42` 的偶数），且不满足下一行 | `atlas_850_1.json` |
 | `0x23` / `0x25` / `0x27` / `0x29` / `0x2B`，且 `super_pod_type` 为 3 | `atlas_850_2.json` |
+| `0x68`                                           | `atlas_350_1.json`     |
+| `0x6A`                                           | `atlas_350_2.json`     |
+| `0x6C`                                           | `atlas_350_3.json`     |
 | 其他                                               | 找不到，UB 生成失败            |
 
 `0x21`、`0x40`、`0x42` 即使 `super_pod_type` 为 3，仍用 `atlas_850_1.json`。上面五个 id 在 `super_pod_type` 不是 3 时仍用 `atlas_850_1.json`，包括值为 0，以及只按 mainboard id 查找的两参数入口。这五个 id 上 DCMI `GetDeviceInfo` 失败返回 `FAILED`，不回退到 `atlas_850_1.json`。选中的默认文件不存在时返回 `PARAM_INVALID`。`atlas_850_2.json` 缺失时也不改用 `atlas_850_1.json`。
@@ -369,9 +372,13 @@ ScaleOut 只认两个取值：`uboe:device` 和 `ub_rtp:device`。`protocol_desc
 
 - Server 判定仍包含 `0x21`、`0x40`、`0x42`。hcomm 不把这三个 id 当 Server。
 - `0x05` 仍映射到 `atlas_950_1.json`。hcomm 没有这个 id。
-- 未接入 `0x68`、`0x6A`、`0x6C`（`atlas_350_1.json`、`atlas_350_2.json`、`atlas_350_3.json`）和 `0x33`（`atlas_650E.json`）。
+- 未接入 `0x33`（`atlas_650E.json`）。`0x68`、`0x6A`、`0x6C` 已接入，见上表。
 
-显式路径不受产品形态映射约束，仍需是普通文件且不超过 1 MiB。mainboard id 同时决定 `is_server`，后面只用于 H2D/D2H 的 remote EID 搜索策略。
+显式路径不受产品形态映射约束，仍需是普通文件且不超过 1 MiB。用户给出 `topo_file_path` 时，不用 `GetMainboardId` 选择默认文件，也不走标卡固定 fullmesh 模板。`is_server` 只在 `kDeviceAndHost`（`ub_ctp:host` 或裸 `ub_ctp`）里选择 H2D/D2H 的 remote EID 搜索策略。这条路径上如果 topo 数据里的 mainboard id 仍是 0，会再查一次 `GetMainboardId`，只用于这个判断，不回头改选 topo 文件。查询失败则本次 host 生成失败。device-only 不查。
+
+标卡（`0x68` / `0x6A` / `0x6C`）在默认路径上走固定模板。未显式请求 `pcie:device` 时不依赖磁盘上的 topo 文件。显式请求 `pcie:device` 时，空路径也必须成功解析默认 topo，否则整次生成失败，模板不会发出。`protocol_desc` 为空且默认 topo 缺失时所有产品形态都按尽力而为继续：普通形态继续 ScaleOut，跳过依赖 topo 的 UB CTP；标卡仍出模板，但没有 PCIE 边就不生成 PCIe。只有 `0x6C` 写出 3 条 device fullmesh。`0x68` 和 `0x6A` 暂不写 fullmesh，仍填写 `net_instance_id` 和 `server_id`。标卡不生成 `ub_ctp:host`，请求 host 时告警并保留 device 边。`server_id` 取本机物理网卡 IP。
+
+PCIe 由 V2 自动生成单独处理。`protocol_desc` 为空时，topo 里当前 NPU 有 `PCIE` 边就生成 `pcie:device`。显式列表只有包含 `pcie:device` 才生成。`pcie` 简写和 `pcie:host` 非法。PCIe 的 `comm_id` 是十进制物理号，没有 `npu:` 前缀。同实例选边在 HCCS 之后。PCIe 只支持 read，write 返回 `UNSUPPORTED` 且不拆链。
 
 总顺序在 `GenerateLocalCommRes` → `BuildLocalCommResResult`：
 
@@ -382,7 +389,7 @@ BuildNpuRootinfos
 CollectClosPgEids
 CollectForwardEdges          D2D、D2U
 kDeviceAndHost 才继续:
-  GenerateRouteDataViaDsmi   再解析一次同一份 topo
+  GenerateRouteDataFromTopo  使用上面已经解析的topo
   CollectRouteDependentEdges H2U、H2D、D2H
 FillLocalCommResOutput       version=1.3，CLOS net_instance_id
 ResolveLocalCommResServerId
@@ -436,7 +443,7 @@ ResolveLocalCommResServerId
 2. 当前物理号复用刚才 CLOS 已经加载的 URMA 列表。对端走 `TryLoadNpuUrmaDevices`，设备数查询失败只打 EVENT 并跳过该 NPU。
 3. `FillNpuMeshRootInfo`：丢掉 PG EID，留下 die 等于 mesh die、port 在 `0..8` 的 EID，key 为 `die/port`。die 为 -1 或一个口都对不上时 map 为空，该 NPU 不写入 rootinfo。
 
-**16卡fullmesh的rootinfo。** topo 里有 `topo_type=1DMESH`，并且没有任何 `topo_type=CLOS`，就走这条路径。判断只看 topo 内容，不看 mainboard id，也不看文件名。只使用当前 NPU 已经加载的 URMA，按 topo id 收集本端 mesh 口，不查询对端 URMA，也不因为 topo id 8–15 不在可见 NPU 里就跳过。同一个 `die/port` 对上两条不同的物理 EID 字符串返回 `FAILED`；同一条 EID 字符串出现两次可以。
+**16卡fullmesh的rootinfo。** 文件名是`atlas_850_2.json`时按16卡fullmesh处理，内容只有CLOS也一样。其余文件名只看内容：有`topo_type=1DMESH`且没有任何`topo_type=CLOS`才走这条路径。判断不看mainboard id。只使用当前 NPU 已经加载的 URMA，按 topo id 收集本端 mesh 口，不查询对端 URMA，也不因为 topo id 8–15 不在可见 NPU 里就跳过。同一个 `die/port` 对上两条不同的物理 EID 字符串返回 `FAILED`；同一条 EID 字符串出现两次可以。
 
 根信息因此是两张表，都挂在 `NpuRootInfo` 上：
 
@@ -447,7 +454,7 @@ ResolveLocalCommResServerId
 
 每条边的 `protocol` 都是 `ub_ctp`。`net_instance_id` 在最后统一写成 `superpod_<super_pod_id>`，来自 DCMI `SPOD_INFO`，按物理号转 logic id 查询。
 
-**D2D，`GenerateD2DEdges`，不依赖 route。** 有 `1DMESH` 且没有 `CLOS` 时走 16卡fullmesh，见本段末尾。其余 topo：当前号没有 rootinfo，或 `port_to_eid` 为空，则成功返回且没有 D2D。否则扫 topo：
+**D2D，`GenerateD2DEdges`，不依赖 route。** 文件名是`atlas_850_2.json`，或有`1DMESH`且没有`CLOS`时，走16卡fullmesh，见本段末尾。其余 topo：当前号没有 rootinfo，或 `port_to_eid` 为空，则成功返回且没有 D2D。否则扫 topo：
 
 1. 丢掉 `link_type != PEER2PEER` 或 `topo_type != 1DMESH` 的边。
 2. 当前物理号必须是 `local_a` 或 `local_b`，另一端是 peer。端口列表两边都非空且等长，否则失败。
@@ -459,7 +466,7 @@ ResolveLocalCommResServerId
 
 **D2U，`GenerateD2UEdges`，不依赖 route。** `plane_pg_0` 非空就出一条，`plane_pg_1` 非空再出一条。`placement=device`，`comm_id` 为对应 PG EID，`plane` 为字面量 `plane_pg_0` 或 `plane_pg_1`，`dst_eid` 为空。选边时算 PEER2NET。
 
-**route，仅 `kDeviceAndHost`。** Host 边（H2U、H2D、D2H）目前只覆盖 Server、Pod 标准形态。16卡fullmesh不在这套方案里。代码在 `kDeviceAndHost` 下仍会调用 `GenerateRouteDataViaDsmi`，并按物理号查 topo。这里不把它写成已经适配，也不写成会拒绝进入。标准形态下，`GenerateRouteDataViaDsmi` 用同一 topo 路径再解析一遍，再收集一次可见 NPU。然后：
+**route，仅 `kDeviceAndHost`。** Host 边（H2U、H2D、D2H）目前只覆盖 Server、Pod 标准形态。16卡fullmesh不在这套方案里。库内路径调用`GenerateRouteDataFromTopo`，直接使用`ParseTopoFile`已经解析好的topo，不再二次解析。`GenerateRouteDataViaDsmi`会按路径再解析同一份topo，目前只由`hixl_tool`的`host_route.cc`调用。标准形态下，route再收集一次可见NPU。16卡fullmesh仍不写成已经适配，也不写成会拒绝进入。然后：
 
 1. 执行 `urma_admin show`。按 UDMA 设备名分组。组内有 PG EID 的，记下“设备名 → PG EID”。一组都没有则失败。
 2. EID 数不少于 8 的组，从设备名抽出 `cXdY`，记下“CPU die → 该组 PG EID”，作为 host 8-port PG。抽不出来则跳过该组。所有组都取不到 host 8-port PG 时才失败。
@@ -475,7 +482,7 @@ ResolveLocalCommResServerId
 
 **D2H，`GenerateD2HEdges`。** 只保留 `device_id == 当前物理号` 的 entry。`placement=device`，`comm_id=remote_eid`，`dst_eid=local_eid`。相对 H2D，`comm_id` 和 `dst_eid` 对调。
 
-`kDeviceOnly` 到 D2D/D2U 为止，不调用 route，因此没有 H2U/H2D/D2H，`server_id` 也留空，除非用户 `LocalCommRes` JSON 里已经写了顶层 `server_id`。`kDeviceAndHost` 的 `server_id` 优先级是：用户 JSON 里的字符串、ACL `ACL_DEV_ATTR_SUPER_POD_SERVER_ID`（值不是 `65535`）、两个 host 8-port PG EID 用 `_` 拼接。最后一种要求 map 里恰好两个 EID。
+`kDeviceOnly` 到 D2D/D2U 为止，不调用 route，因此没有 H2U/H2D/D2H。非标卡的`server_id`留空，除非用户`LocalCommRes` JSON里已经写了顶层`server_id`。标卡（`0x68` / `0x6A` / `0x6C`）在device-only、以及不写fullmesh时，仍把`server_id`填成物理网卡IP。非标卡`kDeviceAndHost`的`server_id`优先级是：用户 JSON 里的字符串、ACL `ACL_DEV_ATTR_SUPER_POD_SERVER_ID`（值不是 `65535`）、两个 host 8-port PG EID 用 `_` 拼接。最后一种要求 map 里恰好两个 EID。标卡模板不走这条优先级。
 
 ### 4.4 Host RoCE 与 ubmem（进阶）
 
@@ -702,6 +709,7 @@ sequenceDiagram
                     else 进入 UB
                         alt topo_file_path 为空
                             V2->>V2: 按 mainboard id 在 driver/topo/950 选默认文件
+                            Note over V2: 标卡UB CTP走固定模板；protocol_desc为空时仍会读取默认topo判断PCIe边，文件缺失才按尽力而为跳过<br/>显式pcie:device时，文件缺失则整次生成失败
                         else 用户指定了 topo
                             V2->>V2: 使用该 JSON。须为不超过 1 MiB 的普通文件
                         end

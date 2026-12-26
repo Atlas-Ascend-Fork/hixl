@@ -21,6 +21,7 @@
 #ifndef CANN_HIXL_SRC_HIXL_ENGINE_HIXL_LOCAL_COMM_RES_TOOL_H
 #define CANN_HIXL_SRC_HIXL_ENGINE_HIXL_LOCAL_COMM_RES_TOOL_H
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
@@ -49,6 +50,8 @@ struct LocalCommRes {
   std::string net_instance_id;                // Network instance ID
   std::string server_id;                      // Server ID (host UB only; empty when unused)
   std::vector<EndpointConfig> endpoint_list;  // Endpoint list
+  // True when endpoint_list came from the standard-card template. Those edges are not filtered.
+  bool std_card_template = false;
 };
 
 // ============ Topology data ============
@@ -66,11 +69,25 @@ struct TopoLink {
   int32_t remote_b = -1;                   // Remote node B
   std::vector<std::string> local_a_ports;  // Local A ports (serial-port ids such as "die_id/port")
   std::vector<std::string> local_b_ports;  // Local B ports
+  std::vector<std::string> protocols;      // Edge protocols, for example UB_CTP or PCIE
+  bool local_a_present = false;            // local_a was present in the topo edge
+  bool local_b_present = false;            // local_b was present in the topo edge
 };
 
 struct TopoData {
   std::vector<TopoLink> links;
-  std::string path;  // Canonical path of the file that produced links
+  std::string path;            // Canonical path of the file that produced links. Empty means not parsed.
+  uint32_t mainboard_id = 0U;  // Filled by AutoGen after a successful parse. ParseTopoFile does not set it.
+  bool is_fm16 = false;        // True for atlas_850_2.json, or a topo that is 1DMESH and has no CLOS.
+};
+
+// One SPOD_INFO read supplies super_pod_type, server_index, and super_pod_id for a generation.
+struct Fm16SpodSnapshot {
+  bool loaded = false;
+  uint32_t logic_id = 0;
+  uint32_t super_pod_type = 0;
+  uint32_t server_index = 0;
+  uint32_t super_pod_id = 0;
 };
 
 // ============ Route data ============
@@ -150,6 +167,36 @@ Status GenerateLocalCommRes(int32_t phy_dev_id, const std::string &topo_path, Lo
                             const std::string &user_local_comm_res, LocalCommRes &local_comm_res);
 
 /**
+ * @brief Input for generating LocalCommRes from an already parsed topo.
+ */
+struct LocalCommResTopoInput {
+  int32_t phy_dev_id;
+  const TopoData &topo_data;
+  LocalCommResGenerateMode mode;
+  const std::string &user_local_comm_res;
+  Fm16SpodSnapshot snapshot;
+};
+
+/**
+ * @brief Generate LocalCommRes from a topo already parsed by the caller.
+ *        Does not open the topo file again. Uses topo_data.mainboard_id for the standard-card template.
+ *        A zero id means the caller supplied the topo file and did not select that template.
+ *        kDeviceAndHost then queries GetMainboardId only to set is_server.
+ *        Only 0x6c writes the fixed fullmesh. 0x68 and 0x6a write no fullmesh yet.
+ */
+Status GenerateLocalCommResFromTopo(const LocalCommResTopoInput &input, LocalCommRes &local_comm_res);
+
+constexpr uint32_t kMainboardIdCardNoMesh = 0x68U;
+constexpr uint32_t kMainboardIdCard2pMesh = 0x6aU;
+constexpr uint32_t kMainboardIdCard4pMesh = 0x6cU;
+
+/** @brief True for standard-card mainboard ids 0x68, 0x6a and 0x6c. */
+bool IsStdCardMainboard(uint32_t mainboard_id);
+
+/** @brief Log generated LocalCommRes endpoints. */
+void LogEndpointList(const std::vector<EndpointConfig> &endpoint_list);
+
+/**
  * @brief Internal helper: resolve the default topo path from mainboard_id
  *
  * Shared by GenerateLocalCommRes default-path overloads.
@@ -160,6 +207,20 @@ Status GenerateLocalCommRes(int32_t phy_dev_id, const std::string &topo_path, Lo
  * @return SUCCESS on success; GetMainboardId error or PARAM_INVALID on failure
  */
 Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_path);
+
+/**
+ * @brief Resolve default topo path and load the DCMI SPOD snapshot used for path selection.
+ * @param [in] phy_dev_id Physical device ID
+ * @param [out] topo_path Full path of the matched topo file in the default topo directory
+ * @param [out] snapshot SPOD info snapshot (loaded for mainboards that need super_pod_type)
+ * @return SUCCESS on success; GetMainboardId error or PARAM_INVALID on failure
+ */
+Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_path, Fm16SpodSnapshot &snapshot);
+
+/**
+ * @brief Load the DCMI SPOD snapshot once for FM16 generation.
+ */
+Status LoadFm16SpodSnapshot(int32_t phy_dev_id, Fm16SpodSnapshot &snapshot);
 
 /**
  * @brief Serialize LocalCommRes to a 2-space-indented JSON string

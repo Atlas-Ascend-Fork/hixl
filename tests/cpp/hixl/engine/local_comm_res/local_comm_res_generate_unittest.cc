@@ -155,6 +155,28 @@ Status GenerateDeviceOnlyFromTopoJson(const std::string &topo_json) {
   unlink(tmp_topo.c_str());
   return ret;
 }
+
+std::string CreateTempFm16Topo(const std::string &topo_json) {
+  char dir[] = "/tmp/hixl_fm16_topo_XXXXXX";
+  if (mkdtemp(dir) == nullptr) {
+    return "";
+  }
+  const std::string path = std::string(dir) + "/atlas_850_2.json";
+  std::ofstream out(path.c_str());
+  out << topo_json;
+  return path;
+}
+
+Status GenerateFm16DeviceOnlyFromTopoJson(const std::string &topo_json) {
+  std::string tmp_topo = CreateTempFm16Topo(topo_json);
+  if (tmp_topo.empty()) {
+    return FAILED;
+  }
+  LocalCommRes res;
+  Status ret = GenerateLocalCommRes(0, tmp_topo, LocalCommResGenerateMode::kDeviceOnly, res);
+  unlink(tmp_topo.c_str());
+  return ret;
+}
 }  // anonymous namespace
 
 class LocalCommResGenerateTest : public LocalCommResTestBase {};
@@ -814,7 +836,7 @@ TEST_F(LocalCommResGenerateTest, GenerateFm16ServerIndexOneEmitsMappedDst) {
     {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":15,"local_b":0,
      "local_a_ports":["0/2"],"local_b_ports":["0/2"]}
   ]})";
-  std::string tmp_topo = CreateTempFileWithContent("/tmp/topo_ut_XXXXXX", topo_json);
+  std::string tmp_topo = CreateTempFm16Topo(topo_json);
   ASSERT_FALSE(tmp_topo.empty());
   LocalCommRes res;
   Status ret = GenerateLocalCommRes(7, tmp_topo, LocalCommResGenerateMode::kDeviceOnly, res);
@@ -832,7 +854,7 @@ TEST_F(LocalCommResGenerateTest, GenerateFm16MapsFullmeshPortOnOtherDie) {
     {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":0,"local_b":1,
      "local_a_ports":["0/2","1/2"],"local_b_ports":["0/2","1/2"]}
   ]})";
-  std::string tmp_topo = CreateTempFileWithContent("/tmp/topo_ut_XXXXXX", topo_json);
+  std::string tmp_topo = CreateTempFm16Topo(topo_json);
   ASSERT_FALSE(tmp_topo.empty());
   LocalCommRes res;
   Status ret = GenerateLocalCommRes(0, tmp_topo, LocalCommResGenerateMode::kDeviceOnly, res);
@@ -856,7 +878,7 @@ TEST_F(LocalCommResGenerateTest, GenerateFm16ReadsSpodInfoOnce) {
     {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":0,"local_b":1,
      "local_a_ports":["0/2"],"local_b_ports":["0/2"]}
   ]})";
-  EXPECT_EQ(GenerateDeviceOnlyFromTopoJson(topo_json), SUCCESS);
+  EXPECT_EQ(GenerateFm16DeviceOnlyFromTopoJson(topo_json), SUCCESS);
   EXPECT_EQ(DcmiStubDeviceInfoCalls(), calls_before + 1);
 }
 
@@ -866,7 +888,7 @@ TEST_F(LocalCommResGenerateTest, GenerateFm16BadServerIndex) {
     {"net_layer":0,"link_type":"PEER2PEER","topo_type":"1DMESH","local_a":0,"local_b":1,
      "local_a_ports":["0/2"],"local_b_ports":["0/2"]}
   ]})";
-  EXPECT_EQ(GenerateDeviceOnlyFromTopoJson(topo_json), PARAM_INVALID);
+  EXPECT_EQ(GenerateFm16DeviceOnlyFromTopoJson(topo_json), PARAM_INVALID);
 }
 
 TEST_F(LocalCommResGenerateTest, MatchFm16SelectsBothMappedEnds) {

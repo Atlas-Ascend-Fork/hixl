@@ -256,13 +256,13 @@ options = {
 <a id="grc_protocol_desc"></a>
 
 - **protocol_desc**: Allowed communication protocols and communication device placements. Use `ub_ctp` for UB CTP in pure URMA mode; use `${protocol}:${placement}` for other configurations.
-  - Supported values: `"ub_ctp"`, `"ubmem"`, `"roce:device"`, `"hccs:device"`, `"ub_ctp:device"`, `"ub_ctp:host"`, `"uboe:device"`, `"ub_rtp:device"`, and `"roce:host"`.
+  - Supported values: `"ub_ctp"`, `"ubmem"`, `"pcie:device"`, `"roce:device"`, `"hccs:device"`, `"ub_ctp:device"`, `"ub_ctp:host"`, `"uboe:device"`, `"ub_rtp:device"`, and `"roce:host"`. PCIe must be written as `"pcie:device"`. Bare `"pcie"` and `pcie:host` are illegal. When `protocol_desc` is omitted, HIXL generates PCIe if the topo has a `PCIE` edge for the current NPU. A named list generates and keeps PCIe only when it contains `"pcie:device"`.
   - Filtering: When configured, filters both explicitly configured and automatically generated `endpoint_list` entries in `LocalCommRes` by this scope. Explicit `LocalCommRes` entries are not additionally filtered if this field is omitted.
   - Priority: When several values are configured, the writing order is the usage priority, and a value written earlier is preferred. `protocol:placement` matches the links of that protocol at that placement, and `"ubmem"` matches the ubmem link. `"ub_ctp"`, `"ub_ctp:device"`, and `"ub_ctp:host"` all match the UB CTP group; when `"ub_ctp:device"` is present, the dedicated Device-only UB CTP rule also takes the earliest position of the three and is tried before the UB CTP group (it takes part only when the UB CTP endpoints on both sides are all Device). Protocols not configured do not take part in selection; if no available rule matches, connection establishment fails. This order decides the preferred link and, when failover is enabled, the order in which backup links are tried. For example, `["roce:device", "hccs:device"]` prefers RoCE. The order applies only to the local side; the peer configuration does not affect the links used by transfers initiated by the local side. When the environment variable `HCCL_INTRA_ROCE_ENABLE=1` is set, this field is neither ordered nor validated during link selection.
-  - Built-in order: When this field is omitted or `protocol_desc` is empty, Device-only UB CTP is tried first within the same instance (only when the UB CTP endpoints on both sides are all Device), followed by `"ubmem"`, `ub_ctp`, `"hccs:device"`, `"uboe:device"`, `"ub_rtp:device"`, `"roce:device"`, and `"roce:host"`; across instances the order is `"uboe:device"`, `"ub_rtp:device"`, `"roce:device"`, and `"roce:host"`.
+  - Built-in order: When this field is omitted or `protocol_desc` is empty, Device-only UB CTP is tried first within the same instance (only when the UB CTP endpoints on both sides are all Device), followed by `"ubmem"`, `ub_ctp`, `"hccs:device"`, `"pcie:device"`, `"uboe:device"`, `"ub_rtp:device"`, `"roce:device"`, and `"roce:host"`; across instances the order is `"uboe:device"`, `"ub_rtp:device"`, `"roce:device"`, and `"roce:host"`. PCIe is not tried across instances.
   <!-- npu="950" id62 -->
   - Notes for Ascend 950PR&950DT products:
-    - If this field is omitted or `protocol_desc` is empty, HIXL attempts to generate the LocalCommRes resources required for `"ub_ctp:device"`, `"uboe:device"`, and `"ub_rtp:device"` without filtering the generated results.
+    - If this field is omitted or `protocol_desc` is empty, HIXL attempts to generate the LocalCommRes resources required for `"ub_ctp:device"`, `"uboe:device"`, and `"ub_rtp:device"` without filtering the generated results. A `PCIE` edge for the current NPU also generates `pcie:device` by default. `pcie:device` is produced by V2 auto generation and applies to Ascend 950PR&950DT. The V1 path on Atlas A2 and Atlas A3 does not generate PCIe endpoints. Configuring only `"pcie:device"` there can leave an empty list and fail initialization.
     - If only `"ub_ctp:device"` is configured, Device UB resources are generated automatically, and Host memory is mapped to Device addresses through UBMEM for transfer over Device UB connections. Configuring both `"ub_ctp:device"` and `"ub_ctp:host"` generates Device+Host UB resources and uses a pure URMA path; configuring `"ub_ctp"` is equivalent to this combination. Configuring only `"ub_ctp:host"` retains only the Host UB CTP Endpoint.
     - When `"roce:host"` is explicitly configured, the hixl engine generates the resources required for Host RoCE. Configure `nic_topo_path` to specify the affinity. Under certain conditions, if `nic_topo_path` is not configured, automatic selection uses the DCMI detection results. For details, see [nic_topo_path](#grc_nic_topo_path).
     - When `"ubmem"` is explicitly configured, a Device ubmem endpoint is generated automatically.
@@ -1201,6 +1201,7 @@ ret = engine.transfer_sync("127.0.0.1:16001", hixl.TransferOp.READ, op_descs, ti
 - **NOT\_CONNECTED**: No connection to the peer.
 - **TIMEOUT**: Transfer timed out.
 - **RESOURCE\_EXHAUSTED**: Resources exhausted.
+- **UNSUPPORTED**: The PCIe channel does not support this transfer direction. A write returns this code and leaves the channel up. A later read can still be submitted.
 - Other values: Failure.
 
 **Constraints**
@@ -1269,7 +1270,7 @@ ret, req_id = engine.transfer_async("127.0.0.1:16001", hixl.TransferOp.WRITE, op
 
 Returns a tuple **(ret, req\_id)**:
 
-- **ret**: Status code. **SUCCESS** indicates success; **NOT\_CONNECTED**, no peer connection; **RESOURCE\_EXHAUSTED**, exhausted resources; other values, failure.
+- **ret**: Status code. **SUCCESS** indicates success; **NOT\_CONNECTED**, no peer connection; **RESOURCE\_EXHAUSTED**, exhausted resources; **UNSUPPORTED**, the PCIe channel does not support this transfer direction and the channel stays up; other values, failure.
 - **req\_id**: Request handle (**int**) used to query transfer request status.
 
 **Constraints**

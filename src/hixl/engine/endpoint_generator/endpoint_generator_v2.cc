@@ -11,8 +11,10 @@
 #include "endpoint_generator_v2.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <iomanip>
+#include <iterator>
 #include <set>
 #include <sstream>
 #include <string>
@@ -27,6 +29,7 @@
 #include "endpoint_generator_base.h"
 #include "host_roce_endpoint_generator.h"
 #include "local_comm_res_generator_v1.h"
+#include "pcie_endpoint_generator.h"
 
 namespace hixl {
 namespace {
@@ -256,31 +259,73 @@ Status GenAutoScaleOutEndpoints(int32_t device_id, const std::vector<std::string
   return GenScaleOutByProtocolDesc(device_id, protocol_desc, endpoint_list);
 }
 
-Status ResolveUbCtpNeedAndMode(const std::vector<std::string> &protocol_desc, bool &ub_needed,
-                               LocalCommResGenerateMode &mode) {
-  ub_needed = false;
-  mode = LocalCommResGenerateMode::kDeviceOnly;
+struct ProtocolDescNeeds {
+  bool pcie = false;
+  bool ub_ctp = false;
+  LocalCommResGenerateMode ub_mode = LocalCommResGenerateMode::kDeviceOnly;
+};
+
+Status ResolveProtocolDescNeeds(const std::vector<std::string> &protocol_desc, ProtocolDescNeeds &needs) {
   if (protocol_desc.empty()) {
-    ub_needed = true;
+    needs.pcie = true;
+    needs.ub_ctp = true;
     return SUCCESS;
   }
   std::set<std::string> desc_set;
   HIXL_CHK_STATUS_RET(EndpointGeneratorBase::ParseProtocolDesc(protocol_desc, desc_set), "ParseProtocolDesc failed");
+  needs.pcie = desc_set.count(EndpointGeneratorBase::BuildProtocolDescKey(kProtocolPcie, kPlacementDevice)) > 0U;
   const std::string device_key = EndpointGeneratorBase::BuildProtocolDescKey(kProtocolUbCtp, kPlacementDevice);
   const std::string host_key = EndpointGeneratorBase::BuildProtocolDescKey(kProtocolUbCtp, kPlacementHost);
-  ub_needed = desc_set.count(device_key) > 0 || desc_set.count(host_key) > 0;
-  if (desc_set.count(host_key) > 0) {
-    mode = LocalCommResGenerateMode::kDeviceAndHost;
+  needs.ub_ctp = desc_set.count(device_key) > 0U || desc_set.count(host_key) > 0U;
+  if (desc_set.count(host_key) > 0U) {
+    needs.ub_mode = LocalCommResGenerateMode::kDeviceAndHost;
   }
   return SUCCESS;
 }
 
-struct UbCtpAppendInput {
-  int32_t phy_dev_id;
-  const std::string &topo_path;
-  const std::vector<std::string> &protocol_desc;
-  const std::string &user_local_comm_res;
-};
+// Best effort applies only when the caller did not supply a topo file.
+// GetMainboardId is only used to choose that default file. A caller-supplied path skips the query,
+// and a failed parse of that path fails the caller even when protocol_desc is empty.
+Status LoadAutoGenDeviceTopo(int32_t phy_id, const std::string &explicit_path, bool best_effort, TopoData &topo_data,
+                             Fm16SpodSnapshot &snapshot) {
+  topo_data = TopoData{};
+  snapshot = Fm16SpodSnapshot{};
+  std::string resolved = explicit_path;
+  Status ret = SUCCESS;
+  if (resolved.empty()) {
+    ret = ResolveDefaultLocalCommResPaths(phy_id, resolved, snapshot);
+  }
+  if (ret == SUCCESS) {
+    ret = ParseTopoFile(resolved, topo_data);
+  }
+  if (ret == SUCCESS) {
+    if (explicit_path.empty()) {
+      HIXL_CHK_STATUS_RET(GetMainboardId(phy_id, topo_data.mainboard_id),
+                          "[EndpointGeneratorV2] GetMainboardId failed, phy_id=%d", phy_id);
+    }
+    if (topo_data.is_fm16 && !snapshot.loaded) {
+      HIXL_CHK_STATUS_RET(LoadFm16SpodSnapshot(phy_id, snapshot),
+                          "[EndpointGeneratorV2] failed to load FM16 SPOD snapshot, phy_id=%d", phy_id);
+    }
+    return SUCCESS;
+  }
+  topo_data = TopoData{};
+  snapshot = Fm16SpodSnapshot{};
+  if (best_effort) {
+    HIXL_EVENT("[EndpointGeneratorV2] device topo is unavailable, continue auto generation, phy_id=%d, path=%s", phy_id,
+               resolved.c_str());
+    return SUCCESS;
+  }
+  HIXL_LOGE(ret, "[EndpointGeneratorV2] device topo parse failed, phy_id=%d, path=%s", phy_id, resolved.c_str());
+  return ret;
+}
+
+void MergeLocalCommRes(LocalCommRes &local_comm_res, std::vector<EndpointConfig> &endpoint_list) {
+  for (auto &ep : local_comm_res.endpoint_list) {
+    ep.server_id = local_comm_res.server_id;
+    endpoint_list.emplace_back(std::move(ep));
+  }
+}
 
 // Append a device ubmem endpoint when protocol_desc requests ubmem.
 // comm_id is the physical device id. net_instance_id always comes from the local SuperPoD, the
@@ -310,28 +355,106 @@ Status AppendRequestedUbMemEndpoint(int32_t user_dev_id, int32_t phy_id, const s
   return SUCCESS;
 }
 
-// Generate ub_ctp endpoints on demand and merge them into endpoint_list.
-Status AppendUbCtpEndpoints(const UbCtpAppendInput &input, std::vector<EndpointConfig> &endpoint_list) {
-  bool ub_needed = false;
-  LocalCommResGenerateMode ub_mode = LocalCommResGenerateMode::kDeviceOnly;
-  HIXL_CHK_STATUS_RET(ResolveUbCtpNeedAndMode(input.protocol_desc, ub_needed, ub_mode),
-                      "ResolveUbCtpNeedAndMode failed");
-  if (!ub_needed) {
+struct UbCtpAppendInput {
+  int32_t phy_id;
+  const TopoData &topo_data;
+  const ProtocolDescNeeds &needs;
+  const std::string &user_local_comm_res;
+  const Fm16SpodSnapshot &snapshot;
+  bool user_provided_topo;
+};
+
+// Generate ub_ctp from a parsed topo. With no user topo, a standard card still gets its fixed mesh.
+// A user-supplied topo is not replaced by another GetMainboardId query.
+Status AppendUbCtpEndpoints(const UbCtpAppendInput &input, std::vector<EndpointConfig> &endpoint_list,
+                            size_t &std_card_begin, size_t &std_card_count) {
+  if (!input.needs.ub_ctp) {
     return SUCCESS;
   }
   LocalCommRes ub_res;
-  if (input.topo_path.empty()) {
-    HIXL_CHK_STATUS_RET(GenerateLocalCommRes(input.phy_dev_id, ub_mode, input.user_local_comm_res, ub_res),
-                        "GenerateLocalCommRes failed");
+  if (input.topo_data.path.empty()) {
+    if (input.user_provided_topo) {
+      HIXL_EVENT("[EndpointGeneratorV2] skip ub_ctp, user topo is unavailable, phy_id=%d", input.phy_id);
+      return SUCCESS;
+    }
+    uint32_t mainboard_id = 0U;
+    HIXL_CHK_STATUS_RET(GetMainboardId(input.phy_id, mainboard_id),
+                        "[EndpointGeneratorV2] GetMainboardId failed, phy_id=%d", input.phy_id);
+    if (!IsStdCardMainboard(mainboard_id)) {
+      HIXL_EVENT("[EndpointGeneratorV2] skip ub_ctp, device topo is unavailable, phy_id=%d", input.phy_id);
+      return SUCCESS;
+    }
+    HIXL_CHK_STATUS_RET(GenerateLocalCommRes(input.phy_id, input.needs.ub_mode, input.user_local_comm_res, ub_res),
+                        "[EndpointGeneratorV2] standard card UB CTP generation failed, phy_id=%d", input.phy_id);
   } else {
-    HIXL_CHK_STATUS_RET(
-        GenerateLocalCommRes(input.phy_dev_id, input.topo_path, ub_mode, input.user_local_comm_res, ub_res),
-        "GenerateLocalCommRes failed");
+    LocalCommResTopoInput topo_input{input.phy_id, input.topo_data, input.needs.ub_mode, input.user_local_comm_res,
+                                     input.snapshot};
+    HIXL_CHK_STATUS_RET(GenerateLocalCommResFromTopo(topo_input, ub_res),
+                        "[EndpointGeneratorV2] UB CTP generation from topo failed, phy_id=%d", input.phy_id);
   }
-  for (auto &ep : ub_res.endpoint_list) {
-    ep.server_id = ub_res.server_id;
-    endpoint_list.emplace_back(std::move(ep));
+  const bool preserve = ub_res.std_card_template;
+  const size_t added = ub_res.endpoint_list.size();
+  const size_t begin = endpoint_list.size();
+  MergeLocalCommRes(ub_res, endpoint_list);
+  if (preserve && added > 0U) {
+    std_card_begin = begin;
+    std_card_count = added;
   }
+  return SUCCESS;
+}
+
+Status LoadDeviceTopoIfNeeded(int32_t phy_id, const std::string &topo_path,
+                              const std::vector<std::string> &protocol_desc, const ProtocolDescNeeds &needs,
+                              TopoData &topo_data, Fm16SpodSnapshot &snapshot) {
+  if (!needs.pcie && !needs.ub_ctp) {
+    return SUCCESS;
+  }
+  // The mainboard id only selects the default topo file. A user path does not need the query,
+  // and a failed query stops generation instead of continuing without a topo.
+  // An explicit path is never best effort: illegal JSON must fail Initialize.
+  bool best_effort = false;
+  if (topo_path.empty()) {
+    best_effort = protocol_desc.empty();
+    uint32_t mainboard_id = 0U;
+    HIXL_CHK_STATUS_RET(GetMainboardId(phy_id, mainboard_id), "[EndpointGeneratorV2] GetMainboardId failed, phy_id=%d",
+                        phy_id);
+    if (IsStdCardMainboard(mainboard_id) && !needs.pcie) {
+      best_effort = true;
+    }
+  }
+  return LoadAutoGenDeviceTopo(phy_id, topo_path, best_effort, topo_data, snapshot);
+}
+
+void AppendMovedEndpoints(std::vector<EndpointConfig> &dst, std::vector<EndpointConfig> &src) {
+  dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+}
+
+// Standard-card template edges stay even when protocol_desc asks for ub_ctp:host. Other endpoints
+// are still filtered. An empty remainder is allowed because the template is put back.
+Status FilterAutoGenEndpoints(const std::vector<std::string> &protocol_desc, std::vector<EndpointConfig> &endpoint_list,
+                              size_t preserve_begin, size_t preserve_count) {
+  if (preserve_count == 0U || protocol_desc.empty()) {
+    return EndpointGeneratorBase::FilterEndpointsByProtocolDescList(protocol_desc, endpoint_list);
+  }
+  const size_t preserve_end = preserve_begin + preserve_count;
+  HIXL_CHK_BOOL_RET_STATUS(preserve_end <= endpoint_list.size(), FAILED,
+                           "[EndpointGeneratorV2] standard card endpoint range is invalid, begin=%zu, count=%zu, "
+                           "size=%zu, valid range is begin+count<=size",
+                           preserve_begin, preserve_count, endpoint_list.size());
+  const auto mesh_begin = endpoint_list.begin() + static_cast<std::ptrdiff_t>(preserve_begin);
+  const auto mesh_end = endpoint_list.begin() + static_cast<std::ptrdiff_t>(preserve_end);
+  std::vector<EndpointConfig> prefix(endpoint_list.begin(), mesh_begin);
+  std::vector<EndpointConfig> mesh(mesh_begin, mesh_end);
+  std::vector<EndpointConfig> suffix(mesh_end, endpoint_list.end());
+  HIXL_CHK_STATUS_RET(EndpointGeneratorBase::FilterEndpointsByProtocolDescList(protocol_desc, prefix, true),
+                      "[EndpointGeneratorV2] filter auto-generated prefix endpoints failed");
+  HIXL_CHK_STATUS_RET(EndpointGeneratorBase::FilterEndpointsByProtocolDescList(protocol_desc, suffix, true),
+                      "[EndpointGeneratorV2] filter auto-generated suffix endpoints failed");
+  endpoint_list.clear();
+  endpoint_list.reserve(prefix.size() + mesh.size() + suffix.size());
+  AppendMovedEndpoints(endpoint_list, prefix);
+  AppendMovedEndpoints(endpoint_list, mesh);
+  AppendMovedEndpoints(endpoint_list, suffix);
   return SUCCESS;
 }
 
@@ -356,19 +479,34 @@ Status EndpointGeneratorV2::AutoGen(const HixlOptions &options, const std::strin
   std::vector<std::string> protocol_desc = options.GetProtocolDesc();
   const std::string topo_path = options.TopoFilePath().value_or("");
   const std::string user_local_comm_res = options.LocalCommRes().value_or("");
-  UbCtpAppendInput ub_input{phy_id, topo_path, protocol_desc, user_local_comm_res};
-  // Empty protocol_desc is handled inside each call: ScaleOut follows InterconType, UB CTP generates device edges.
+  ProtocolDescNeeds needs;
+  HIXL_CHK_STATUS_RET(ResolveProtocolDescNeeds(protocol_desc, needs),
+                      "[EndpointGeneratorV2] failed to resolve protocol_desc needs");
+  TopoData topo_data;
+  Fm16SpodSnapshot snapshot;
+  HIXL_CHK_STATUS_RET(LoadDeviceTopoIfNeeded(phy_id, topo_path, protocol_desc, needs, topo_data, snapshot),
+                      "[EndpointGeneratorV2] device topo parse failed, phy_id=%d", phy_id);
+  // ScaleOut does not use the device topo. A default-scene topo miss still reaches it.
   HIXL_CHK_STATUS_RET(GenAutoScaleOutEndpoints(device_id, protocol_desc, endpoint_list),
                       "[EndpointGeneratorV2] ScaleOut generation failed");
-  HIXL_CHK_STATUS_RET(AppendUbCtpEndpoints(ub_input, endpoint_list), "[EndpointGeneratorV2] UB CTP generation failed");
+  size_t std_card_begin = 0U;
+  size_t std_card_count = 0U;
+  UbCtpAppendInput ub_input{phy_id, topo_data, needs, user_local_comm_res, snapshot, !topo_path.empty()};
+  HIXL_CHK_STATUS_RET(AppendUbCtpEndpoints(ub_input, endpoint_list, std_card_begin, std_card_count),
+                      "[EndpointGeneratorV2] UB CTP generation failed");
+  // Empty protocol_desc sets needs.pcie. A named list generates PCIe only for pcie:device.
+  if (needs.pcie) {
+    HIXL_CHK_STATUS_RET(PcieEndpointGenerator::GeneratePcieEndpoints(phy_id, topo_data, endpoint_list),
+                        "[EndpointGeneratorV2] PCIe generation failed");
+  }
   if (options.HasProtocolDesc(kRoceHostProtocolDesc)) {
     HIXL_CHK_STATUS_RET(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list),
                         "[EndpointGeneratorV2] Host RoCE generation failed");
   }
   HIXL_CHK_STATUS_RET(AppendRequestedUbMemEndpoint(device_id, phy_id, protocol_desc, endpoint_list),
                       "[EndpointGeneratorV2] ubmem endpoint generation failed");
-  HIXL_CHK_STATUS_RET(EndpointGeneratorBase::FilterEndpointsByProtocolDescList(protocol_desc, endpoint_list),
-                      "FilterEndpointsByProtocolDescList failed");
+  HIXL_CHK_STATUS_RET(FilterAutoGenEndpoints(protocol_desc, endpoint_list, std_card_begin, std_card_count),
+                      "[EndpointGeneratorV2] FilterAutoGenEndpoints failed");
   return SUCCESS;
 }
 

@@ -295,8 +295,8 @@ Status HixlClient::TransferSync(const std::vector<TransferOpDesc> &op_descs, Tra
   HIXL_DISMISSABLE_GUARD(dump_guard,
                          [this]() { client_transport_->Dump("transfer sync failed", DumpLogLevel::ERROR); });
   Status ret = client_transport_->TransferSync(op_descs, operation, timeout_ms);
-  if ((ret == SUCCESS) || (ret == RESOURCE_EXHAUSTED)) {
-    // A full pool is a result the caller handles by retrying; the link is fine and there is nothing to dump.
+  if ((ret == SUCCESS) || IsCallerTransferResult(ret)) {
+    // A full pool or an unsupported direction leaves the link up, so there is nothing to dump.
     HIXL_DISMISS_GUARD(dump_guard);
   } else {
     CheckAliveAndLog("transfer sync");
@@ -325,8 +325,8 @@ Status HixlClient::TransferAsync(const std::vector<TransferOpDesc> &op_descs, Tr
   Status ret = client_transport_->TransferAsync(op_descs, operation, record->backend_req);
   if (ret != SUCCESS) {
     request_manager_.Remove(id);
-    if (ret == RESOURCE_EXHAUSTED) {
-      // The pool of the link is full and the caller retries once in-flight transfers complete; the link is fine.
+    if (IsCallerTransferResult(ret)) {
+      // A full pool or an unsupported direction leaves the link up.
       HIXL_DISMISS_GUARD(dump_guard);
       return ret;
     }

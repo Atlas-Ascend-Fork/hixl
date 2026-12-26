@@ -58,6 +58,8 @@ constexpr MatchRule kSameInstanceRules[] = {
      "same-instance prefers ub group"},
     {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolHccs, kPlacementDevice, CommType::COMM_TYPE_HCCS,
      "same-instance falls back to device hccs"},
+    {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolPcie, kPlacementDevice, CommType::COMM_TYPE_PCIE,
+     "same-instance falls back to device pcie"},
     {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolUboe, kPlacementDevice, CommType::COMM_TYPE_UBOE,
      "same-instance falls back to device uboe"},
     {MatchRuleType::SINGLE, TransportKind::DIRECT, kProtocolUbRtp, kPlacementDevice, CommType::COMM_TYPE_UBG,
@@ -234,7 +236,7 @@ const char *EndpointMatcher::TransportKindToString(TransportKind type) {
 
 namespace {
 bool NpuLocalIdsMatch(const MatchKey &stored, const MatchKey &query) {
-  if (stored.local_id < 0 || query.local_id < 0) {
+  if (stored.local_id < 0 || query.local_id < 0 || stored.server_id != query.server_id) {
     return false;
   }
   return stored.dst_eid == FormatNpuDstEid(query.local_id) && query.own_dst_eid == FormatNpuDstEid(stored.local_id);
@@ -260,7 +262,8 @@ void EndpointMatcher::BuildMatchMap(const std::vector<EndpointConfig> &endpoints
                                     std::map<MatchKey, EndpointConfig> &out) {
   for (const auto &ep : endpoints) {
     if (IsUbProtocol(ep.protocol)) {
-      out[{ep.dst_eid, ep.plane, ep.placement, ep.device_info.local_id, std::string{}}] = ep;
+      MatchKey key{ep.dst_eid, ep.plane, ep.placement, ep.device_info.local_id, std::string{}, ep.server_id};
+      out[key] = ep;
     }
   }
 }
@@ -287,8 +290,14 @@ Status EndpointMatcher::TryMatchSingle(const std::vector<EndpointConfig> &local,
     return endpoint.protocol == protocol && endpoint.placement == placement;
   };
   auto local_it = std::find_if(local.begin(), local.end(), is_matched);
-  auto remote_it = std::find_if(remote.begin(), remote.end(), is_matched);
-  if (local_it != local.end() && remote_it != remote.end()) {
+  if (local_it == local.end()) {
+    return FAILED;
+  }
+  auto remote_it =
+      std::find_if(remote.begin(), remote.end(), [&is_matched, &local_it, &protocol](const EndpointConfig &ep) {
+        return is_matched(ep) && (protocol != kProtocolPcie || ep.server_id == local_it->server_id);
+      });
+  if (remote_it != remote.end()) {
     pairs.push_back({*local_it, *remote_it, type});
     return SUCCESS;
   }
@@ -302,7 +311,7 @@ Status EndpointMatcher::TryMatchUb(const EndpointConfig &local, const std::map<M
     return SUCCESS;
   }
   for (const auto &placement : {kPlacementDevice, kPlacementHost}) {
-    MatchKey key{local.comm_id, local.plane, placement, local.device_info.local_id, local.dst_eid};
+    MatchKey key{local.comm_id, local.plane, placement, local.device_info.local_id, local.dst_eid, local.server_id};
     auto it = FindMatchingKey(peers, key);
     if (it != peers.end()) {
       CommType type = ParseCommType(local.placement, it->second.placement);
@@ -356,7 +365,7 @@ void EndpointMatcher::MatchD2D(const std::vector<EndpointConfig> &local,
   });
   const char *selected = "NONE";
   for (const auto &ep : candidates) {
-    const MatchKey query{ep.comm_id, ep.plane, kPlacementDevice, ep.device_info.local_id, ep.dst_eid};
+    MatchKey query{ep.comm_id, ep.plane, kPlacementDevice, ep.device_info.local_id, ep.dst_eid, ep.server_id};
     const auto it = FindMatchingKey(peers, query);
     if (it != peers.end()) {
       pairs.push_back({ep, it->second, CommType::COMM_TYPE_UB_D2D});

@@ -57,7 +57,7 @@ inline bool operator==(const EndpointDesc &lhs, const EndpointDesc &rhs) {
   if (lhs.protocol != rhs.protocol) {
     return false;
   }
-  if (lhs.protocol == COMM_PROTOCOL_HCCS) {
+  if (lhs.protocol == COMM_PROTOCOL_HCCS || lhs.protocol == COMM_PROTOCOL_PCIE) {
     return lhs.commAddr.id == rhs.commAddr.id;
   } else if (lhs.protocol == COMM_PROTOCOL_UB_MEM) {
     return lhs.loc.locType == rhs.loc.locType && lhs.commAddr.id == rhs.commAddr.id;

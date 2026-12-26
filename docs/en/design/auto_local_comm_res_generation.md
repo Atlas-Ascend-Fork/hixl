@@ -177,10 +177,10 @@ When the option key `EnableUseFabricMem` is `1` and `ubmem` was absent, the whol
 
 ### topo_file_path
 
-Set it with the `GlobalResourceConfig.topo_file_path` parameter. It lets the user choose the topo used by automatic generation. It serves only UB CTP automatic generation inside V2 AutoGen.
+Set it with the `GlobalResourceConfig.topo_file_path` parameter. It lets the user choose the topo used by automatic generation. In V2 AutoGen, UB CTP and PCIe share that one parsed topo.
 
-- Non-empty: use this JSON as the hardware topo. The automatic-generation path checks that it is a regular file no larger than 1 MiB. A manual `endpoint_list` skips the check, because that path does not read the topo.
-- Empty or omitted: `GenerateLocalCommRes` uses the physical device mainboard id and looks for the default topo under `/usr/local/Ascend/driver/topo/950/`. If it is not found, UB generation fails.
+- Non-empty: use this JSON as the hardware topo. The automatic-generation path checks that it is a regular file no larger than 1 MiB. Illegal JSON fails initialization. An explicit path is never best-effort. A manual `endpoint_list` skips the check, because that path does not read the topo.
+- Empty or omitted: select the default topo under `/usr/local/Ascend/driver/topo/950/` by the physical device mainboard id. When `protocol_desc` is empty, all product forms treat the default topo as best-effort: a missing or invalid file only logs and continues with ScaleOut, skipping the topo-dependent UB CTP (a standard card still emits its fixed fullmesh template) and PCIe. When `protocol_desc` is non-empty and needs UB CTP or `pcie:device`, a missing or invalid default topo fails initialization; the exception is a standard card that requests `ub_ctp` without `pcie:device`, which can still fall back to the fixed fullmesh template. A standard card (`0x68` / `0x6A` / `0x6C`) still emits its fixed fullmesh template when `protocol_desc` is empty, or when the list requests `ub_ctp` and does not contain `pcie:device`, even if the file is missing. An explicit `pcie:device` request must parse the `PCIE` edges in that default topo. A missing or invalid file fails the whole generation, and the fixed template is not emitted.
 
 `link_type` (`PEER2PEER` / `PEER2NET`) and `topo_type` (`1DMESH` / `CLOS`) in the topo decide which UB edges are generated. They are not the same field as `link_priority` below.
 
@@ -338,7 +338,7 @@ This path is `GenScaleOutByProtocolDesc`. There is no "skip on generation failur
 
 ### 4.3 UB CTP (advanced): `AppendUbCtpEndpoints` to `GenerateLocalCommRes`
 
-`ResolveUbCtpNeedAndMode` decides whether to enter this path, and whether host edges are required:
+`ResolveProtocolDescNeeds` decides whether to enter this path, and whether host edges are required:
 
 | protocol_desc | Enter | `LocalCommResGenerateMode` |
 | --- | --- | --- |
@@ -348,7 +348,7 @@ This path is `GenScaleOutByProtocolDesc`. There is no "skip on generation failur
 | Only `ub_ctp:device` | Yes | `kDeviceOnly` |
 | Non-empty, and none of `ub_ctp`, `ub_ctp:device`, or `ub_ctp:host` | No | — |
 
-This column is the generation mode of `GenerateLocalCommRes`, not the final `endpoint_list`. When only `ub_ctp:host` is written, `ResolveUbCtpNeedAndMode` sees the host value and sets `kDeviceAndHost`. `CollectForwardEdges` still emits device edges such as D2D and D2U first, then route, H2U, H2D, and D2H. `AppendUbCtpEndpoints` merges all of those edges into the list. `FilterEndpointsByProtocolDescList` then keeps only `ub_ctp:host`, and the device edges are dropped. Only bare `ub_ctp` checks, after filtering, that both device and host remain. `ub_ctp:host` does not do that check. If device-edge generation fails, the filter has not run yet and initialization has already failed.
+This column is the generation mode of `GenerateLocalCommRes`, not the final `endpoint_list`. When only `ub_ctp:host` is written, `ResolveProtocolDescNeeds` sees the host value and sets `kDeviceAndHost`. `CollectForwardEdges` still emits device edges such as D2D and D2U first, then route, H2U, H2D, and D2H. `AppendUbCtpEndpoints` merges all of those edges into the list. `FilterEndpointsByProtocolDescList` then keeps only `ub_ctp:host`, and the device edges are dropped. Only bare `ub_ctp` checks, after filtering, that both device and host remain. `ub_ctp:host` does not do that check. If device-edge generation fails, the filter has not run yet and initialization has already failed.
 
 `AppendUbCtpEndpoints` passes the physical id from `aclrtGetPhyDevIdByLogicDevId`, `topo_file_path` (an empty string when omitted), and the original user `LocalCommRes` text. When `topo_file_path` is empty, `ResolveDefaultLocalCommResPaths` uses the physical id to read the mainboard id. For mainboard ids `0x23`, `0x25`, `0x27`, `0x29`, and `0x2B`, it also reads `super_pod_type` from one DCMI `SPOD_INFO` query. It then selects a file by product form under `/usr/local/Ascend/driver/topo/950/`:
 
@@ -361,6 +361,9 @@ This column is the generation mode of `GenerateLocalCommRes`, not the final `end
 | `0x48` | `atlas_550EL_200.json` |
 | Server ids (odd values in `0x21`–`0x2B`, or even values in `0x40`–`0x42`) that do not match the next row | `atlas_850_1.json` |
 | `0x23` / `0x25` / `0x27` / `0x29` / `0x2B`, and `super_pod_type` is 3 | `atlas_850_2.json` |
+| `0x68` | `atlas_350_1.json` |
+| `0x6A` | `atlas_350_2.json` |
+| `0x6C` | `atlas_350_3.json` |
 | Other | Not found. UB generation fails |
 
 `0x21`, `0x40`, and `0x42` stay on `atlas_850_1.json` even when `super_pod_type` is 3. The five ids above stay on `atlas_850_1.json` when `super_pod_type` is not 3, including 0 and the two-argument lookup that passes only the mainboard id. If DCMI `GetDeviceInfo` fails on those five ids, the result is `FAILED`, with no fallback to `atlas_850_1.json`. A missing selected default file returns `PARAM_INVALID`. A missing `atlas_850_2.json` is not replaced by `atlas_850_1.json`.
@@ -369,9 +372,13 @@ The following differences from hcomm master `TopoGetFilePath` are unchanged and 
 
 - Server detection still includes `0x21`, `0x40`, and `0x42`. hcomm does not treat these ids as Server.
 - `0x05` still maps to `atlas_950_1.json`. hcomm has no such id.
-- `0x68`, `0x6A`, `0x6C` (`atlas_350_1.json`, `atlas_350_2.json`, `atlas_350_3.json`) and `0x33` (`atlas_650E.json`) are not mapped.
+- `0x33` (`atlas_650E.json`) is not mapped. `0x68`, `0x6A`, and `0x6C` are mapped in the table above.
 
-An explicit path is free of the product-form mapping, but it must still be a regular file no larger than 1 MiB. The mainboard id also sets `is_server`. That flag is later used only for the remote-EID search of H2D and D2H.
+An explicit path is free of the product-form mapping, but it must still be a regular file no larger than 1 MiB. A caller-supplied `topo_file_path` does not call `GetMainboardId` to choose the default file, and it does not use the standard-card fixed fullmesh template. `is_server` selects the H2D/D2H remote-EID search only in `kDeviceAndHost` (`ub_ctp:host` or bare `ub_ctp`). If the topo data still has mainboard id 0 on that path, `GetMainboardId` is queried once for this flag only. The query does not switch the topo file. A failed query fails that host generation. Device-only generation does not query.
+
+On the default path, a standard card (`0x68` / `0x6A` / `0x6C`) uses a fixed template. Without an explicit `pcie:device` request, that template does not need a topo file on disk. An explicit `pcie:device` request must parse the default topo even when the path is empty. A failure fails the whole generation and does not emit the template. An empty `protocol_desc` with a missing default topo stays best-effort for all product forms: a non-standard card continues with ScaleOut and skips the topo-dependent UB CTP, while a standard card still emits the template and omits PCIe because there is no PCIE edge. Only `0x6C` writes three device fullmesh edges. `0x68` and `0x6A` write no fullmesh yet, and still fill `net_instance_id` and `server_id`. A standard card does not emit `ub_ctp:host`. A host request logs a warning and keeps the device edges. `server_id` is the physical NIC address of this host.
+
+PCIe is generated by the V2 auto path. An empty `protocol_desc` emits `pcie:device` when the topo has a `PCIE` edge for the current NPU. A named list emits PCIe only when it contains `pcie:device`. Bare `pcie` and `pcie:host` are illegal. The PCIe `comm_id` is the decimal physical id, with no `npu:` prefix. Same-instance selection tries PCIe after HCCS. PCIe supports read only. A write returns `UNSUPPORTED` and leaves the link up.
 
 The overall order is `GenerateLocalCommRes`, then `BuildLocalCommResResult`:
 
@@ -382,7 +389,7 @@ BuildNpuRootinfos
 CollectClosPgEids
 CollectForwardEdges          D2D and D2U
 Continue only for kDeviceAndHost:
-  GenerateRouteDataViaDsmi   parse the same topo again
+  GenerateRouteDataFromTopo  use the topo already parsed above
   CollectRouteDependentEdges H2U, H2D, and D2H
 FillLocalCommResOutput       version=1.3, CLOS net_instance_id
 ResolveLocalCommResServerId
@@ -436,7 +443,7 @@ Later uses differ:
 2. The current physical id reuses the URMA list already loaded for CLOS. Peers use `TryLoadNpuUrmaDevices`. A device-count query failure logs an EVENT and skips that NPU.
 3. `FillNpuMeshRootInfo`: drop PG EIDs. Keep EIDs whose die equals the mesh die and whose port is in `0..8`. The key is `die/port`. When the die is -1, or no port matches, the map is empty and that NPU is not written into rootinfo.
 
-**16-card full-mesh rootinfo.** This path runs when the topo has `topo_type=1DMESH` and no `topo_type=CLOS`. The check uses only the topo contents. It does not use the mainboard id or the file name. It uses only the URMA devices already loaded for the current NPU, and it collects local mesh ports by topo id. It does not query the peer URMA devices, and it does not skip topo ids 8–15 because they are outside the visible NPU set. The same `die/port` matching two different physical EID strings returns `FAILED`. The same EID string twice is accepted.
+**16-card full-mesh rootinfo.** The file name `atlas_850_2.json` selects this path even when the file contains only CLOS. Any other file name uses the contents: the path runs when the topo has `topo_type=1DMESH` and no `topo_type=CLOS`. The check does not use the mainboard id. It uses only the URMA devices already loaded for the current NPU, and it collects local mesh ports by topo id. It does not query the peer URMA devices, and it does not skip topo ids 8–15 because they are outside the visible NPU set. The same `die/port` matching two different physical EID strings returns `FAILED`. The same EID string twice is accepted.
 
 Root information is therefore two tables, both hanging on `NpuRootInfo`:
 
@@ -447,7 +454,7 @@ Root information is therefore two tables, both hanging on `NpuRootInfo`:
 
 Every edge has `protocol` `ub_ctp`. `net_instance_id` is written at the end as `superpod_<super_pod_id>`. It comes from DCMI `SPOD_INFO`, queried after the physical id is converted to a logic id.
 
-**D2D, `GenerateD2DEdges`, does not depend on route.** A topo with `1DMESH` and no `CLOS` takes the 16-card full-mesh path at the end of this section. For every other topo, if the current id has no rootinfo, or `port_to_eid` is empty, the function returns success with no D2D. Otherwise it scans the topo:
+**D2D, `GenerateD2DEdges`, does not depend on route.** The file name `atlas_850_2.json`, or a topo with `1DMESH` and no `CLOS`, takes the 16-card full-mesh path at the end of this section. For every other topo, if the current id has no rootinfo, or `port_to_eid` is empty, the function returns success with no D2D. Otherwise it scans the topo:
 
 1. Drop edges whose `link_type` is not `PEER2PEER` or whose `topo_type` is not `1DMESH`.
 2. The current physical id must be `local_a` or `local_b`. The other end is the peer. Both port lists must be non-empty and of equal length. Otherwise the step fails.
@@ -459,7 +466,7 @@ Every edge has `protocol` `ub_ctp`. `net_instance_id` is written at the end as `
 
 **D2U, `GenerateD2UEdges`, does not depend on route.** If `plane_pg_0` is non-empty, emit one edge. If `plane_pg_1` is non-empty, emit another. `placement=device`. `comm_id` is the matching PG EID. `plane` is the literal `plane_pg_0` or `plane_pg_1`. `dst_eid` is empty. During selection, this edge means PEER2NET.
 
-**Route runs only for `kDeviceAndHost`.** Host edges (H2U, H2D, and D2H) currently cover only the standard Server and Pod forms. The 16-card full-mesh is outside that scheme. Under `kDeviceAndHost` the code still calls `GenerateRouteDataViaDsmi` and looks up the topo by physical id. This note does not describe that path as adapted, and it does not describe it as rejected. On a standard form, `GenerateRouteDataViaDsmi` parses the same topo path again, then collects the visible NPUs again. Then:
+**Route runs only for `kDeviceAndHost`.** Host edges (H2U, H2D, and D2H) currently cover only the standard Server and Pod forms. The 16-card full-mesh is outside that scheme. The library path calls `GenerateRouteDataFromTopo` on the topo already parsed by `ParseTopoFile`. It does not parse the file again. `GenerateRouteDataViaDsmi` still parses that path again, and `hixl_tool` `host_route.cc` is the caller. On a standard form, route then collects the visible NPUs again. This note does not describe the 16-card full-mesh host path as adapted, and it does not describe it as rejected. Then:
 
 1. Run `urma_admin show`. Group the output by UDMA device name. For a group that has a PG EID, record "device name to PG EID". If no group has one, the step fails.
 2. For a group whose EID count is at least 8, extract `cXdY` from the device name. Record "CPU die to that group's PG EID" as the host 8-port PG. If the name cannot be extracted, skip that group. The step fails only when no group provides a host 8-port PG.
@@ -475,7 +482,7 @@ Every edge has `protocol` `ub_ctp`. `net_instance_id` is written at the end as `
 
 **D2H, `GenerateD2HEdges`.** Keep only entries whose `device_id` equals the current physical id. `placement=device`, `comm_id=remote_eid`, and `dst_eid=local_eid`. Relative to H2D, `comm_id` and `dst_eid` are swapped.
 
-`kDeviceOnly` stops after D2D and D2U. It does not call route, so there is no H2U, H2D, or D2H. `server_id` also stays empty, unless the user `LocalCommRes` JSON already has a top-level `server_id`. For `kDeviceAndHost`, `server_id` uses this priority. First, use the string in the user JSON. Next, use ACL `ACL_DEV_ATTR_SUPER_POD_SERVER_ID` when the value is not `65535`. Last, join the two host 8-port PG EIDs with `_`. The last form requires exactly two EIDs in the map.
+`kDeviceOnly` stops after D2D and D2U. It does not call route, so there is no H2U, H2D, or D2H. For a non-standard card, `server_id` stays empty unless the user `LocalCommRes` JSON already has a top-level `server_id`. A standard card (`0x68` / `0x6A` / `0x6C`) still writes the physical NIC address into `server_id` for device-only generation and when no fullmesh is written. For `kDeviceAndHost` on a non-standard card, `server_id` uses this priority. First, use the string in the user JSON. Next, use ACL `ACL_DEV_ATTR_SUPER_POD_SERVER_ID` when the value is not `65535`. Last, join the two host 8-port PG EIDs with `_`. The last form requires exactly two EIDs in the map. The standard-card template does not use this priority.
 
 ### 4.4 Host RoCE and ubmem (advanced)
 
@@ -702,6 +709,7 @@ sequenceDiagram
                     else Enter UB
                         alt topo_file_path is empty
                             V2->>V2: Select the default file under driver/topo/950 by mainboard id
+                            Note over V2: A standard card UB CTP uses the fixed template; an empty protocol_desc still reads the default topo to detect PCIe edges, and a missing file is skipped best-effort<br/>An explicit pcie:device request fails the whole generation when the file is missing
                         else The user set a topo file
                             V2->>V2: Use that JSON. It must be a regular file no larger than 1 MiB
                         end

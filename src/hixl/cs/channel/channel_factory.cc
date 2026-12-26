@@ -44,9 +44,10 @@ ChannelPtr ChannelFactory::Create(Endpoint &local_endpoint) {
     case COMM_PROTOCOL_UBOE:
     case COMM_PROTOCOL_UBG:
       return MakeShared<UbDeviceChannel>(local_endpoint);
+    case COMM_PROTOCOL_PCIE:
+      return MakeShared<PcieDeviceChannel>(local_endpoint);
     case COMM_PROTOCOL_UB_MEM:
     case COMM_PROTOCOL_RESERVED:
-    case COMM_PROTOCOL_PCIE:
     case COMM_PROTOCOL_SIO:
     case COMM_PROTOCOL_HCCS_ONLY:
       break;

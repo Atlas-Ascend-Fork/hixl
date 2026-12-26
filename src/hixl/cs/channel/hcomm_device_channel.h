@@ -196,6 +196,20 @@ class HccsDeviceChannel : public HcommDeviceChannel {
   }
 };
 
+// PCIe device channel: PCIe uses the same numeric-ID direct device path as HCCS, so the kernel records
+// its own notify and no host-side notify address is resolved.
+class PcieDeviceChannel : public HcommDeviceChannel {
+ public:
+  explicit PcieDeviceChannel(Endpoint &local_endpoint) : HcommDeviceChannel(local_endpoint) {}
+  ~PcieDeviceChannel() override = default;
+
+ protected:
+  bool UseNotifyRecord() const override {
+    return true;
+  }
+  Status CheckTransferSupported(bool is_get) const override;
+};
+
 // RoCE device channel: registers the pool flag block when host exception callbacks are supported;
 // otherwise resolves notify addresses for the legacy completion path.
 class RoceDeviceChannel : public HcommDeviceChannel {

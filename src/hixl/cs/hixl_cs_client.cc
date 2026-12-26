@@ -322,8 +322,8 @@ Status HixlCSClient::BatchPutSync(const HixlOneSideOpDesc *desc_list, uint32_t l
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
   const Status ret = client_channel_->BatchPutSync(desc_list, list_num, timeout_ms);
-  if (ret == RESOURCE_EXHAUSTED) {
-    return ret;  // A full pool is an expected result the caller retries.
+  if (IsCallerTransferResult(ret)) {
+    return ret;  // A full pool or an unsupported direction is returned to the caller.
   }
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchPutSync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
@@ -336,8 +336,8 @@ Status HixlCSClient::BatchGetSync(const HixlOneSideOpDesc *desc_list, uint32_t l
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
   const Status ret = client_channel_->BatchGetSync(desc_list, list_num, timeout_ms);
-  if (ret == RESOURCE_EXHAUSTED) {
-    return ret;  // A full pool is an expected result the caller retries.
+  if (IsCallerTransferResult(ret)) {
+    return ret;  // A full pool or an unsupported direction is returned to the caller.
   }
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchGetSync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
@@ -350,8 +350,8 @@ Status HixlCSClient::BatchPutAsync(const HixlOneSideOpDesc *desc_list, uint32_t 
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
   const Status ret = client_channel_->BatchPutAsync(desc_list, list_num, query_handle);
-  if (ret == RESOURCE_EXHAUSTED) {
-    return ret;  // The pool is full; the caller retries.
+  if (IsCallerTransferResult(ret)) {
+    return ret;  // A full pool or an unsupported direction is returned to the caller.
   }
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchPutAsync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
@@ -364,8 +364,8 @@ Status HixlCSClient::BatchGetAsync(const HixlOneSideOpDesc *desc_list, uint32_t 
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(client_channel_);
   const Status ret = client_channel_->BatchGetAsync(desc_list, list_num, query_handle);
-  if (ret == RESOURCE_EXHAUSTED) {
-    return ret;  // The pool is full; the caller retries.
+  if (IsCallerTransferResult(ret)) {
+    return ret;  // A full pool or an unsupported direction is returned to the caller.
   }
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchGetAsync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),

@@ -537,23 +537,20 @@ TEST_F(HixlEngineTest, TestAutoConnectDoubleConnectReturnsAlreadyConnected) {
   engine2.Finalize();
 }
 
-// A full pool comes back to the caller as RESOURCE_EXHAUSTED and nothing else happens: the link stays up and
-// nothing is logged as an error, so the caller retries once in-flight transfers complete.
+// A full pool or an unsupported direction, such as a PCIe write, stays with the caller: the link stays up and
+// nothing is logged as an error. Any other failure tears the link down.
 TEST_F(HixlEngineTest, TransferAsyncKeepsTheLinkWhenThePoolIsExhausted) {
   CtrlMsgPlugin listener;  // declared first so it outlives the engine
   HixlEngine engine("127.0.0.1");
   CreateAndInitEngine(engine, options1);
   ASSERT_TRUE(StartLoopbackListener(listener));
   const uint16_t free_port = RequireFreeLoopbackPort();
-  const std::string addr = "127.0.0.1:" + std::to_string(free_port);
-  const EngineMd baseline{kEngineMdVersion, "node-A", addr, {}};
+  const EngineMd baseline{kEngineMdVersion, "node-A", "127.0.0.1:" + std::to_string(free_port), {}};
   MockClientTransport *raw_transport = nullptr;
   const ClientPtr link = InjectLiveLink(engine, "node-A", listener, free_port, baseline,
                                         std::make_unique<MockClientTransport>(), raw_transport);
   ASSERT_NE(link, nullptr);
-  // With automatic connections a failed transfer tears its link down; an exhausted pool must not.
   engine.auto_connect_ = true;
-  raw_transport->transfer_async_ret = RESOURCE_EXHAUSTED;
   auto slog = std::make_shared<ErrorCountingSlogStub>();
   llm::SlogStub::SetInstance(slog);
 
@@ -562,16 +559,17 @@ TEST_F(HixlEngineTest, TransferAsyncKeepsTheLinkWhenThePoolIsExhausted) {
                             sizeof(payload)};
   const std::vector<TransferOpDesc> descs = {desc};
   TransferReq req = nullptr;
-  EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), RESOURCE_EXHAUSTED);
-  EXPECT_EQ(slog->error_count_, 0U);
-  EXPECT_EQ(raw_transport->disconnect_calls, 0U);
-  EXPECT_EQ(engine.client_manager_.GetClient("node-A"), link);
+  for (const Status caller_ret : {RESOURCE_EXHAUSTED, UNSUPPORTED}) {
+    raw_transport->transfer_async_ret = caller_ret;
+    EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), caller_ret);
+    EXPECT_EQ(engine.TransferSync(AscendString("node-A"), WRITE, descs, kTimeOut), caller_ret);
+    EXPECT_TRUE(slog->error_count_ == 0U && raw_transport->disconnect_calls == 0U);
+    EXPECT_EQ(engine.client_manager_.GetClient("node-A"), link);
+  }
 
-  // Any other failure still tears the link down and is reported as an error.
   raw_transport->transfer_async_ret = FAILED;
   EXPECT_EQ(engine.TransferAsync(AscendString("node-A"), WRITE, descs, TransferArgs{}, req), FAILED);
-  EXPECT_GE(slog->error_count_, 1U);
-  EXPECT_EQ(engine.client_manager_.GetClient("node-A"), nullptr);
+  EXPECT_TRUE(slog->error_count_ >= 1U && engine.client_manager_.GetClient("node-A") == nullptr);
   llm::SlogStub::SetInstance(nullptr);
   engine.Finalize();
 }

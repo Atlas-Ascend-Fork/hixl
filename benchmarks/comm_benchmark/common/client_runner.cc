@@ -35,6 +35,7 @@ using hixl::Hixl;
 using hixl::MemDesc;
 using hixl::MemHandle;
 using hixl::MemType;
+using hixl::Status;
 using hixl::SUCCESS;
 using hixl::TransferArgs;
 using hixl::TransferOp;
@@ -42,6 +43,7 @@ using hixl::TransferOpDesc;
 using hixl::TransferReq;
 using hixl::TransferStatus;
 using hixl::UbMemAllocator;
+using hixl::UNSUPPORTED;
 
 namespace {
 
@@ -483,7 +485,7 @@ void FinishSyncBenchStep(const TransferBlockStepCtx &ctx, uint32_t block_size, u
   }
 }
 
-int32_t TransferOneBlockStep(Hixl &hixl_engine, const TransferBlockStepCtx &ctx) {
+int32_t TransferOneBlockStep(Hixl &hixl_engine, const TransferBlockStepCtx &ctx, Status expected) {
   const auto block_size = static_cast<uint32_t>(ctx.block_size_u);
   if (static_cast<uint64_t>(block_size) != ctx.block_size_u) {
     BENCH_LOGE("block size too large at step %u\n", ctx.step_index);
@@ -494,9 +496,14 @@ int32_t TransferOneBlockStep(Hixl &hixl_engine, const TransferBlockStepCtx &ctx)
   const auto start = std::chrono::steady_clock::now();
   const auto ret =
       hixl_engine.TransferSync(AscendString(ctx.remote_engine), ctx.transfer_op, descs, kTransferSyncTimeoutMs);
-  if (ret != SUCCESS) {
-    BENCH_LOGE("TransferSync failed, ret = %u, errmsg: %s\n", ret, RecentErrMsg());
+  if (ret != expected) {
+    BENCH_LOGE("TransferSync failed, ret = %u, expected = %u, errmsg: %s\n", ret, expected, RecentErrMsg());
     return -1;
+  }
+  if (expected != SUCCESS) {
+    BENCH_LOGI("TransferSync returned expected status %u at loop %u step %u, continue on the same link\n", expected,
+               ctx.loop + 1U, ctx.step_index);
+    return 0;
   }
   const auto time_cost =
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
@@ -666,6 +673,35 @@ struct StepSyncContext {
   CountingBarrier *local = nullptr;
 };
 
+Status ExpectedWriteStatus(const BenchmarkConfig &cfg) {
+  return cfg.transport == "pcie" ? UNSUPPORTED : SUCCESS;
+}
+
+// Read, then write, then read again on the link already created by Connect.
+// PCIe write is expected to return UNSUPPORTED and must not stop the following read.
+int32_t RunReadWriteReadStep(Hixl &hixl_engine, TransferBlockStepCtx &ctx) {
+  ctx.transfer_op = TransferOp::READ;
+  ctx.verify_read = ctx.cfg->data_verify;
+  if (TransferOneBlockStep(hixl_engine, ctx, SUCCESS) != 0) {
+    return -1;
+  }
+  ctx.transfer_op = TransferOp::WRITE;
+  ctx.verify_read = false;
+  if (TransferOneBlockStep(hixl_engine, ctx, ExpectedWriteStatus(*ctx.cfg)) != 0) {
+    return -1;
+  }
+  ctx.transfer_op = TransferOp::READ;
+  ctx.verify_read = ctx.cfg->data_verify;
+  return TransferOneBlockStep(hixl_engine, ctx, SUCCESS);
+}
+
+TransferOp SelectStepOp(const BenchmarkConfig &cfg, uint32_t loop, size_t step) {
+  if (cfg.op == "mix") {
+    return ((loop + static_cast<uint32_t>(step)) % 2U == 0U) ? TransferOp::READ : TransferOp::WRITE;
+  }
+  return (cfg.op == "read") ? TransferOp::READ : TransferOp::WRITE;
+}
+
 int32_t SyncBeforeStep(StepSyncContext *sync) {
   if (sync == nullptr) {
     return 0;
@@ -681,12 +717,28 @@ int32_t SyncBeforeStep(StepSyncContext *sync) {
   return 0;
 }
 
+int32_t RunTransferStep(Hixl &hixl_engine, TransferBlockStepCtx &step_ctx, size_t step, StepSyncContext *step_sync) {
+  step_ctx.step_index = static_cast<uint32_t>(step);
+  step_ctx.block_size_u = step_ctx.cfg->block_sizes[step];
+  if (SyncBeforeStep(step_sync) != 0) {
+    return -1;
+  }
+  if (step_ctx.cfg->op == "read_write_read") {
+    return RunReadWriteReadStep(hixl_engine, step_ctx);
+  }
+  step_ctx.transfer_op = SelectStepOp(*step_ctx.cfg, step_ctx.loop, step);
+  if (step_ctx.cfg->use_async) {
+    return TransferOneBlockStepAsync(hixl_engine, step_ctx);
+  }
+  return TransferOneBlockStep(hixl_engine, step_ctx, SUCCESS);
+}
+
 int32_t RunTransfer(Hixl &hixl_engine, void *src_base, const char *remote_engine, uint64_t dst_addr,
                     const BenchmarkConfig &cfg, std::vector<TransferBenchRecord> *bench_records = nullptr,
                     BenchWorkerTag bench_worker_tag = BenchWorkerTag::kSingle, std::size_t bench_worker_index = 0,
                     StepSyncContext *step_sync = nullptr) {
   const uintptr_t base = reinterpret_cast<uintptr_t>(src_base);
-  const bool verify_read = cfg.data_verify && cfg.op == "read";
+  const bool verify_read = cfg.data_verify && (cfg.op == "read" || cfg.op == "read_write_read");
   const bool is_host = (cfg.initiator_memory_type == "host");
   std::vector<uint8_t> verify_scratch;
   if (verify_read) {
@@ -711,24 +763,8 @@ int32_t RunTransfer(Hixl &hixl_engine, void *src_base, const char *remote_engine
   for (uint32_t loop = 0; loop < cfg.loops; ++loop) {
     step_ctx.loop = loop;
     for (size_t i = 0; i < cfg.block_sizes.size(); ++i) {
-      step_ctx.step_index = static_cast<uint32_t>(i);
-      step_ctx.block_size_u = cfg.block_sizes[i];
-      if (cfg.op == "mix") {
-        step_ctx.transfer_op = ((loop + i) % 2U == 0U) ? TransferOp::READ : TransferOp::WRITE;
-      } else {
-        step_ctx.transfer_op = (cfg.op == "read") ? TransferOp::READ : TransferOp::WRITE;
-      }
-      int32_t step_ret = 0;
-      if (SyncBeforeStep(step_sync) != 0) {
+      if (RunTransferStep(hixl_engine, step_ctx, i, step_sync) != 0) {
         return -1;
-      }
-      if (cfg.use_async) {
-        step_ret = TransferOneBlockStepAsync(hixl_engine, step_ctx);
-      } else {
-        step_ret = TransferOneBlockStep(hixl_engine, step_ctx);
-      }
-      if (step_ret != 0) {
-        return step_ret;
       }
     }
   }

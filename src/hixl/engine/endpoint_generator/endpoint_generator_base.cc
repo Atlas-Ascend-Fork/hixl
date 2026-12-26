@@ -53,8 +53,8 @@ std::string EndpointGeneratorBase::BuildProtocolDescKey(const std::string &proto
 }
 
 bool EndpointGeneratorBase::IsSupportedProtocolDesc(const std::string &protocol, const std::string &placement) {
-  static const std::set<std::string> kSupportedProtocols = {kProtocolRoce, kProtocolHccs,  kProtocolUbCtp,
-                                                            kProtocolUboe, kProtocolUbRtp, kProtocolUbmem};
+  static const std::set<std::string> kSupportedProtocols = {
+      kProtocolRoce, kProtocolHccs, kProtocolUbCtp, kProtocolUboe, kProtocolUbRtp, kProtocolUbmem, kProtocolPcie};
   static const std::set<std::string> kSupportedPlacements = {kPlacementHost, kPlacementDevice};
   if (kSupportedProtocols.find(protocol) == kSupportedProtocols.end() ||
       kSupportedPlacements.find(placement) == kSupportedPlacements.end()) {
@@ -63,7 +63,8 @@ bool EndpointGeneratorBase::IsSupportedProtocolDesc(const std::string &protocol,
   if (protocol == kProtocolUbmem) {
     return false;
   }
-  if ((protocol == kProtocolUboe || protocol == kProtocolUbRtp) && placement != kPlacementDevice) {
+  if ((protocol == kProtocolUboe || protocol == kProtocolUbRtp || protocol == kProtocolPcie) &&
+      placement != kPlacementDevice) {
     return false;
   }
   return true;
@@ -96,8 +97,18 @@ Status EndpointGeneratorBase::ParseProtocolDesc(const std::vector<std::string> &
   return SUCCESS;
 }
 
+namespace {
+bool KeepFilteredEndpoint(const EndpointConfig &ep, const std::set<std::string> &desc_set) {
+  if (ep.protocol == kProtocolUbmem) {
+    return desc_set.count(kProtocolUbmem) > 0U;
+  }
+  return desc_set.count(EndpointGeneratorBase::BuildProtocolDescKey(ep.protocol, ep.placement)) > 0U;
+}
+}  // namespace
+
 Status EndpointGeneratorBase::FilterEndpointsByProtocolDescList(const std::vector<std::string> &protocol_desc,
-                                                                std::vector<EndpointConfig> &endpoint_list) {
+                                                                std::vector<EndpointConfig> &endpoint_list,
+                                                                bool allow_empty) {
   if (protocol_desc.empty()) {
     return SUCCESS;
   }
@@ -109,17 +120,22 @@ Status EndpointGeneratorBase::FilterEndpointsByProtocolDescList(const std::vecto
   std::vector<EndpointConfig> filtered;
   filtered.reserve(endpoint_list.size());
   for (auto &ep : endpoint_list) {
-    const bool keep = (ep.protocol == kProtocolUbmem)
-                          ? desc_set.count(kProtocolUbmem) > 0
-                          : desc_set.count(BuildProtocolDescKey(ep.protocol, ep.placement)) > 0;
+    const bool keep = KeepFilteredEndpoint(ep, desc_set);
     if (keep) {
       filtered.emplace_back(std::move(ep));
     }
   }
   endpoint_list = std::move(filtered);
-  HIXL_CHK_BOOL_RET_STATUS(!endpoint_list.empty(), PARAM_INVALID,
-                           "endpoint_list is empty after filtering by protocol_desc");
-  HIXL_CHK_STATUS_RET(ValidateFullUbCtpEndpoints(protocol_desc, endpoint_list), "ValidateFullUbCtpEndpoints failed");
+  if (endpoint_list.empty()) {
+    if (allow_empty) {
+      return SUCCESS;
+    }
+    HIXL_CHK_BOOL_RET_STATUS(false, PARAM_INVALID, "endpoint_list is empty after filtering by protocol_desc");
+  }
+  // A standard-card template supplies the device edges outside this list and does not support host.
+  if (!allow_empty) {
+    HIXL_CHK_STATUS_RET(ValidateFullUbCtpEndpoints(protocol_desc, endpoint_list), "ValidateFullUbCtpEndpoints failed");
+  }
   return SUCCESS;
 }
 

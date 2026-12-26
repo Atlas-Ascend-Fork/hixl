@@ -38,6 +38,12 @@ inline Status ConvertHcommErrorToStatus(HcclResult ret) {
   }
   return FAILED;
 }
+
+// A full transfer pool and a rejected direction, such as a PCIe write, go back to the caller.
+// They are not inner errors and must not tear the link down.
+inline bool IsCallerTransferResult(Status status) {
+  return status == RESOURCE_EXHAUSTED || status == UNSUPPORTED;
+}
 }  // namespace hixl
 
 // If expr is not SUCCESS, print the log and return the same value

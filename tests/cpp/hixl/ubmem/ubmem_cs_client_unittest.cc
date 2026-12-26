@@ -726,13 +726,10 @@ TEST_F(UbMemCsClientUt, DeviceLaunchMissingKernelReturnsUnsupported) {
   ASSERT_EQ(cli_.mem_store_.RecordMemory(false, local_buf, sizeof(local_buf)), SUCCESS);
 
   EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 1000U), UNSUPPORTED);
-  EXPECT_TRUE(cli_.client_channel_->transfer_failure_latched_);
-  EXPECT_EQ(cli_.client_channel_->transfer_failure_status_, UNSUPPORTED);
-  const auto lookup_count = acl_stub_->kernel_function_lookup_count_;
-  const auto submission_count = acl_stub_->submission_events_.size();
-  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 1000U), FAILED);
-  EXPECT_EQ(acl_stub_->kernel_function_lookup_count_, lookup_count);
-  EXPECT_EQ(acl_stub_->submission_events_.size(), submission_count);
+  EXPECT_FALSE(cli_.client_channel_->transfer_failure_latched_);
+  // The kernel is still missing, so the next call stays UNSUPPORTED. It must not become FAILED.
+  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 1000U), UNSUPPORTED);
+  EXPECT_FALSE(cli_.client_channel_->transfer_failure_latched_);
 }
 
 TEST_F(UbMemCsClientUt, DeviceLaunchRejectsEmptyDescBuf) {

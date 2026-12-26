@@ -96,7 +96,8 @@ enum class CommType : uint32_t {
   COMM_TYPE_HCCS = 5U,
   COMM_TYPE_UBOE = 6U,
   COMM_TYPE_UBG = 7U,
-  COMM_TYPE_UBMEM = 8U
+  COMM_TYPE_UBMEM = 8U,
+  COMM_TYPE_PCIE = 9U
 };
 
 inline const char *CommTypeToString(CommType type) {
@@ -119,6 +120,8 @@ inline const char *CommTypeToString(CommType type) {
       return "UB_RTP";
     case CommType::COMM_TYPE_UBMEM:
       return "UBMEM";
+    case CommType::COMM_TYPE_PCIE:
+      return "PCIE";
     default:
       return "UNKNOWN";
   }
@@ -127,6 +130,7 @@ class ProfStart;
 
 constexpr const char *kProtocolRoce = "roce";
 constexpr const char *kProtocolUbCtp = "ub_ctp";
+constexpr const char *kProtocolPcie = "pcie";
 constexpr const char *kProtocolHccs = "hccs";
 constexpr const char *kProtocolUboe = "uboe";
 constexpr const char *kProtocolUbRtp = "ub_rtp";

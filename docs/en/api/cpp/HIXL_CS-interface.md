@@ -26,6 +26,7 @@ static const uint32_t HIXL_PARAM_INVALID = 103900U;
 static const uint32_t HIXL_TIMEOUT = 103901U;
 static const uint32_t HIXL_FAILED = 503900U;
 static const uint32_t HIXL_RESOURCE_EXHAUSTED = 203900U;
+static const uint32_t HIXL_UNSUPPORTED = 103905U;
 ```
 
 The error codes are described below.
@@ -37,6 +38,7 @@ The error codes are described below.
 | HIXL_TIMEOUT | Processing timed out | No | Preserve the environment, obtain the Host/Device logs, and back them up. |
 | HIXL_FAILED | General failure | No | Preserve the environment, obtain the Host/Device logs, and back them up. |
 | HIXL_RESOURCE_EXHAUSTED | Resources exhausted (for example, the limit on transfer task slots, transfer descriptor pool resources—including strict-mode slots and completion flags—or concurrent TLS handshakes has been reached) | Yes | Use HixlCSClientQueryCompleteStatus to check in-flight transfer task status and release task slots and descriptor pool resources before retrying. If TLS handshakes are limited, reduce connection establishment concurrency. |
+| HIXL_UNSUPPORTED | The channel does not support this transfer direction. PCIe supports read only, and a write returns this code | Yes | Submit a read on the same link. This code does not put the client into the failed state. |
 
 ## Handle Types
 
@@ -632,12 +634,14 @@ HixlStatus HixlCSClientBatchPutAsync(HixlClientHandle client_handle,
 - **HIXL_SUCCESS**: Task submitted (not necessarily completed).
 - **HIXL_PARAM_INVALID**: Invalid parameter.
 - **HIXL_RESOURCE_EXHAUSTED**: Concurrent task resources exhausted. Call **HixlCSClientQueryCompleteStatus** to release completed tasks, then retry.
+- **HIXL_UNSUPPORTED**: The PCIe channel does not support write. The client does not enter the failed state, and a later read can still be submitted.
 - Other values: Submission failed.
 
 **Constraints**
 
 - Up to 4K concurrent transfer tasks may await completion queries (this is not the per-submission **list_num** limit). Query task statuses promptly through **HixlCSClientQueryCompleteStatus** after submission to release resources.
 - If any batch transfer returns `HIXL_FAILED` or `HIXL_TIMEOUT`, the client enters a failed state, and subsequent batch transfer APIs return `HIXL_FAILED` immediately. Recreate the client to continue.
+- `HIXL_UNSUPPORTED` and `HIXL_RESOURCE_EXHAUSTED` do not put the client into the failed state.
 
 ### HixlCSClientBatchGetAsync
 
@@ -704,12 +708,14 @@ HixlStatus HixlCSClientBatchPutSync(HixlClientHandle client_handle,
 - **HIXL_SUCCESS**: Entire batch completed.
 - **HIXL_PARAM_INVALID**: Invalid parameter, such as `list_num == 0`, invalid `desc_list`, or **NULL** `client_handle`.
 - **HIXL_TIMEOUT**: Not completed within `timeout_ms`.
+- **HIXL_UNSUPPORTED**: The PCIe channel does not support write. The client does not enter the failed state, and a later read can still be submitted.
 - Other values: Transfer or internal error (see logs and `HixlStatus` codes).
 
 **Constraints**
 
 - Establish a connection to the Server first (for example, through `HixlCSClientConnect`). Addresses in `desc_list` must be valid one-sided access addresses registered or obtained through APIs such as `HixlCSClientGetRemoteMem`.
 - As with asynchronous APIs, observe limits such as the maximum concurrent subtask count (see the asynchronous batch API descriptions).
+- `HIXL_UNSUPPORTED` and `HIXL_RESOURCE_EXHAUSTED` do not put the client into the failed state.
 
 ### HixlCSClientBatchGetSync
 
