@@ -27,6 +27,46 @@ log() {
   echo "===================================================================="
 }
 
+# acl.rt.set_device opens the device and runs TsdOpen. A cold NPU sinks AICPU
+# packages there, which can take longer than the first sample's 5s wait.
+# The driver bounds one package wait at 140s. 180s per card lets that finish
+# and still stops a hang from using the whole 30-minute smoke job.
+warmup_smoke_devices() {
+  log "warmup devices before samples: $*"
+  local device_id one rc=0
+  for device_id in "$@"; do
+    one=0
+    # python -u flushes through the tee pipe, so a slow open is visible.
+    timeout --kill-after=20s 180s python3 -u - "${device_id}" <<'PY' || one=$?
+import sys
+import acl
+
+def check(api_name, ret, device_id):
+    if ret not in (0, None):
+        raise SystemExit(
+            f"Call api:{api_name} failed, ret={ret}, device_id={device_id}")
+
+ret = acl.init()
+check("acl.init", ret, -1)
+for raw_id in sys.argv[1:]:
+    device_id = int(raw_id)
+    print(f"warmup device {device_id}: acl.rt.set_device")
+    check("acl.rt.set_device", acl.rt.set_device(device_id), device_id)
+    check("acl.rt.reset_device", acl.rt.reset_device(device_id), device_id)
+    print(f"warmup device {device_id} done")
+check("acl.finalize", acl.finalize(), -1)
+PY
+    if [ "${one}" -eq 124 ] || [ "${one}" -eq 137 ]; then
+      log "warmup device ${device_id} timed out (${one})"
+      rc=${one}
+    elif [ "${one}" -ne 0 ]; then
+      log "warmup device ${device_id} failed (${one})"
+      rc=${one}
+    fi
+  done
+  return "${rc}"
+}
+
 copy_log_dir() {
   local src="$1"
   local dest="$2"
@@ -113,7 +153,16 @@ bash ./*.run --install-path=/usr/local/Ascend --full --quiet --pylocal 2>&1 | te
 rm -rf /usr/local/Ascend/cann/opp/built-in/op_impl/aicpu/kernel/cann-hixl-compat.tar.gz
 mv /usr/local/cann-hixl-compat.tar.gz /usr/local/Ascend/cann/opp/built-in/op_impl/aicpu/kernel/
 export PATH=$PATH:/usr/local/Ascend/driver/tools
-source /usr/local/Ascend/cann/set_env.sh && cd ./examples && bash run_example.sh 0 1  2>&1 | tee -a ./run_test.log
+source /usr/local/Ascend/cann/set_env.sh
+# Run after cann-hixl-compat.tar.gz is restored. Warming up earlier sinks a
+# package the samples will not use. Warmup is best-effort: the samples do not
+# depend on pyacl, so a warmup failure must not skip run_example.sh.
+set +e
+warmup_smoke_devices 0 1 2>&1 | tee -a ./run_test.log
+status=${PIPESTATUS[0]}
+set -e
+[ "${status}" -eq 0 ] || log "warmup failed (${status}), continue to samples"
+cd ./examples && bash run_example.sh 0 1  2>&1 | tee -a ./run_test.log
 
 
 # ==============================

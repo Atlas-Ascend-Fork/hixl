@@ -356,7 +356,7 @@ stages:
           image: swr.cn-north-4.myhuaweicloud.com/pre_smoke/${{ jobs.JOB_image.outputs.PreSmoke_A5 }}
     pre:
     - type: auto
-    fail-fast: true
+    fail-fast: false
 post:
   jobs:
     job_post:
