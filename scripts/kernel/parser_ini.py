@@ -75,7 +75,7 @@ class IniParser(object):
 
         # config file section is op name, eg. "Add", "Cast"
         for op in cfg.sections():
-            self.aicpu_ops_info[op] = {}
+            definition = self.aicpu_ops_info.setdefault(op, {})
             # option in op is configuration for op, eg. opInfo.engine=DNN_VM_AICPU
             for opt in cfg.options(op):
                 if len(opt.split(".")) != 2:
@@ -85,12 +85,14 @@ class IniParser(object):
                     continue
                 # one opt_sec will include serval info, eg. opInfo: {"engine": xxx, "flagAsync": xxx, ...}
                 opt_sec, opt_subsec = opt.split(".")
-                if opt_sec not in self.aicpu_ops_info.get(op):
-                    self.aicpu_ops_info.get(op)[opt_sec] = {opt_subsec: cfg[op][opt]}
-                else:
-                    self.aicpu_ops_info.get(op)[opt_sec].update(
-                        {opt_subsec: cfg[op][opt]}
+                section = definition.setdefault(opt_sec, {})
+                value = cfg[op][opt]
+                if opt_subsec in section and section[opt_subsec] != value:
+                    raise ValueError(
+                        f"Conflicting value for {op}.{opt} in {ini_file}: "
+                        f"existing={section[opt_subsec]!r}, new={value!r}"
                     )
+                section[opt_subsec] = value
 
     def check_custom_op_info(self, op_name, op_info):
         """
@@ -317,7 +319,10 @@ def main():
         ini_file_paths.append("tf_kernel.ini")
 
     ini_parser = IniParser()
-    ini_parser.parse(ini_file_paths, outfile_path, custom=args.custom)
+    try:
+        ini_parser.parse(ini_file_paths, outfile_path, custom=args.custom)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _classify_paths(paths):
