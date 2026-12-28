@@ -24,6 +24,7 @@
 #include "common/optional_aclrt_context.h"
 #include "common/scope_guard.h"
 #include "common/thread_pool.h"
+#include "engine/session/transfer_request_manager.h"
 #include "engine/transport/client_transport_config_helper.h"
 
 namespace hixl {
@@ -672,6 +673,8 @@ Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_de
                                         TransferReq &req) {
   std::map<CommType, std::vector<TransferOpDesc>> table;
   HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table));
+  HIXL_CHK_BOOL_RET_STATUS(!table.empty(), PARAM_INVALID,
+                           "[UbClientTransport] SubmitAsync failed, no sub request submitted");
   if (lazy_mode_) {
     std::vector<CommType> needed_types;
     for (const auto &pair : table) {
@@ -682,6 +685,10 @@ Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_de
 
   // 异步提交+记账与 GetTransferStatus/ClearTransferStateLocked 共用 complete_handles_mutex_
   std::lock_guard<std::mutex> lock(complete_handles_mutex_);
+  // 提交前预分配 token，避免 ID 耗尽时已提交的底层子请求无法记账而泄漏
+  TransferReq token = nullptr;
+  HIXL_CHK_STATUS_RET(TransferRequestManager::AllocateId(token),
+                      "[UbClientTransport] failed to allocate async transfer request token");
   // 提交失败即返回错误：传输不重试，调用方按契约 disconnect 重建，
   // dispatcher 记账由 Finalize/Reset 清理
   SubReqList sub_reqs;
@@ -692,11 +699,8 @@ Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_de
                         "[UbClientTransport] async submit failed for type:%s", CommTypeToString(type));
     sub_reqs.push_back(sub);
   }
-  HIXL_CHK_BOOL_RET_STATUS(!sub_reqs.empty(), PARAM_INVALID,
-                           "[UbClientTransport] SubmitAsync failed, no sub request "
-                           "submitted");
-  req = sub_reqs[0].req;
-  async_workers_[req] = std::move(sub_reqs);
+  req = token;
+  async_workers_.emplace(req, std::move(sub_reqs));
   return SUCCESS;
 }
 

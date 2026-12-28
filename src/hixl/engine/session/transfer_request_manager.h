@@ -25,6 +25,9 @@ struct TransferRequest {
 // All accesses, including the lifetime of returned pointers, require HixlClient::mutex_.
 class TransferRequestManager {
  public:
+  // Allocates a globally unique, non-null opaque TransferReq token.
+  // The returned token must never be dereferenced; returns RESOURCE_EXHAUSTED if exhausted.
+  static Status AllocateId(TransferReq &req);
   Status Add(const TransferRequest &request, TransferReq &req);
   TransferRequest *Get(TransferReq req);
   void Remove(TransferReq req);
@@ -32,7 +35,6 @@ class TransferRequestManager {
   void Clear();
 
  private:
-  static Status AllocateId(TransferReq &req);
   // Shared by all clients; never reset on removal, Finalize or client reconstruction.
   static std::atomic<uintptr_t> next_id_;
   std::map<TransferReq, TransferRequest> requests_;

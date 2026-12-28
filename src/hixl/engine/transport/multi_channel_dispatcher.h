@@ -99,8 +99,9 @@ class MultiChannelDispatcher {
   Status SubmitSingleWorker(bool is_get, const std::vector<TransferOpDesc> &descs, uint32_t timeout_ms, SubmitMode mode,
                             TransferReq *req);
   Status SubmitWorkersToPool(const SubmitContext &ctx, std::vector<WorkerResult> &worker_results);
-  Status CollectAsyncWorkers(Status submit_ret, std::vector<WorkerResult> &worker_results, TransferReq *req);
-  Status RecordAsyncWorkers(TransferReq &req, std::vector<WorkerEntry> workers);
+  Status CollectAsyncWorkers(Status submit_ret, std::vector<WorkerResult> &worker_results, TransferReq *req,
+                             TransferReq token);
+  Status RecordAsyncWorkers(TransferReq &req, std::vector<WorkerEntry> workers, TransferReq token);
   void QueryWorkersStatus(std::vector<WorkerEntry> &workers, bool &any_waiting, bool &any_failed);
 
   std::vector<HixlClientHandle> handles_;

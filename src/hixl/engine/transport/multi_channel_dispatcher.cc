@@ -13,6 +13,7 @@
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
 #include "common/scope_guard.h"
+#include "engine/session/transfer_request_manager.h"
 
 namespace hixl {
 namespace {
@@ -70,13 +71,18 @@ Status MultiChannelDispatcher::Submit(const std::vector<TransferOpDesc> &descs, 
   }
   HIXL_LOGD("MultiChannelDispatcher multi_worker submit, mode:%s, desc_count:%zu, workers:%u, split_batch_size:%u",
             (mode == SubmitMode::SYNC) ? "sync" : "async", descs.size(), actual_n, split_batch_size_);
+  TransferReq token = nullptr;
+  if (mode == SubmitMode::ASYNC) {
+    HIXL_CHK_STATUS_RET(TransferRequestManager::AllocateId(token),
+                        "MultiChannelDispatcher failed to allocate async transfer request token");
+  }
   std::vector<WorkerResult> worker_results(actual_n);
   SubmitContext submit_ctx{&descs, actual_n, is_get, mode, timeout_ms};
   Status submit_ret = SubmitWorkersToPool(submit_ctx, worker_results);
   if (mode == SubmitMode::SYNC) {
     return submit_ret;
   }
-  return CollectAsyncWorkers(submit_ret, worker_results, req);
+  return CollectAsyncWorkers(submit_ret, worker_results, req, token);
 }
 
 Status MultiChannelDispatcher::SubmitSingleWorker(bool is_get, const std::vector<TransferOpDesc> &descs,
@@ -87,10 +93,14 @@ Status MultiChannelDispatcher::SubmitSingleWorker(bool is_get, const std::vector
   if (mode == SubmitMode::SYNC) {
     return WorkerBatchSyncCall(is_get, handles_.front(), ConvertDescs(descs), timeout_ms);
   }
+  TransferReq token = nullptr;
+  HIXL_CHK_STATUS_RET(TransferRequestManager::AllocateId(token),
+                      "MultiChannelDispatcher failed to allocate async transfer request token");
   CompleteHandle ch = nullptr;
   Status worker_ret = WorkerBatchAsyncCall(is_get, handles_.front(), ConvertDescs(descs), ch);
   HIXL_CHK_STATUS_RET(worker_ret, "MultiChannelDispatcher single worker async submit failed");
-  HIXL_CHK_STATUS_RET(RecordAsyncWorkers(*req, {{0U, ch}}), "MultiChannelDispatcher record single worker failed");
+  HIXL_CHK_STATUS_RET(RecordAsyncWorkers(*req, {{0U, ch}}, token),
+                      "MultiChannelDispatcher record single worker failed");
   return SUCCESS;
 }
 
@@ -121,7 +131,7 @@ Status MultiChannelDispatcher::SubmitWorkersToPool(const SubmitContext &ctx,
 }
 
 Status MultiChannelDispatcher::CollectAsyncWorkers(Status submit_ret, std::vector<WorkerResult> &worker_results,
-                                                   TransferReq *req) {
+                                                   TransferReq *req, TransferReq token) {
   // 提交失败后在途传输由调用方负责（既有内核约定），此处仅透传错误
   HIXL_CHK_STATUS_RET(submit_ret, "MultiChannelDispatcher async submit failed, worker_count:%zu",
                       worker_results.size());
@@ -130,22 +140,26 @@ Status MultiChannelDispatcher::CollectAsyncWorkers(Status submit_ret, std::vecto
   for (size_t i = 0U; i < worker_results.size(); ++i) {
     workers.push_back({i, worker_results[i].handle});
   }
-  HIXL_CHK_STATUS_RET(RecordAsyncWorkers(*req, std::move(workers)), "MultiChannelDispatcher record workers failed");
+  HIXL_CHK_STATUS_RET(RecordAsyncWorkers(*req, std::move(workers), token),
+                      "MultiChannelDispatcher record workers failed");
   return SUCCESS;
 }
 
-Status MultiChannelDispatcher::RecordAsyncWorkers(TransferReq &req, std::vector<WorkerEntry> workers) {
+Status MultiChannelDispatcher::RecordAsyncWorkers(TransferReq &req, std::vector<WorkerEntry> workers,
+                                                  TransferReq token) {
   bool has_nonempty = false;
   for (const auto &entry : workers) {
     if (entry.handle != nullptr) {
       has_nonempty = true;
-      req = static_cast<TransferReq>(entry.handle);
       break;
     }
   }
   HIXL_CHK_BOOL_RET_STATUS(has_nonempty, PARAM_INVALID,
                            "MultiChannelDispatcher all worker complete handles are null, reject recording");
-  async_workers_[req] = std::move(workers);
+  HIXL_CHK_BOOL_RET_STATUS(token != nullptr, PARAM_INVALID,
+                           "MultiChannelDispatcher preallocated async transfer request token is null");
+  req = token;
+  async_workers_.emplace(req, std::move(workers));
   return SUCCESS;
 }
 

@@ -11,12 +11,16 @@
 #include <memory>
 #include <vector>
 #include <map>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
 #define private public
+#include "engine/session/transfer_request_manager.h"
 #include "engine/transport/ub_multi_channel_transport.h"
 #undef private
 #include "engine/hixl_client/hixl_client_test_helpers.h"
@@ -260,10 +264,146 @@ TEST_F(UbMultiChannelTransportUTest, RecordAsyncWorkersAllNullRejected) {
   MultiChannelDispatcher dispatcher;
   dispatcher.handles_ = {reinterpret_cast<HixlClientHandle>(0x1000)};
   TransferReq req = reinterpret_cast<TransferReq>(0x7777);
+  TransferReq token = nullptr;
+  ASSERT_EQ(TransferRequestManager::AllocateId(token), SUCCESS);
   std::vector<MultiChannelDispatcher::WorkerEntry> entries(2U);
   entries[0].client_idx = 0U;
   entries[1].client_idx = 1U;
-  EXPECT_EQ(dispatcher.RecordAsyncWorkers(req, entries), PARAM_INVALID);
+  EXPECT_EQ(dispatcher.RecordAsyncWorkers(req, entries, token), PARAM_INVALID);
+  EXPECT_TRUE(dispatcher.async_workers_.empty());
+}
+
+TEST_F(UbMultiChannelTransportUTest, RecordAsyncWorkersReusedHandleDoesNotOverwriteInflightReq) {
+  MultiChannelDispatcher dispatcher;
+  dispatcher.handles_ = {reinterpret_cast<HixlClientHandle>(0x1000), reinterpret_cast<HixlClientHandle>(0x2000)};
+  CompleteHandle reused_handle = reinterpret_cast<CompleteHandle>(0x3001);
+  CompleteHandle req1_worker1 = reinterpret_cast<CompleteHandle>(0x3002);
+  CompleteHandle req2_worker1 = reinterpret_cast<CompleteHandle>(0x3003);
+
+  TransferReq token1 = nullptr;
+  ASSERT_EQ(TransferRequestManager::AllocateId(token1), SUCCESS);
+  TransferReq req1 = nullptr;
+  std::vector<MultiChannelDispatcher::WorkerEntry> entries1 = {{0U, reused_handle}, {1U, req1_worker1}};
+  ASSERT_EQ(dispatcher.RecordAsyncWorkers(req1, std::move(entries1), token1), SUCCESS);
+  ASSERT_NE(req1, nullptr);
+
+  TransferReq token2 = nullptr;
+  ASSERT_EQ(TransferRequestManager::AllocateId(token2), SUCCESS);
+  TransferReq req2 = nullptr;
+  std::vector<MultiChannelDispatcher::WorkerEntry> entries2 = {{0U, reused_handle}, {1U, req2_worker1}};
+  ASSERT_EQ(dispatcher.RecordAsyncWorkers(req2, std::move(entries2), token2), SUCCESS);
+  ASSERT_NE(req2, nullptr);
+
+  EXPECT_NE(req1, req2);
+  ASSERT_EQ(dispatcher.async_workers_.size(), 2U);
+  ASSERT_EQ(dispatcher.async_workers_.count(req1), 1U);
+  ASSERT_EQ(dispatcher.async_workers_.count(req2), 1U);
+  EXPECT_EQ(dispatcher.async_workers_.at(req1)[1].handle, req1_worker1);
+  EXPECT_EQ(dispatcher.async_workers_.at(req2)[1].handle, req2_worker1);
+}
+
+TEST_F(HixlClientUTest, UbClientTransportTransferAsyncReusedSubReqDoesNotOverwriteInflightReq) {
+  class ReusingSubReqUbTransport : public UbClientTransport {
+   public:
+    explicit ReusingSubReqUbTransport(std::map<CommType, HixlClientHandle> handles)
+        : UbClientTransport(std::move(handles)) {}
+
+   protected:
+    Status SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &, bool, uint32_t, bool,
+                              TransferReq &req) override {
+      if (type == CommType::COMM_TYPE_UB_D2D) {
+        req = reused_d2d_req_;
+      } else {
+        req = (h2h_calls_++ == 0U) ? h2h_req1_ : h2h_req2_;
+      }
+      return SUCCESS;
+    }
+
+   private:
+    TransferReq reused_d2d_req_{reinterpret_cast<TransferReq>(0x4001)};
+    TransferReq h2h_req1_{reinterpret_cast<TransferReq>(0x4002)};
+    TransferReq h2h_req2_{reinterpret_cast<TransferReq>(0x4003)};
+    size_t h2h_calls_{0U};
+  };
+
+  ReusingSubReqUbTransport transport({});
+  SetupUbTransportWithSegments(transport);
+  const std::vector<TransferOpDesc> descs = {{0x1000, 0x3000, 64U}, {0x5000, 0x7000, 64U}};
+
+  TransferReq req1 = nullptr;
+  ASSERT_EQ(transport.TransferAsync(descs, WRITE, req1), SUCCESS);
+  ASSERT_NE(req1, nullptr);
+
+  TransferReq req2 = nullptr;
+  ASSERT_EQ(transport.TransferAsync(descs, WRITE, req2), SUCCESS);
+  ASSERT_NE(req2, nullptr);
+
+  EXPECT_NE(req1, req2);
+  ASSERT_EQ(transport.async_workers_.size(), 2U);
+  EXPECT_EQ(transport.async_workers_.at(req1).size(), 2U);
+  EXPECT_EQ(transport.async_workers_.at(req2).size(), 2U);
+  EXPECT_NE(transport.async_workers_.at(req1)[1].req, transport.async_workers_.at(req2)[1].req);
+}
+
+namespace {
+class ScopedNextIdExhaustion {
+ public:
+  ScopedNextIdExhaustion() : saved_(TransferRequestManager::next_id_.load(std::memory_order_relaxed)) {
+    TransferRequestManager::next_id_.store(std::numeric_limits<uintptr_t>::max(), std::memory_order_relaxed);
+  }
+  ~ScopedNextIdExhaustion() {
+    TransferRequestManager::next_id_.store(saved_, std::memory_order_relaxed);
+  }
+
+ private:
+  uintptr_t saved_;
+};
+}  // namespace
+
+TEST_F(HixlClientUTest, UbClientTransportTransferAsyncAllocatesTokenBeforeSubmit) {
+  class CountingUbTransport : public UbClientTransport {
+   public:
+    explicit CountingUbTransport(std::map<CommType, HixlClientHandle> handles)
+        : UbClientTransport(std::move(handles)) {}
+    size_t submit_calls{0U};
+
+   protected:
+    Status SubmitDescsForType(CommType, const std::vector<TransferOpDesc> &, bool, uint32_t, bool,
+                              TransferReq &req) override {
+      ++submit_calls;
+      req = reinterpret_cast<TransferReq>(0x4100);
+      return SUCCESS;
+    }
+  };
+
+  ScopedNextIdExhaustion exhausted;
+  CountingUbTransport transport({});
+  SetupUbTransportWithSegments(transport);
+  const std::vector<TransferOpDesc> descs = {{0x1000, 0x3000, 64U}, {0x5000, 0x7000, 64U}};
+  TransferReq req = nullptr;
+  EXPECT_EQ(transport.TransferAsync(descs, WRITE, req), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(transport.submit_calls, 0U);
+  EXPECT_EQ(req, nullptr);
+  EXPECT_TRUE(transport.async_workers_.empty());
+}
+
+TEST_F(UbMultiChannelTransportUTest, MultiChannelDispatcherSubmitAsyncAllocatesTokenBeforeSubmit) {
+  ScopedNextIdExhaustion exhausted;
+  MultiChannelDispatcher dispatcher;
+  dispatcher.handles_ = {nullptr};
+  TransferReq req = nullptr;
+  const std::vector<TransferOpDesc> one_desc = {{0x1000, 0x2000, 64U}};
+  EXPECT_EQ(dispatcher.Submit(one_desc, false, 0U, MultiChannelDispatcher::SubmitMode::ASYNC, &req),
+            RESOURCE_EXHAUSTED);
+  EXPECT_EQ(req, nullptr);
+  EXPECT_TRUE(dispatcher.async_workers_.empty());
+
+  dispatcher.handles_ = {nullptr, nullptr};
+  dispatcher.split_batch_size_ = 1U;
+  const std::vector<TransferOpDesc> two_descs = {{0x1000, 0x2000, 64U}, {0x3000, 0x4000, 64U}};
+  EXPECT_EQ(dispatcher.Submit(two_descs, false, 0U, MultiChannelDispatcher::SubmitMode::ASYNC, &req),
+            RESOURCE_EXHAUSTED);
+  EXPECT_EQ(req, nullptr);
   EXPECT_TRUE(dispatcher.async_workers_.empty());
 }
 
