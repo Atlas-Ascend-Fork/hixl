@@ -258,6 +258,7 @@ def main():
             "cp", f"{args.container}:{workdir}/.", artifacts, check=False
         )
         if copy_result.returncode:
+            result = result or copy_result.returncode
             print(
                 "Could not copy artifacts; container work directory was retained.",
                 file=sys.stderr,
