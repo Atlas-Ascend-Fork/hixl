@@ -29,7 +29,7 @@ set(ADXL_CORE_TEST_FILES
 
 set(CHANNEL_POOL_TEST_FILES
         channel_pool_system_test.cc
-        channel_pool_unit_test.cc
+        channel_pool_unittest.cc
 )
 
 set(ADXL_STUB_SRC_FILES

@@ -56,7 +56,7 @@ set(HIXL_TEST_FILES
         cs/transfer_pool_unittest.cc
         cs/host_register_proxy_unittest.cc
         cs/msg_receiver_unittest.cc
-        engine/hixl_server_unittest.cpp
+        engine/hixl_server_unittest.cc
         engine/hixl_client_unittest.cc
         engine/hixl_client/hixl_client_endpoint_matcher_unittest.cc
         engine/hixl_client/hixl_client_transport_unittest.cc
