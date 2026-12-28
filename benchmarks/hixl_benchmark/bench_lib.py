@@ -627,14 +627,24 @@ class CoordClient:
         deadline = time.monotonic() + COORD_CONNECT_TIMEOUT_S
         last_error = None
         sock = None
-        while time.monotonic() < deadline:
-            try:
-                sock = socket.create_connection((host, port), timeout=5.0)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 break
+            try:
+                sock = socket.create_connection((host, port), timeout=min(5.0, remaining))
             except OSError as exc:
                 last_error = exc
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(0.5, remaining))
+                continue
+            # Name resolution and multiple address attempts can outlive the timeout.
+            if time.monotonic() >= deadline:
+                sock.close()
                 sock = None
-                time.sleep(0.5)
+                last_error = TimeoutError("coordination connection deadline exceeded")
+            break
         if sock is None:
             fail(
                 f"Call api:socket.create_connection failed, ret:{last_error}, "
