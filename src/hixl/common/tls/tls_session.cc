@@ -104,7 +104,8 @@ Status TlsSession::HandshakeStep(int (*handshake_fn)(SSL *), TlsHandshakeState &
   }
   const std::string error = OpensslErrorString();
   HIXL_CHK_BOOL_RET_STATUS(false, FAILED,
-                           "Call api:%s failed, ret:%d, ssl_err:%d, fd:%d, errno:%d, error_msg:%s, openssl_error:%s",
+                           "Call api:%s failed, ret:%d, ssl_err:%d, fd:%d, errno:%d, error_msg:%s, openssl_error:%s. "
+                           "Check: 1) tls_config is enabled on both ends; 2) certificates come from the same CA.",
                            handshake_fn == SSL_accept ? "SSL_accept" : "SSL_connect", rc, ssl_err, fd_, saved_errno,
                            ErrnoMessage(saved_errno), error.c_str());
 }
@@ -127,8 +128,10 @@ Status TlsSession::DoHandshake(int (*handshake_fn)(SSL *), int32_t timeout_ms) {
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     HIXL_CHK_BOOL_RET_STATUS(elapsed < static_cast<int64_t>(timeout_ms), TIMEOUT,
-                             "[TlsSession] Handshake timed out, api:%s, fd:%d, elapsed:%ld ms, timeout:%d ms", api, fd_,
-                             elapsed, timeout_ms);
+                             "[TlsSession] Handshake timed out, api:%s, fd:%d, elapsed:%ld ms, timeout:%d ms. This is "
+                             "control-plane TLS, not device TLS. Check: 1) tls_config is enabled on both ends; "
+                             "2) certificates come from the same CA.",
+                             api, fd_, elapsed, timeout_ms);
     const short events = state == TlsHandshakeState::kWantRead ? POLLIN : POLLOUT;
     const int32_t remain = timeout_ms - static_cast<int32_t>(elapsed);
     HIXL_CHK_STATUS_RET(PollFd(events, remain),
@@ -241,7 +244,8 @@ Status TlsSession::Recv(void *buf, size_t len, uint32_t timeout_ms) {
     auto remaining_ms = RemainingTimeoutMs(start, timeout_ms);
     HIXL_CHK_BOOL_RET_STATUS(remaining_ms > 0, TIMEOUT,
                              "Call api:SSL_read timed out, fd:%d, size:%zu bytes, remaining_size:%d bytes, "
-                             "elapsed:%ld ms, timeout:%u ms",
+                             "elapsed:%ld ms, timeout:%u ms. Check: 1) peer process is still alive; "
+                             "2) peer log for the first error.",
                              fd_, len, nbytes, static_cast<int64_t>(timeout_ms) - remaining_ms, timeout_ms);
     int rc = 0;
     int ssl_err = SSL_ERROR_NONE;

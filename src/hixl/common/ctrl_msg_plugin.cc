@@ -111,7 +111,8 @@ Status RecvPlain(int32_t fd, void *buf, size_t len, uint32_t timeout_ms) {
     if (remaining_ms <= 0) {
       HIXL_CHK_BOOL_RET_STATUS(false, TIMEOUT,
                                "Call api:read timed out, fd:%d, size:%zu bytes, remaining_size:%ld bytes, "
-                               "elapsed:%ld ms, timeout:%u ms",
+                               "elapsed:%ld ms, timeout:%u ms. Check: 1) peer process is still alive; "
+                               "2) peer log for the first error.",
                                fd, len, nbytes, elapsed_ms, timeout_ms);
     }
     struct pollfd pfd = {};
@@ -140,7 +141,7 @@ Status RecvPlain(int32_t fd, void *buf, size_t len, uint32_t timeout_ms) {
     } else if (rc <= 0) {
       HIXL_CHK_BOOL_RET_STATUS(false, FAILED,
                                "Call api:read failed, ret:%ld, fd:%d, remaining_size:%ld bytes, errno:%d, "
-                               "error_msg:%s",
+                               "error_msg:%s. Check: 1) peer process is still alive; 2) peer log for the first error.",
                                rc, fd, nbytes, saved_errno, strerror(saved_errno));
     }
     pos += rc;
@@ -263,11 +264,16 @@ Status CtrlMsgPlugin::ConnectSocket(const std::string &ip, uint32_t port, int32_
     }
     auto now = std::chrono::high_resolution_clock::now();
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start);
-    HIXL_CHK_BOOL_RET_STATUS(elapsed.count() < timeout, TIMEOUT, "connect to the peer %s:%u timed out, timeout:%d ms.",
+    HIXL_CHK_BOOL_RET_STATUS(elapsed.count() < timeout, TIMEOUT,
+                             "connect to the peer %s:%u timed out, timeout:%d ms. Check: 1) peer is listening on this "
+                             "port; 2) network to the peer is reachable; 3) firewall allows this port.",
                              ip.c_str(), port, timeout);
   }
   if (ret != SUCCESS) {
-    HIXL_LOGE(ret, "Failed to connect peer %s:%u, error msg:%s, errno:%d", ip.c_str(), port, strerror(err_no), err_no);
+    HIXL_LOGE(ret,
+              "Failed to connect peer %s:%u, error msg:%s, errno:%d. Check: 1) ip and port are correct; 2) peer is "
+              "listening on this port.",
+              ip.c_str(), port, strerror(err_no), err_no);
     return ret;
   }
   UpdateSocketAddresses();
@@ -368,7 +374,9 @@ Status CtrlMsgPlugin::ListenSocket(const std::string &ip, uint32_t listen_port, 
                            "Failed to set socket opt SO_REUSEADDR, socket_ret:%d, error msg:%s, errno:%d", socket_ret,
                            strerror(errno), errno);
   HIXL_CHK_BOOL_RET_STATUS(bind(fd, reinterpret_cast<sockaddr *>(&server_addr), addr_len) >= 0, FAILED,
-                           "Failed to bind port:%u, error msg:%s, errno:%d.", listen_port, strerror(errno), errno);
+                           "Failed to bind port:%u, error msg:%s, errno:%d. Check: 1) port is not in use; 2) ip exists "
+                           "on this host; 3) port is allowed in container.",
+                           listen_port, strerror(errno), errno);
   // Read back the kernel-assigned ephemeral port after bind.
   struct sockaddr_storage actual_addr;
   socklen_t actual_len = sizeof(actual_addr);

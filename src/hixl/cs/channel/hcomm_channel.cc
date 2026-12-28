@@ -92,7 +92,9 @@ Status HcommChannel::DoConnect(const ChannelDesc &channel_desc, uint32_t timeout
   std::string channel_name;
   HIXL_CHK_STATUS_RET(BuildChannelDesc(channel_desc, ch_desc, channel_name), "[Channel] BuildChannelDesc failed");
   HIXL_CHK_HCCL_RET(HcommProxy::ChannelCreate(ep_handle, engine, &ch_desc, kSingleChannel, &channel_handle_),
-                    "[Channel] ChannelCreate failed, local=[%s], remote=[%s], type=%d, index=%" PRIu64,
+                    "[Channel] ChannelCreate failed, local=[%s], remote=[%s], type=%d, index=%" PRIu64
+                    ". Check: "
+                    "1) protocol is supported on this chip; 2) HCCL log for the first error.",
                     EndpointToString(local_endpoint_.GetEndpoint()).c_str(),
                     EndpointToString(channel_desc.remote_endpoint).c_str(),
                     static_cast<int32_t>(channel_desc.channel_type), channel_desc.channel_index);
@@ -242,10 +244,14 @@ Status HcommChannel::WaitChannelConnected(uint32_t timeout_ms) const {
       return SUCCESS;
     }
     HIXL_CHK_BOOL_RET_STATUS(status == kChannelConnectingStatus, FAILED,
-                             "Wait channel connected failed, handle:%lu, status:%d", handle, status);
+                             "Wait channel connected failed, handle:%lu, status:%d. Check: 1) peer log for the first "
+                             "error; 2) HCCL log for the first error.",
+                             handle, status);
     HIXL_CHK_BOOL_RET_STATUS(std::chrono::steady_clock::now() < deadline, TIMEOUT,
-                             "Wait channel connected timed out, handle:%lu, status:%d, timeout:%u ms", handle, status,
-                             timeout_ms);
+                             "Wait channel connected timed out, handle:%lu, status:%d, timeout:%u ms. Check: "
+                             "1) both ends start connecting within the timeout; 2) TLS switch is the same on both "
+                             "ends; 3) device link between both ends is up; 4) peer log for the first error.",
+                             handle, status, timeout_ms);
     std::this_thread::sleep_for(kChannelStatusPollInterval);
   }
 }

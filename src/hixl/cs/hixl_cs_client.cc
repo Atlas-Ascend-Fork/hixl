@@ -695,7 +695,9 @@ Status HixlCSClient::ImportRemoteMem(std::vector<HixlMemDesc> &desc_list, CommMe
   HIXL_CHK_STATUS_RET(ClearRemoteMemInfo(), "[HixlClient] ClearRemoteMemInfo before ImportRemoteMem failed");
   if (*list_num == 0U) {
     HIXL_CHK_BOOL_RET_STATUS(local_endpoint_ == nullptr || !local_endpoint_->Capabilities().requires_device_trans_flag,
-                             PARAM_INVALID, "[HixlClient] Endpoint requires the peer HBM read-after-write flag");
+                             PARAM_INVALID,
+                             "[HixlClient] Endpoint requires the peer HBM read-after-write flag. Check: 1) peer "
+                             "registered device memory before Connect.");
     HIXL_LOGI("[HixlClient] Remote mem list is empty, nothing to import.");
     return SUCCESS;
   }
@@ -715,7 +717,9 @@ Status HixlCSClient::ImportRemoteMem(std::vector<HixlMemDesc> &desc_list, CommMe
     trans_flag = trans_flag_it->second;
   }
   if (require_device_flag && (trans_flag.addr == nullptr || trans_flag.type != COMM_MEM_TYPE_DEVICE)) {
-    HIXL_LOGE(PARAM_INVALID, "[HixlClient] Endpoint requires the peer HBM read-after-write flag");
+    HIXL_LOGE(PARAM_INVALID,
+              "[HixlClient] Endpoint requires the peer HBM read-after-write flag. Check: 1) peer "
+              "registered device memory before Connect.");
     rollback_import();
     return PARAM_INVALID;
   }

@@ -473,7 +473,9 @@ Status EndpointMatcher::TryMatchByPriority(const std::vector<EndpointConfig> &lo
     }
   }
   LogEndpointMatchFailure(local, remote, cross_instance);
-  HIXL_LOGE(PARAM_INVALID, "Failed to find matched endpoints");
+  HIXL_LOGE(PARAM_INVALID,
+            "Failed to find matched endpoints. Check: 1) both ends use the same protocol; "
+            "2) device ip is configured on both ends.");
   return PARAM_INVALID;
 }
 
@@ -566,7 +568,9 @@ Status EndpointMatcher::MatchRoutePlans(const std::vector<EndpointConfig> &local
   }
   if (plans.empty()) {
     LogEndpointMatchFailure(local, remote, cross_instance);
-    HIXL_LOGE(PARAM_INVALID, "Failed to find matched endpoints");
+    HIXL_LOGE(PARAM_INVALID,
+              "Failed to find matched endpoints. Check: 1) both ends use the same protocol; "
+              "2) device ip is configured on both ends.");
     return PARAM_INVALID;
   }
   HIXL_EVENT("EndpointMatcher route plans:%zu", plans.size());

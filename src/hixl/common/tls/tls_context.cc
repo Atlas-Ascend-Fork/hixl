@@ -108,7 +108,8 @@ Status TlsContext::LoadCertAndKey(SSL_CTX *ctx) const {
   const int cert_ret = SSL_CTX_use_certificate_chain_file(ctx, config_.cert_file.c_str());
   const std::string cert_error = cert_ret == 1 ? "" : OpensslErrorString();
   HIXL_CHK_BOOL_RET_STATUS(cert_ret == 1, FAILED,
-                           "Call api:SSL_CTX_use_certificate_chain_file failed, ret:%d, path:%s, openssl_error:%s",
+                           "Call api:SSL_CTX_use_certificate_chain_file failed, ret:%d, path:%s, openssl_error:%s. "
+                           "Check: 1) cert_file is readable and is a valid certificate chain.",
                            cert_ret, config_.cert_file.c_str(), cert_error.c_str());
   BIO *bio = CreateKeyBio(config_.key_pem);
   HIXL_CHK_BOOL_RET_STATUS(bio != nullptr, FAILED, "[TlsContext] Failed to create BIO for key_pem");
@@ -117,7 +118,8 @@ Status TlsContext::LoadCertAndKey(SSL_CTX *ctx) const {
   EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, nullptr, NoPassphrase, nullptr);
   const std::string key_error = pkey != nullptr ? "" : OpensslErrorString();
   HIXL_CHK_BOOL_RET_STATUS(pkey != nullptr, FAILED,
-                           "Call api:PEM_read_bio_PrivateKey failed, field:key_pem, openssl_error:%s",
+                           "Call api:PEM_read_bio_PrivateKey failed, field:key_pem, openssl_error:%s. "
+                           "Check: 1) key_pem is a valid PEM private key.",
                            key_error.c_str());
   const int key_ret = SSL_CTX_use_PrivateKey(ctx, pkey);
   EVP_PKEY_free(pkey);
@@ -127,8 +129,9 @@ Status TlsContext::LoadCertAndKey(SSL_CTX *ctx) const {
   const int check_ret = SSL_CTX_check_private_key(ctx);
   const std::string check_error = check_ret == 1 ? "" : OpensslErrorString();
   HIXL_CHK_BOOL_RET_STATUS(check_ret == 1, FAILED,
-                           "Call api:SSL_CTX_check_private_key failed, ret:%d, openssl_error:%s", check_ret,
-                           check_error.c_str());
+                           "Call api:SSL_CTX_check_private_key failed, ret:%d, openssl_error:%s. "
+                           "Check: 1) key_pem matches the certificate.",
+                           check_ret, check_error.c_str());
   return SUCCESS;
 }
 
@@ -136,8 +139,9 @@ Status TlsContext::ApplyVerifyAndCiphers(SSL_CTX *ctx) const {
   const int ca_ret = SSL_CTX_load_verify_locations(ctx, config_.ca_file.c_str(), nullptr);
   const std::string ca_error = ca_ret == 1 ? "" : OpensslErrorString();
   HIXL_CHK_BOOL_RET_STATUS(ca_ret == 1, FAILED,
-                           "Call api:SSL_CTX_load_verify_locations failed, ret:%d, path:%s, openssl_error:%s", ca_ret,
-                           config_.ca_file.c_str(), ca_error.c_str());
+                           "Call api:SSL_CTX_load_verify_locations failed, ret:%d, path:%s, openssl_error:%s. "
+                           "Check: 1) ca_file is readable and is a valid CA certificate.",
+                           ca_ret, config_.ca_file.c_str(), ca_error.c_str());
   SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
   SSL_CTX_set_verify_depth(ctx, kVerifyDepth);
   if (config_.ciphers.empty()) {
@@ -146,8 +150,9 @@ Status TlsContext::ApplyVerifyAndCiphers(SSL_CTX *ctx) const {
   const int cipher_ret = SSL_CTX_set_cipher_list(ctx, config_.ciphers.c_str());
   const std::string cipher_error = cipher_ret == 1 ? "" : OpensslErrorString();
   HIXL_CHK_BOOL_RET_STATUS(cipher_ret == 1, PARAM_INVALID,
-                           "Call api:SSL_CTX_set_cipher_list failed, ret:%d, ciphers:%s, openssl_error:%s", cipher_ret,
-                           config_.ciphers.c_str(), cipher_error.c_str());
+                           "Call api:SSL_CTX_set_cipher_list failed, ret:%d, ciphers:%s, openssl_error:%s. "
+                           "Check: 1) ciphers is a valid OpenSSL cipher list.",
+                           cipher_ret, config_.ciphers.c_str(), cipher_error.c_str());
   return SUCCESS;
 }
 

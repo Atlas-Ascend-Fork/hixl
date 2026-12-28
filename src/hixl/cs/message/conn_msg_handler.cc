@@ -38,10 +38,13 @@ hixl::Status RecvAndCheckHeader(const hixl::CtrlMsgPluginPtr &connection, uint64
                       sizeof(header), timeout_ms);
   HIXL_LOGD("Header received. magic: 0x%X, body_size: %lu", header.magic, header.body_size);
   HIXL_CHK_BOOL_RET_STATUS(header.magic == hixl::kMagicNumber, hixl::PARAM_INVALID,
-                           "Invalid magic for CreateChannelResp, expect:0x%X, actual:0x%X", hixl::kMagicNumber,
-                           header.magic);
+                           "Invalid magic for CreateChannelResp, expect:0x%X, actual:0x%X. Check: 1) the port belongs "
+                           "to an HIXL peer; 2) both ends run the same HIXL version.",
+                           hixl::kMagicNumber, header.magic);
   HIXL_CHK_BOOL_RET_STATUS(header.body_size == expect_body_size, hixl::PARAM_INVALID,
-                           "Invalid body_size in CreateChannelResp, expect:%" PRIu64 ", actual:%" PRIu64,
+                           "Invalid body_size in CreateChannelResp, expect:%" PRIu64 ", actual:%" PRIu64
+                           ". Check: "
+                           "1) the port belongs to an HIXL peer; 2) both ends run the same HIXL version.",
                            expect_body_size, header.body_size);
   return hixl::SUCCESS;
 }
@@ -122,7 +125,9 @@ hixl::Status RecvMatchEndpointHandleResponse(const hixl::CtrlMsgPluginPtr &conne
   HIXL_CHK_STATUS_RET(ParseMatchEndpointResp(body, offset, resp));
 
   HIXL_CHK_BOOL_RET_STATUS(resp.result == hixl::SUCCESS, hixl::FAILED,
-                           "MatchEndpointResp result not SUCCESS, result=%u", static_cast<uint32_t>(resp.result));
+                           "MatchEndpointResp result not SUCCESS, result=%u. Check: 1) server registered an endpoint "
+                           "matching the client's remote_endpoint; 2) both ends use the same protocol configuration.",
+                           static_cast<uint32_t>(resp.result));
   remote_endpoint_handle = resp.dst_ep_handle;
   remote_listen_port = resp.port;
   channel_index = resp.channel_index;
@@ -150,7 +155,8 @@ hixl::Status RecvCreateChannelOnlyResponse(const hixl::CtrlMsgPluginPtr &connect
   HIXL_CHK_STATUS_RET(ParseCreateChannelResp(body, offset, resp));
 
   HIXL_CHK_BOOL_RET_STATUS(resp.result == hixl::SUCCESS, hixl::FAILED,
-                           "CreateChannelResp result not SUCCESS, result=%u", static_cast<uint32_t>(resp.result));
+                           "CreateChannelResp result not SUCCESS, result=%u. Check: 1) peer log for the first error.",
+                           static_cast<uint32_t>(resp.result));
   return hixl::SUCCESS;
 }
 }  // namespace
@@ -278,6 +284,10 @@ Status ConnMsgHandler::RecvChannelHandshakeResponse(const CtrlMsgPluginPtr &conn
                            "ChannelHandshakeResp payload_len mismatch, header=%u, body=%zu", resp.payload_len,
                            body.size() - offset);
   if (resp.result != SUCCESS) {
+    HIXL_LOGE(resp.result,
+              "ChannelHandshakeResp result not SUCCESS, result=%u. Check: 1) peer log for the first "
+              "error.",
+              static_cast<uint32_t>(resp.result));
     return resp.result;
   }
   done = (resp.done != 0U);

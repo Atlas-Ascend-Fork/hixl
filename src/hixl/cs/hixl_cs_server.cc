@@ -646,7 +646,8 @@ Status HixlCSServer::PrepareChannelCreation(const CtrlMsgPluginPtr &connection, 
         connection->Desc().c_str());
     if (uses_handshake) {
       HIXL_CHK_BOOL_RET_STATUS(channel_handshake_deadlines_.size() < kMaxPendingHandshakes, RESOURCE_EXHAUSTED,
-                               "Pending channel handshake limit reached, limit:%zu, connection:%s",
+                               "Pending channel handshake limit reached, limit:%zu, connection:%s. Check: 1) number of "
+                               "concurrent connections to this server.",
                                kMaxPendingHandshakes, connection->Desc().c_str());
       channel_handshake_deadlines_[connection] =
           std::chrono::steady_clock::now() + std::chrono::seconds(kChannelHandshakeTimeoutSec);
@@ -1165,8 +1166,9 @@ Status HixlCSServer::AdvanceHandshake(int32_t fd) {
                            CloseClientSocket(connection);
                          }));
   HIXL_CHK_BOOL_RET_STATUS(std::chrono::steady_clock::now() < it->second.deadline, TIMEOUT,
-                           "Server TLS handshake timed out, fd:%d, timeout:%d ms", fd,
-                           CtrlMsgPlugin::kServerHandshakeTimeoutMs);
+                           "Server TLS handshake timed out, fd:%d, timeout:%d ms. Check: 1) client uses the same "
+                           "control-plane TLS configuration.",
+                           fd, CtrlMsgPlugin::kServerHandshakeTimeoutMs);
   TlsHandshakeState state;
   HIXL_CHK_STATUS_RET(connection->HandshakeServerStep(state), "Failed to advance server TLS handshake, fd:%d", fd);
   const uint32_t events = state == TlsHandshakeState::kWantWrite ? EPOLLOUT : EPOLLIN;

@@ -364,7 +364,9 @@ Status ChannelMsgHandler::ValidateExistingServerChannel(const std::string &chann
     // certificate claiming this channel id must not tear down the existing link.
     ADXL_CHK_BOOL_RET_STATUS(
         PeerFingerprintMatches(existing->GetPeerCertFingerprint(), peer_cert_fingerprint), PARAM_INVALID,
-        "Reject replacing channel:%s: peer certificate fingerprint mismatch, recorded:%s, provided:%s",
+        "Reject replacing channel:%s: peer certificate fingerprint mismatch, recorded:%s, provided:%s. Check: "
+        "1) only one peer uses this engine name; 2) the peer certificate has not changed since the link was "
+        "established.",
         channel_id.c_str(), existing->GetPeerCertFingerprint().c_str(), peer_cert_fingerprint.c_str());
     return SUCCESS;
   }
@@ -724,7 +726,8 @@ Status ChannelMsgHandler::DoConnect(const std::string &remote_engine, int32_t ti
                       listen_info_.c_str(), remote_engine.c_str(), timeout_in_millis);
   ADXL_CHK_STATUS_RET(status.error_code,
                       "Failed to check peer process ret status, error code[%u], err msg[%s], "
-                      "local engine:%s, remote engine:%s, timeout:%d ms.",
+                      "local engine:%s, remote engine:%s, timeout:%d ms. Check: 1) peer log for the first error, "
+                      "such as out of memory or RDMA resource errors.",
                       status.error_code, status.error_message.c_str(), listen_info_.c_str(), remote_engine.c_str(),
                       timeout_in_millis);
   ADXL_CHK_STATUS_RET(ret, "Failed to process connect info, timeout:%d", timeout_in_millis);

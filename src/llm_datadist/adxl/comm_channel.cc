@@ -77,8 +77,11 @@ Status CommChannel::InitializeHcclComm() {
           channel_info_.comm_config.hcclCommName, channel_info_.local_rank_id, channel_info_.rank_table.c_str());
   std::lock_guard<std::mutex> lock(g_mutex_);
   const auto start = std::chrono::steady_clock::now();
-  ADXL_CHK_HCCL_RET(llm::CommAdapter::GetInstance().DlHcclCommInitClusterInfoMemConfig(
-      channel_info_.rank_table.c_str(), channel_info_.local_rank_id, &channel_info_.comm_config, &channel_info_.comm));
+  ADXL_CHK_HCCL_RET_HINT(llm::CommAdapter::GetInstance().DlHcclCommInitClusterInfoMemConfig(
+                             channel_info_.rank_table.c_str(), channel_info_.local_rank_id, &channel_info_.comm_config,
+                             &channel_info_.comm),
+                         "Check: 1) device ip is configured; 2) each process on the same device uses a different "
+                         "listen_port; 3) HCCL log for the first error.");
   const auto cost = GetDurationUs(start, std::chrono::steady_clock::now());
   StatisticManager::GetInstance().UpdateHcclCommInitCost(GetStatisticChannelId(), cost);
   LLMEVENT("DlHcclCommInitClusterInfoMemConfig success, channel_id:%s, time cost:%lu us.",
@@ -102,8 +105,10 @@ Status CommChannel::BindRegisteredMemory(std::vector<void *> &bind_handles) cons
 Status CommChannel::PrepareHcclComm(const std::chrono::steady_clock::time_point &hccl_start) const {
   const auto start = std::chrono::steady_clock::now();
   HcclPrepareConfig prepareConfig{};
-  ADXL_CHK_HCCL_RET(
-      llm::CommAdapter::GetInstance().DlHcclCommPrepare(channel_info_.comm, &prepareConfig, channel_info_.timeout_sec));
+  ADXL_CHK_HCCL_RET_HINT(
+      llm::CommAdapter::GetInstance().DlHcclCommPrepare(channel_info_.comm, &prepareConfig, channel_info_.timeout_sec),
+      "Check: 1) both ends start connecting within the timeout; 2) TLS switch is the same on both ends; "
+      "3) device link between both ends is up; 4) peer log for the first error.");
   const auto end = std::chrono::steady_clock::now();
   const auto prepare_cost = GetDurationUs(start, end);
   StatisticManager::GetInstance().UpdateHcclCommPrepareCost(GetStatisticChannelId(), prepare_cost);

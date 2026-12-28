@@ -95,6 +95,18 @@
     }                                                                                                \
   } while (false)
 
+// If expr is not 0, print the log with a next-step hint and return
+#define ADXL_CHK_HCCL_RET_HINT(expr, ...)                                                               \
+  do {                                                                                                  \
+    const HcclResult _ret = (expr);                                                                     \
+    if (_ret != HCCL_SUCCESS) {                                                                         \
+      REPORT_INNER_ERR_MSG("E19999", "Call %s failed, ret: 0x%X", #expr, static_cast<uint32_t>(_ret));  \
+      const auto _adxl_ret = adxl::ConvertCommErrorToAdxlStatus(_ret);                                  \
+      LLMLOGE(_adxl_ret, "Call hccl api failed, ret: 0x%X. " __VA_ARGS__, static_cast<uint32_t>(_ret)); \
+      return _adxl_ret;                                                                                 \
+    }                                                                                                   \
+  } while (false)
+
 // If expr is not 0, print the log and return
 #define ADXL_CHK_ACL_RET(expr)                                                                       \
   do {                                                                                               \
