@@ -28,8 +28,9 @@ import os
 import logging
 import subprocess
 import sys
+import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 BENCHMARKS_DIR = Path(__file__).resolve().parent
@@ -189,6 +190,43 @@ def _wait_for_combo_processes(server: subprocess.Popen, client_cmd: list[str]) -
 def run_combo(spec: CommComboSpec) -> bool:
     """Run one target+initiator pair. Returns True on success."""
     spec.output_dir.mkdir(parents=True, exist_ok=True)
+    # Only publish measurements once both peers have exited successfully.
+    staging = Path(tempfile.mkdtemp(prefix='combo-', dir=spec.output_dir))
+    try:
+        if not _run_staged_combo(replace(spec, output_dir=staging)):
+            return False
+        try:
+            _publish_results(staging, spec.output_dir)
+        except OSError as exc:
+            log.error('[ERROR] Cannot publish communication results from %s: %s', staging, exc)
+            return False
+        return True
+    finally:
+        if any(staging.iterdir()):
+            log.warning('[WARN] Retained unreported benchmark files in %s', staging)
+        else:
+            staging.rmdir()
+
+
+def _publish_results(staging: Path, output_dir: Path) -> None:
+    stems = {p.stem for p in staging.glob('comm_result_*') if p.suffix in ('.csv', '.jsonl')}
+    for stem in sorted(stems):
+        # Publish the report input last, keeping its JSONL companion under the same stem.
+        suffixes = ('.jsonl', '.csv')
+        target = stem
+        index = 0
+        while any((output_dir / (target + suffix)).exists() for suffix in suffixes):
+            index += 1
+            target = f'{stem}-{staging.name}-{index}'
+        if target != stem:
+            log.info('Result name %s already in use, publishing as %s', stem, target)
+        for suffix in suffixes:
+            source = staging / (stem + suffix)
+            if source.is_file():
+                source.replace(output_dir / (target + suffix))
+
+
+def _run_staged_combo(spec: CommComboSpec) -> bool:
     common = dict(
         bench_bin=spec.bench_bin,
         transport=spec.transport,
