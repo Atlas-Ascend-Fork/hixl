@@ -26,6 +26,7 @@
 namespace hixl {
 
 class Endpoint;
+class EndpointPairLease;
 class HixlMemStore;
 class GlobalConfig;
 class TransferKernelArgsPool;
@@ -146,6 +147,17 @@ class Channel {
   Status LatchTransferFailureIfNeeded(Status ret);
   Status RunClientHandshake(const ChannelDesc &channel_desc, const CtrlMsgPluginPtr &connection,
                             std::chrono::steady_clock::time_point deadline);
+  Status CompleteClientConnect(const ChannelDesc &channel_desc, const CtrlMsgPluginPtr &connection,
+                               std::chrono::steady_clock::time_point deadline, uint32_t timeout_ms,
+                               bool enforce_deadline);
+  Status ConnectSerialized(const ChannelDesc &channel_desc, uint32_t timeout_ms, const CtrlMsgPluginPtr &connection,
+                           std::chrono::steady_clock::time_point deadline);
+  Status RequestSerializedPermitOnce(const ChannelDesc &channel_desc, uint32_t timeout_ms,
+                                     const CtrlMsgPluginPtr &connection, std::chrono::steady_clock::time_point deadline,
+                                     bool &peer_busy) const;
+  Status AcquireSerializedPermit(const ChannelDesc &channel_desc, uint32_t timeout_ms,
+                                 const CtrlMsgPluginPtr &connection, std::chrono::steady_clock::time_point deadline,
+                                 EndpointPairLease &pair_lease) const;
 };
 
 using ChannelPtr = std::shared_ptr<Channel>;

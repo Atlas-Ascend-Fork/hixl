@@ -156,6 +156,26 @@ python3 tests/e2e/a5_ub_ctp_smoke.py
 
 不由 `pytest tests/e2e` 收集。在宿主机执行 `run_hixl_connector_smoke.py`，于已有容器中拉起 Prefill 和 Decode，并检查 KV 传输。参数和恢复行为见该目录下的中英文 README。
 
+### 8. 双向并发建链与断链 (`test_bidirectional_connect.py`)
+
+验证同一对端点（`A <-> B`）在跨进程场景下的双向并发建链与反向并发建链/断链 churn 行为及数据完整性。A5 预冒烟脚本 `.gitcode/scripts/pre_smoke_a5.sh` 会在基础单向冒烟后以 `--protocol ub_ctp:device --a5-fullmesh --rounds 2 --churn-rounds 10 --base-port 47000` 自动执行该脚本。
+
+**测试用例**:
+
+- `test_bidirectional_connect_and_churn`: 双进程先执行 `--rounds` 轮 barrier 同步双向并发建链与双向 WRITE/READ 校验，再执行 `--churn-rounds` 轮反向并发建链/断链 churn 及收敛后双向 WRITE/READ 校验
+
+**独立 CLI 示例**:
+
+```bash
+# A5 fullmesh ub_ctp 双向并发与断链验证
+ASCEND_RT_VISIBLE_DEVICES=0,1 python3 tests/e2e/test_bidirectional_connect.py \
+  --protocol ub_ctp:device --a5-fullmesh --rounds 2 --churn-rounds 10 --base-port 47000
+
+# RoCE 双向并发与断链验证
+ASCEND_RT_VISIBLE_DEVICES=0,1 python3 tests/e2e/test_bidirectional_connect.py \
+  --protocol roce:device --rounds 3 --churn-rounds 10 --base-port 47000
+```
+
 ## 运行测试
 
 ### 基本用法
@@ -185,6 +205,13 @@ python3 -m pytest tests/e2e/test_real_real.py -v -s
 | `HIXL_E2E_LINKS_PER_DEV` | `250` | 每个设备的逻辑链路数（scale-reconnect） |
 | `HIXL_E2E_TRANSFER_SIZE` | `4096` | 每个链路的传输大小（scale-reconnect） |
 | `HIXL_E2E_REGISTER_SIZE` | `268435456` (256MB) | 注册的内存大小（scale-reconnect） |
+| `HIXL_E2E_BIDIR_PROTOCOL` | 未配置（沿用平台默认或 `ASCEND_GLOBAL_RESOURCE_CONFIG`） | 双向并发建链测试协议（可选 `roce:device` / `ub_ctp:device` / `uboe:device` / `ub_rtp:device`） |
+| `HIXL_E2E_BIDIR_ROUNDS` | `3` | 双向并发建链阶段的轮次（必须 ≥ 1） |
+| `HIXL_E2E_BIDIR_CHURN_ROUNDS` | `10` | 反向并发建链/断链 churn 阶段的轮次（必须 ≥ 1） |
+| `HIXL_E2E_BIDIR_BASE_PORT` | `47000` | 双向并发建链测试使用的控制面基准端口（范围 `[1, 65500]`） |
+| `HIXL_E2E_A5_FULLMESH` | `0` | 设为 `1` 时复用 `a5_ub_ctp_smoke.py` 内置的 A5 `ub_ctp` fullmesh `LocalCommRes` |
+| `HIXL_E2E_LOCAL_COMM_RES_A` | 空字符串 | 双向并发测试 Peer A 的自定义 `LocalCommRes` JSON 字符串或文件路径 |
+| `HIXL_E2E_LOCAL_COMM_RES_B` | 空字符串 | 双向并发测试 Peer B 的自定义 `LocalCommRes` JSON 字符串或文件路径 |
 
 未设置或设置为空字符串时，E2E 公共工具函数 `create_engine` 不传全局资源配置选项，由底层按设备平台、拓扑和能力处理默认通信资源，测试工具不指定默认协议列表。因此，未指定协议时不保证使用某一条通信路径；验证 VMM + Device UB 时，应按下方示例显式配置 `ub_ctp:device`。
 
@@ -315,6 +342,7 @@ tests/e2e/
 ├── test_dummy_real_shared_mem.py    # Dummy-Real 共享内存模式测试
 ├── test_dummy_real_shared_mem_vmm.py # Dummy-Real VMM 共享内存模式测试
 ├── test_scale_reconnect.py          # 大规模连接与重连测试
+├── test_bidirectional_connect.py    # 双向并发建链与断链测试（支持 pytest 与 CLI / A5 pre-smoke）
 ├── a5_ub_ctp_smoke.py               # A5 ub_ctp 冒烟，不由 pytest 收集
 ├── vllm-hixl_connector/             # PD 分离冒烟，由 run_hixl_connector_smoke.py 启动
 └── README.md                        # 本文档

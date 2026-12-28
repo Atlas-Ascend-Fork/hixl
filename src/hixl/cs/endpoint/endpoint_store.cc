@@ -93,9 +93,13 @@ EndpointPtr EndpointStore::MatchEndpoint(const EndpointDesc &endpoint, EndpointH
 }
 
 Status EndpointStore::Finalize() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::map<EndpointHandle, EndpointPtr> endpoints_to_finalize;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    endpoints_to_finalize.swap(endpoints_);
+  }
   Status final_status = SUCCESS;
-  for (auto &it : endpoints_) {
+  for (auto &it : endpoints_to_finalize) {
     Status ret = it.second->Finalize();
     if (ret != SUCCESS) {
       HIXL_LOGE(ret, "Failed to finalize endpoint.");
@@ -104,7 +108,6 @@ Status EndpointStore::Finalize() {
       }
     }
   }
-  endpoints_.clear();
   return final_status;
 }
 

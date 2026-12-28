@@ -249,24 +249,30 @@ class HixlCSTest : public hixl::test::PlainTlsTest {
     EXPECT_EQ(ret, SUCCESS);
   }
 
-  void RecvCreateChannelRespRaw(int32_t client_fd, CreateChannelResp &resp_body) {
+  static void RecvCreateChannelMsgByType(int32_t client_fd, CtrlMsgType expected_type, CreateChannelResp &resp_body) {
     CtrlMsgHeader recv_header{};
-    const uint64_t expect_body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + sizeof(CreateChannelResp));
-    recv_header.body_size = expect_body_size;
+    constexpr uint64_t kExpectBodySize = static_cast<uint64_t>(sizeof(CtrlMsgType) + sizeof(CreateChannelResp));
     auto ret =
         test::Connection(client_fd)->Recv(&recv_header, static_cast<uint64_t>(sizeof(recv_header)), kRecvTimeoutMs);
     EXPECT_EQ(ret, SUCCESS);
     EXPECT_EQ(recv_header.magic, kMagicNumber);
-    EXPECT_EQ(recv_header.body_size, expect_body_size);
+    EXPECT_EQ(recv_header.body_size, kExpectBodySize);
     CtrlMsgType resp_type{};
     ret = test::Connection(client_fd)->Recv(&resp_type, static_cast<uint64_t>(sizeof(resp_type)), kRecvTimeoutMs);
     EXPECT_EQ(ret, SUCCESS);
-    EXPECT_EQ(resp_type, CtrlMsgType::kCreateChannelResp);
+    EXPECT_EQ(resp_type, expected_type);
     ret = test::Connection(client_fd)->Recv(&resp_body, static_cast<uint64_t>(sizeof(resp_body)), kRecvTimeoutMs);
     EXPECT_EQ(ret, SUCCESS);
   }
 
-  void GetCreateChannelResp(int32_t client_fd, CreateChannelResp &resp_body) {
+  static void RecvCreateChannelRespRaw(int32_t client_fd, CreateChannelResp &resp_body) {
+    RecvCreateChannelMsgByType(client_fd, CtrlMsgType::kCreateChannelResp, resp_body);
+  }
+
+  static void GetCreateChannelResp(int32_t client_fd, CreateChannelResp &resp_body) {
+    CreateChannelResp permit_body{};
+    RecvCreateChannelMsgByType(client_fd, CtrlMsgType::kCreateChannelPermitResp, permit_body);
+    EXPECT_EQ(permit_body.result, SUCCESS);
     RecvCreateChannelRespRaw(client_fd, resp_body);
     EXPECT_EQ(resp_body.result, SUCCESS);
   }

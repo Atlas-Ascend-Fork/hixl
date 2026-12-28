@@ -19,6 +19,7 @@
 #include "common/hixl_utils.h"
 #include "common/scope_guard.h"
 #include "cs/endpoint/endpoint.h"
+#include "cs/endpoint/endpoint_pair_lock.h"
 #include "cs/host_register_proxy.h"
 #include "cs/resource/hixl_mem_store.h"
 #include "proxy/hcomm_proxy.h"
@@ -81,6 +82,13 @@ Status HcommChannel::Initialize(const ChannelContext &ctx) {
   return InitContext(ctx);
 }
 
+void HcommChannel::AcquireTeardownPairLease(EndpointPairLease &lease) const {
+  if (has_remote_endpoint_ && local_endpoint_.Capabilities().serialize_connect) {
+    (void)EndpointPairLockManager::Instance().AcquireForTeardown(local_endpoint_.GetEndpoint(), remote_endpoint_,
+                                                                 lease);
+  }
+}
+
 Status HcommChannel::DoConnect(const ChannelDesc &channel_desc, uint32_t timeout_ms) {
   const EndpointHandle ep_handle = local_endpoint_.GetHandle();
   HIXL_CHK_BOOL_RET_STATUS(ep_handle != nullptr, PARAM_INVALID, "[Channel] Connect called before endpoint Initialize");
@@ -98,15 +106,21 @@ Status HcommChannel::DoConnect(const ChannelDesc &channel_desc, uint32_t timeout
                     EndpointToString(local_endpoint_.GetEndpoint()).c_str(),
                     EndpointToString(channel_desc.remote_endpoint).c_str(),
                     static_cast<int32_t>(channel_desc.channel_type), channel_desc.channel_index);
+  remote_endpoint_ = channel_desc.remote_endpoint;
+  has_remote_endpoint_ = true;
   const Status ret = WaitChannelConnected(timeout_ms);
   if (ret != SUCCESS) {
     const ChannelHandle handle = channel_handle_;
+    EndpointPairLease pair_lease;
+    AcquireTeardownPairLease(pair_lease);
     const HcclResult destroy_ret = HcommProxy::ChannelDestroy(&handle, kSingleChannel);
+    pair_lease.Release();
     if (destroy_ret != HCCL_SUCCESS) {
       HIXL_LOGW("[Channel] Destroy channel after failed connect failed, handle=%" PRIu64 ", ret=0x%X", handle,
                 static_cast<uint32_t>(destroy_ret));
     }
     channel_handle_ = 0UL;
+    has_remote_endpoint_ = false;
     return ret;
   }
   HIXL_LOGI("[Channel] Connect success, handle=%" PRIu64, channel_handle_);
@@ -118,9 +132,13 @@ Status HcommChannel::Disconnect() {
     return SUCCESS;
   }
   const ChannelHandle handle = channel_handle_;
+  EndpointPairLease pair_lease;
+  AcquireTeardownPairLease(pair_lease);
   HIXL_CHK_HCCL_RET(HcommProxy::ChannelDestroy(&handle, kSingleChannel),
                     "[Channel] ChannelDestroy failed, handle=%" PRIu64, handle);
+  pair_lease.Release();
   channel_handle_ = 0UL;
+  has_remote_endpoint_ = false;
   HIXL_LOGI("[Channel] Disconnect success, handle=%" PRIu64, handle);
   return SUCCESS;
 }

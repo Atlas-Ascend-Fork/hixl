@@ -42,6 +42,7 @@ bool IsHostVaMappingEnabledForPair(const EndpointDesc &local_endpoint, const End
 EndpointCapabilities DefaultEndpointCapabilities(const EndpointDesc &endpoint) {
   EndpointCapabilities caps{};
   caps.backend = IsUbMemProtocol(endpoint.protocol) ? BackendKind::kHixl : BackendKind::kDefault;
+  caps.serialize_connect = IsUbHcommProtocol(endpoint.protocol);
   if (endpoint.loc.locType == ENDPOINT_LOC_TYPE_DEVICE && IsUbMemProtocol(endpoint.protocol)) {
     caps.builtin_trans_flag = TransFlagKind::kNone;
   } else if (endpoint.loc.locType == ENDPOINT_LOC_TYPE_HOST) {

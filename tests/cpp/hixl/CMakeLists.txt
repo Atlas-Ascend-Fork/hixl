@@ -28,6 +28,7 @@ set(HIXL_TEST_FILES
         common/log_macro_unittest.cc
         engine/engine_md_unittest.cc
         cs/endpoint_store_unittest.cc
+        cs/endpoint_pair_lock_unittest.cc
         cs/endpoint_factory_unittest.cc
         cs/channel_factory_unittest.cc
         cs/host_roce_unittest.cc
@@ -42,6 +43,7 @@ set(HIXL_TEST_FILES
         cs/hixl_cs_cleanup_unittest.cc
         cs/resource_lifecycle_unittest.cc
         cs/hixl_cs_client_unittest.cc
+        cs/hixl_cs_client/hixl_cs_client_mini_server.cc
         cs/hixl_cs_client/hixl_cs_client_connect_unittest.cc
         cs/hixl_cs_client/hixl_cs_client_remote_mem_unittest.cc
         cs/hixl_cs_client/hixl_cs_client_config_unittest.cc

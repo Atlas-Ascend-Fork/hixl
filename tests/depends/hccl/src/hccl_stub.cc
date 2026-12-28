@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2025 Huawei Technologies Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
@@ -8,13 +8,171 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "hccl_stub.h"
+
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+#include <securec.h>
 #include "hccl/hccl_types.h"
-#include "hccl_stub.h"
+
+namespace hixl_test {
+namespace {
+std::mutex g_hooks_mu;
+ChannelCreateHook g_create_hook;
+ChannelGetStatusHook g_status_hook;
+ChannelDestroyHook g_destroy_hook;
+std::mutex g_channel_info_mu;
+std::map<EndpointHandle, EndpointDesc> g_endpoint_descs;
+std::map<ChannelHandle, ChannelEndpointPairInfo> g_channel_infos;
+
+void RecordEndpointDesc(EndpointHandle handle, const EndpointDesc *desc) {
+  if (handle == nullptr || desc == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_channel_info_mu);
+  g_endpoint_descs[handle] = *desc;
+}
+
+void EraseEndpointDesc(EndpointHandle handle) {
+  if (handle == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_channel_info_mu);
+  g_endpoint_descs.erase(handle);
+}
+
+void RecordChannelInfo(EndpointHandle ep, const HcommChannelDesc *descs, uint32_t num, ChannelHandle handle) {
+  if (descs == nullptr || num == 0U) {
+    return;
+  }
+  ChannelEndpointPairInfo info{};
+  info.local_ep_handle = ep;
+  info.remote_ep = descs[0].remoteEndpoint;
+  info.role = descs[0].role;
+  std::lock_guard<std::mutex> lock(g_channel_info_mu);
+  const auto ep_it = g_endpoint_descs.find(ep);
+  if (ep_it != g_endpoint_descs.end()) {
+    info.local_ep = ep_it->second;
+  }
+  g_channel_infos[handle] = info;
+}
+
+void EraseChannelInfo(ChannelHandle handle) {
+  std::lock_guard<std::mutex> lock(g_channel_info_mu);
+  g_channel_infos.erase(handle);
+}
+
+bool TakeChannelInfo(ChannelHandle handle, ChannelEndpointPairInfo &info) {
+  std::lock_guard<std::mutex> lock(g_channel_info_mu);
+  const auto it = g_channel_infos.find(handle);
+  if (it == g_channel_infos.end()) {
+    return false;
+  }
+  info = it->second;
+  g_channel_infos.erase(it);
+  return true;
+}
+
+HcommResult RunCreateHook(EndpointHandle ep, CommEngine eng, const HcommChannelDesc *descs, uint32_t num,
+                          ChannelHandle handle) {
+  RecordChannelInfo(ep, descs, num, handle);
+  ChannelCreateHook hook;
+  {
+    std::lock_guard<std::mutex> lock(g_hooks_mu);
+    hook = g_create_hook;
+  }
+  if (hook && descs != nullptr && num > 0U) {
+    const HcommResult ret = hook(ep, eng, &descs[0], handle);
+    if (ret != static_cast<HcommResult>(HCCL_SUCCESS)) {
+      EraseChannelInfo(handle);
+    }
+    return ret;
+  }
+  return static_cast<HcommResult>(HCCL_SUCCESS);
+}
+
+bool RunStatusHook(const ChannelHandle *list, uint32_t num, int32_t *status_list, HcommResult &ret) {
+  ChannelGetStatusHook hook;
+  {
+    std::lock_guard<std::mutex> lock(g_hooks_mu);
+    hook = g_status_hook;
+  }
+  if (!hook || list == nullptr) {
+    return false;
+  }
+  for (uint32_t i = 0U; i < num; ++i) {
+    ret = hook(list[i], &status_list[i]);
+    if (ret != static_cast<HcommResult>(HCCL_SUCCESS)) {
+      return true;
+    }
+  }
+  ret = static_cast<HcommResult>(HCCL_SUCCESS);
+  return true;
+}
+
+HcommResult RunDestroyHook(const ChannelHandle *channels, uint32_t channel_num) {
+  ChannelDestroyHook hook;
+  {
+    std::lock_guard<std::mutex> lock(g_hooks_mu);
+    hook = g_destroy_hook;
+  }
+  if (channels == nullptr || channel_num == 0U) {
+    return static_cast<HcommResult>(HCCL_SUCCESS);
+  }
+  HcommResult first_err = static_cast<HcommResult>(HCCL_SUCCESS);
+  for (uint32_t i = 0U; i < channel_num; ++i) {
+    ChannelEndpointPairInfo info{};
+    const bool has_info = TakeChannelInfo(channels[i], info);
+    if (hook) {
+      const HcommResult ret = hook(channels[i], has_info ? &info : nullptr);
+      if (ret != static_cast<HcommResult>(HCCL_SUCCESS) && first_err == static_cast<HcommResult>(HCCL_SUCCESS)) {
+        first_err = ret;
+      }
+    }
+  }
+  return first_err;
+}
+}  // namespace
+
+void SetChannelConnectHooks(ChannelCreateHook create_hook, ChannelGetStatusHook status_hook) {
+  std::lock_guard<std::mutex> lock(g_hooks_mu);
+  g_create_hook = std::move(create_hook);
+  g_status_hook = std::move(status_hook);
+}
+
+void SetChannelDestroyHook(ChannelDestroyHook destroy_hook) {
+  std::lock_guard<std::mutex> lock(g_hooks_mu);
+  g_destroy_hook = std::move(destroy_hook);
+}
+
+bool GetRecordedEndpointDesc(EndpointHandle handle, EndpointDesc *desc) {
+  if (handle == nullptr || desc == nullptr) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_channel_info_mu);
+  const auto it = g_endpoint_descs.find(handle);
+  if (it == g_endpoint_descs.end()) {
+    return false;
+  }
+  *desc = it->second;
+  return true;
+}
+
+void ResetChannelConnectHooks() {
+  std::lock_guard<std::mutex> lock(g_hooks_mu);
+  g_create_hook = nullptr;
+  g_status_hook = nullptr;
+  g_destroy_hook = nullptr;
+}
+}  // namespace hixl_test
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,11 +193,12 @@ static std::vector<std::string> g_thread_lifecycle_events;
 static int32_t g_next_nbi_failure_ret = 0;    // 下一次NBI传输的返回值
 static int32_t g_next_fence_failure_ret = 0;  // 下一次Fence的返回值
 static int32_t g_next_thread_free_failure_ret = 0;
-static int32_t g_endpoint_create_ret = 0;                // HcommEndpointCreate的返回值, 0表示使用默认行为
-static int32_t g_next_endpoint_destroy_failure_ret = 0;  // 下一次EndpointDestroy的返回值
+static std::atomic<int32_t> g_endpoint_create_ret{0};  // HcommEndpointCreate的返回值, 0表示使用默认行为
+static std::atomic<int32_t> g_next_endpoint_destroy_failure_ret{0};  // 下一次EndpointDestroy的返回值
 static int32_t g_next_batch_mode_start_failure_ret = 0;
 static int32_t g_next_batch_mode_end_failure_ret = 0;
-static int32_t g_listen_port_ret = 0;  // HcommEndpointGetListenPort的返回值, 0表示使用默认行为(返回HCCL_SUCCESS)
+static std::atomic<int32_t> g_listen_port_ret{
+    0};  // HcommEndpointGetListenPort的返回值, 0表示使用默认行为(返回HCCL_SUCCESS)
 static std::atomic<uint32_t> g_channel_status_pending_count{0U};
 static std::atomic<uint32_t> g_channel_get_status_call_count{0U};
 static std::atomic<int32_t> g_channel_status_fail_value{-1};
@@ -49,14 +208,16 @@ static std::atomic<uint32_t> g_last_channel_sq_depth{0U};
 static std::atomic<uint32_t> g_last_channel_scq_depth{0U};
 static bool g_record_read_calls = false;  // 打开后按调用顺序记录 HcommReadOnThread 的目的地址
 static std::vector<void *> g_read_call_dsts;
+static std::mutex g_mem_reg_mutex;
 static std::vector<int32_t> g_mem_reg_types;
-static uint32_t g_mem_reg_call_count = 0U;       // HcommMemReg发起次数(含注入失败的调用)
-static uint32_t g_mem_unreg_call_count = 0U;     // HcommMemUnreg发起次数
-static uint32_t g_mem_unimport_call_count = 0U;  // HcommMemUnimport发起次数
-static uint32_t g_mem_reg_fail_on_call = 0U;     // 第N次调用注入失败, 0表示不注入
-static int32_t g_mem_reg_fail_ret = 0;           // 注入失败时返回的错误码
+static std::atomic<uint32_t> g_mem_reg_call_count{0U};       // HcommMemReg发起次数(含注入失败的调用)
+static std::atomic<uint32_t> g_mem_unreg_call_count{0U};     // HcommMemUnreg发起次数
+static std::atomic<uint32_t> g_mem_unimport_call_count{0U};  // HcommMemUnimport发起次数
+static uint32_t g_mem_reg_fail_on_call = 0U;                 // 第N次调用注入失败, 0表示不注入
+static int32_t g_mem_reg_fail_ret = 0;                       // 注入失败时返回的错误码
+static std::mutex g_last_channel_desc_mutex;
 static HcommChannelDesc g_last_channel_desc{};
-static std::string g_last_channel_name;
+static char g_last_channel_name[HCOMM_CHANNEL_NAME_MAX_LEN + 1U] = {'\0'};
 static bool g_has_last_channel_desc = false;
 
 static bool ConsumeChannelStatusPending() {
@@ -88,24 +249,27 @@ static int32_t DoNbiTransferWithRetry(void *dst, const void *src, uint64_t len) 
 
 HcommResult HcommMemReg(EndpointHandle endPointHandle, const char *memTag, const CommMem *mem,
                         HcommMemHandle *memHandle) {
-  static int32_t mem_num_stub = 1;
+  static std::atomic<uintptr_t> mem_num_stub{1U};
   (void)endPointHandle;
   (void)memTag;
-  g_mem_reg_call_count++;
-  if (g_mem_reg_fail_on_call != 0U && g_mem_reg_call_count == g_mem_reg_fail_on_call) {
-    return static_cast<HcommResult>(g_mem_reg_fail_ret);
+  const uint32_t call_idx = g_mem_reg_call_count.fetch_add(1U, std::memory_order_relaxed) + 1U;
+  {
+    std::lock_guard<std::mutex> lock(g_mem_reg_mutex);
+    if (g_mem_reg_fail_on_call != 0U && call_idx == g_mem_reg_fail_on_call) {
+      return static_cast<HcommResult>(g_mem_reg_fail_ret);
+    }
+    if (mem != nullptr) {
+      g_mem_reg_types.push_back(static_cast<int32_t>(mem->type));
+    }
   }
-  if (mem != nullptr) {
-    g_mem_reg_types.push_back(static_cast<int32_t>(mem->type));
-  }
-  *memHandle = reinterpret_cast<void *>(static_cast<uintptr_t>(mem_num_stub++));
+  *memHandle = reinterpret_cast<void *>(mem_num_stub.fetch_add(1U, std::memory_order_relaxed));
   return static_cast<HcommResult>(HCCL_SUCCESS);
 }
 
 HcommResult HcommMemUnreg(EndpointHandle endPointHandle, HcommMemHandle memHandle) {
   (void)endPointHandle;
   (void)memHandle;
-  g_mem_unreg_call_count++;
+  g_mem_unreg_call_count.fetch_add(1U, std::memory_order_relaxed);
   return static_cast<HcommResult>(HCCL_SUCCESS);
 }
 
@@ -113,30 +277,28 @@ HcommResult HcommMemExport(EndpointHandle endPointHandle, HcommMemHandle memHand
                            uint32_t *memDescLen) {
   (void)endPointHandle;
   (void)memHandle;
-  static std::string desc = "test_desc2";
+  static const std::string desc = "test_desc2";
   *memDesc = const_cast<char *>(desc.c_str());
-  *memDescLen = desc.size();
+  *memDescLen = static_cast<uint32_t>(desc.size());
   return static_cast<HcommResult>(HCCL_SUCCESS);
 }
 
 HcommResult HcommEndpointCreate(const EndpointDesc *endPoint, EndpointHandle *endPointHandle) {
-  (void)endPoint;
-  if (g_endpoint_create_ret != 0) {
-    int32_t ret = g_endpoint_create_ret;
-    g_endpoint_create_ret = 0;
-    return static_cast<HcommResult>(ret);
+  const int32_t fail_ret = g_endpoint_create_ret.exchange(0, std::memory_order_acq_rel);
+  if (fail_ret != 0) {
+    return static_cast<HcommResult>(fail_ret);
   }
-  static int32_t ep_num_stub = 1;
-  *endPointHandle = reinterpret_cast<void *>(ep_num_stub++);
+  static std::atomic<uintptr_t> ep_num_stub{1U};
+  *endPointHandle = reinterpret_cast<void *>(ep_num_stub.fetch_add(1U, std::memory_order_relaxed));
+  hixl_test::RecordEndpointDesc(*endPointHandle, endPoint);
   return static_cast<HcommResult>(HCCL_SUCCESS);
 }
 
 HcommResult HcommEndpointDestroy(EndpointHandle endPointHandle) {
-  (void)endPointHandle;
-  if (g_next_endpoint_destroy_failure_ret != 0) {
-    const int32_t ret = g_next_endpoint_destroy_failure_ret;
-    g_next_endpoint_destroy_failure_ret = 0;
-    return static_cast<HcommResult>(ret);
+  hixl_test::EraseEndpointDesc(endPointHandle);
+  const int32_t fail_ret = g_next_endpoint_destroy_failure_ret.exchange(0, std::memory_order_acq_rel);
+  if (fail_ret != 0) {
+    return static_cast<HcommResult>(fail_ret);
   }
   return static_cast<HcommResult>(HCCL_SUCCESS);
 }
@@ -144,10 +306,9 @@ HcommResult HcommEndpointDestroy(EndpointHandle endPointHandle) {
 HcommResult HcommEndpointGetListenPort(EndpointHandle endpointHandle, uint32_t *port) {
   (void)endpointHandle;
   *port = 8080;
-  if (g_listen_port_ret != 0) {
-    int32_t ret = g_listen_port_ret;
-    g_listen_port_ret = 0;
-    return static_cast<HcommResult>(ret);
+  const int32_t fail_ret = g_listen_port_ret.exchange(0, std::memory_order_acq_rel);
+  if (fail_ret != 0) {
+    return static_cast<HcommResult>(fail_ret);
   }
   return static_cast<HcommResult>(HCCL_SUCCESS);
 }
@@ -171,33 +332,44 @@ HcommResult HcommMemUnimport(EndpointHandle endpointHandle, const void *memDesc,
   (void)endpointHandle;
   (void)memDesc;
   (void)descLen;
-  g_mem_unimport_call_count++;
+  g_mem_unimport_call_count.fetch_add(1U, std::memory_order_relaxed);
   return static_cast<HcommResult>(HCCL_SUCCESS);
+}
+
+static void RecordLastChannelDesc(const HcommChannelDesc &desc) {
+  {
+    std::lock_guard<std::mutex> lock(g_last_channel_desc_mutex);
+    g_last_channel_desc = desc;
+    g_last_channel_name[0] = '\0';
+    if (desc.channelName != nullptr && strncpy_s(g_last_channel_name, sizeof(g_last_channel_name), desc.channelName,
+                                                 sizeof(g_last_channel_name) - 1U) != EOK) {
+      g_last_channel_name[0] = '\0';
+    }
+    g_last_channel_desc.channelName = g_last_channel_name;
+    g_has_last_channel_desc = true;
+  }
+  if (desc.remoteEndpoint.protocol == COMM_PROTOCOL_ROCE) {
+    g_last_channel_sq_depth.store(desc.roceAttr.sqDepth, std::memory_order_relaxed);
+    g_last_channel_scq_depth.store(desc.roceAttr.scqDepth, std::memory_order_relaxed);
+  } else if (desc.remoteEndpoint.protocol == COMM_PROTOCOL_UBOE || desc.remoteEndpoint.protocol == COMM_PROTOCOL_UBG ||
+             desc.remoteEndpoint.protocol == COMM_PROTOCOL_UBC_CTP) {
+    g_last_channel_sq_depth.store(desc.ubAttr.sqDepth, std::memory_order_relaxed);
+    g_last_channel_scq_depth.store(desc.ubAttr.scqDepth, std::memory_order_relaxed);
+  }
 }
 
 HcommResult HcommChannelCreate(EndpointHandle endPointHandle, CommEngine engine, HcommChannelDesc *channelDescs,
                                uint32_t channelNum, ChannelHandle *channels) {
-  (void)endPointHandle;
-  (void)engine;
   if (channelDescs != nullptr && channelNum > 0U) {
-    g_last_channel_desc = channelDescs[0];
-    g_last_channel_name = channelDescs[0].channelName == nullptr ? "" : channelDescs[0].channelName;
-    g_last_channel_desc.channelName = g_last_channel_name.c_str();
-    g_has_last_channel_desc = true;
-    const HcommChannelDesc &desc = channelDescs[0];
-    if (desc.remoteEndpoint.protocol == COMM_PROTOCOL_ROCE) {
-      g_last_channel_sq_depth.store(desc.roceAttr.sqDepth, std::memory_order_relaxed);
-      g_last_channel_scq_depth.store(desc.roceAttr.scqDepth, std::memory_order_relaxed);
-    } else if (desc.remoteEndpoint.protocol == COMM_PROTOCOL_UBOE ||
-               desc.remoteEndpoint.protocol == COMM_PROTOCOL_UBG ||
-               desc.remoteEndpoint.protocol == COMM_PROTOCOL_UBC_CTP) {
-      g_last_channel_sq_depth.store(desc.ubAttr.sqDepth, std::memory_order_relaxed);
-      g_last_channel_scq_depth.store(desc.ubAttr.scqDepth, std::memory_order_relaxed);
-    }
+    RecordLastChannelDesc(channelDescs[0]);
   }
-  static int32_t chn_num_stub = 1;
-  *channels = static_cast<ChannelHandle>(chn_num_stub++);
-  return static_cast<HcommResult>(HCCL_SUCCESS);
+  if (channels == nullptr) {
+    return static_cast<HcommResult>(HCCL_E_PARA);
+  }
+  static std::atomic<uint64_t> chn_num_stub{1U};
+  const ChannelHandle handle = static_cast<ChannelHandle>(chn_num_stub.fetch_add(1U, std::memory_order_relaxed));
+  *channels = handle;
+  return hixl_test::RunCreateHook(endPointHandle, engine, channelDescs, channelNum, handle);
 }
 
 void ResetChannelDescRecord() {
@@ -214,17 +386,18 @@ uint32_t GetLastChannelScqDepth() {
 }
 
 HcommResult HcommChannelDestroy(const ChannelHandle *channels, uint32_t channelNum) {
-  (void)channels;
-  (void)channelNum;
-  return static_cast<HcommResult>(HCCL_SUCCESS);
+  return hixl_test::RunDestroyHook(channels, channelNum);
 }
 
 HcommResult HcommChannelGetStatus(const ChannelHandle *channelList, uint32_t listNum, int32_t *statusList) {
-  (void)channelList;
   if (statusList == nullptr) {
     return static_cast<HcommResult>(HCCL_E_PARA);
   }
   g_channel_get_status_call_count.fetch_add(1U, std::memory_order_relaxed);
+  HcommResult hook_ret = static_cast<HcommResult>(HCCL_SUCCESS);
+  if (hixl_test::RunStatusHook(channelList, listNum, statusList, hook_ret)) {
+    return hook_ret;
+  }
   const int32_t fail_value = g_channel_status_fail_value.load(std::memory_order_relaxed);
   const int32_t value = (fail_value >= 0) ? fail_value : (ConsumeChannelStatusPending() ? 1 : 0);
   for (uint32_t i = 0; i < listNum; ++i) {
@@ -356,11 +529,11 @@ void SetNextFenceFailure(int32_t ret) {
 
 // 设置 HcommEndpointCreate 的返回值
 void SetEndpointCreateResult(int32_t ret) {
-  g_endpoint_create_ret = ret;
+  g_endpoint_create_ret.store(ret, std::memory_order_release);
 }
 
 void SetNextEndpointDestroyFailure(int32_t ret) {
-  g_next_endpoint_destroy_failure_ret = ret;
+  g_next_endpoint_destroy_failure_ret.store(ret, std::memory_order_release);
 }
 
 void SetNextBatchModeStartFailure(int32_t ret) {
@@ -373,7 +546,7 @@ void SetNextBatchModeEndFailure(int32_t ret) {
 
 // 设置 HcommEndpointGetListenPort 的返回值
 void SetListenPortResult(int32_t ret) {
-  g_listen_port_ret = ret;
+  g_listen_port_ret.store(ret, std::memory_order_release);
 }
 
 void SetChannelGetStatusPendingCount(uint32_t count) {
@@ -425,19 +598,22 @@ void ResetTransferCounter() {
 }
 
 void ResetMemRegRecord() {
+  std::lock_guard<std::mutex> lock(g_mem_reg_mutex);
   g_mem_reg_types.clear();
-  g_mem_reg_call_count = 0U;
-  g_mem_unreg_call_count = 0U;
-  g_mem_unimport_call_count = 0U;
+  g_mem_reg_call_count.store(0U, std::memory_order_relaxed);
+  g_mem_unreg_call_count.store(0U, std::memory_order_relaxed);
+  g_mem_unimport_call_count.store(0U, std::memory_order_relaxed);
   g_mem_reg_fail_on_call = 0U;
   g_mem_reg_fail_ret = 0;
 }
 
 uint32_t GetMemRegRecordCount() {
+  std::lock_guard<std::mutex> lock(g_mem_reg_mutex);
   return static_cast<uint32_t>(g_mem_reg_types.size());
 }
 
 int32_t GetMemRegRecordType(uint32_t index) {
+  std::lock_guard<std::mutex> lock(g_mem_reg_mutex);
   if (index >= g_mem_reg_types.size()) {
     return -1;
   }
@@ -445,29 +621,32 @@ int32_t GetMemRegRecordType(uint32_t index) {
 }
 
 void SetMemRegFailureOnCall(uint32_t call_index, int32_t ret) {
+  std::lock_guard<std::mutex> lock(g_mem_reg_mutex);
   g_mem_reg_fail_on_call = call_index;
   g_mem_reg_fail_ret = ret;
 }
 
 uint32_t GetMemRegCallCount() {
-  return g_mem_reg_call_count;
+  return g_mem_reg_call_count.load(std::memory_order_relaxed);
 }
 
 uint32_t GetMemUnimportCallCount() {
-  return g_mem_unimport_call_count;
+  return g_mem_unimport_call_count.load(std::memory_order_relaxed);
 }
 
 uint32_t GetMemUnregCallCount() {
-  return g_mem_unreg_call_count;
+  return g_mem_unreg_call_count.load(std::memory_order_relaxed);
 }
 
 void ResetChannelCreateRecord() {
+  std::lock_guard<std::mutex> lock(g_last_channel_desc_mutex);
   g_last_channel_desc = {};
-  g_last_channel_name.clear();
+  g_last_channel_name[0] = '\0';
   g_has_last_channel_desc = false;
 }
 
 bool GetLastChannelCreateDesc(HcommChannelDesc *desc) {
+  std::lock_guard<std::mutex> lock(g_last_channel_desc_mutex);
   if (!g_has_last_channel_desc || desc == nullptr) {
     return false;
   }

@@ -11,6 +11,7 @@
 #include "cs/message/conn_msg_handler.h"
 #include <cinttypes>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 #include <securec.h>
 #include "common/ctrl_msg_plugin.h"
@@ -138,25 +139,33 @@ hixl::Status RecvMatchEndpointHandleResponse(const hixl::CtrlMsgPluginPtr &conne
   return hixl::SUCCESS;
 }
 
-hixl::Status RecvCreateChannelOnlyResponse(const hixl::CtrlMsgPluginPtr &connection, uint32_t timeout_ms) {
-  const uint64_t expect_body_size = static_cast<uint64_t>(sizeof(hixl::CtrlMsgType) + sizeof(hixl::CreateChannelResp));
-
+hixl::Status RecvCreateChannelFrame(const hixl::CtrlMsgPluginPtr &connection, uint32_t timeout_ms,
+                                    hixl::CtrlMsgType &msg_type, hixl::CreateChannelResp &resp) {
+  constexpr uint64_t kExpectBodySize =
+      static_cast<uint64_t>(sizeof(hixl::CtrlMsgType) + sizeof(hixl::CreateChannelResp));
   hixl::CtrlMsgHeader header{};
-  HIXL_CHK_STATUS_RET(RecvAndCheckHeader(connection, expect_body_size, header, timeout_ms));
-
+  HIXL_CHK_STATUS_RET(RecvAndCheckHeader(connection, kExpectBodySize, header, timeout_ms));
   std::vector<uint8_t> body;
   HIXL_CHK_STATUS_RET(RecvBody(connection, header.body_size, body, timeout_ms));
+  HIXL_CHK_BOOL_RET_STATUS(body.size() >= sizeof(hixl::CtrlMsgType), hixl::PARAM_INVALID,
+                           "ctrl resp body too short for msg_type, body=%zu bytes, min=%zu bytes", body.size(),
+                           static_cast<size_t>(sizeof(hixl::CtrlMsgType)));
+  const errno_t rc = memcpy_s(&msg_type, sizeof(msg_type), body.data(), sizeof(msg_type));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, hixl::FAILED, "Call api:memcpy_s failed for msg_type, ret=%d, size=%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(msg_type));
+  return ParseCreateChannelResp(body, sizeof(hixl::CtrlMsgType), resp);
+}
 
-  size_t offset = 0U;
+hixl::Status RecvCreateChannelOnlyResponse(const hixl::CtrlMsgPluginPtr &connection, uint32_t timeout_ms) {
   hixl::CtrlMsgType msg_type{};
-  HIXL_CHK_STATUS_RET(ParseMsgType(body, offset, msg_type, hixl::CtrlMsgType::kCreateChannelResp));
-
   hixl::CreateChannelResp resp{};
-  HIXL_CHK_STATUS_RET(ParseCreateChannelResp(body, offset, resp));
-
-  HIXL_CHK_BOOL_RET_STATUS(resp.result == hixl::SUCCESS, hixl::FAILED,
-                           "CreateChannelResp result not SUCCESS, result=%u. Check: 1) peer log for the first error.",
-                           static_cast<uint32_t>(resp.result));
+  HIXL_CHK_STATUS_RET(RecvCreateChannelFrame(connection, timeout_ms, msg_type, resp));
+  HIXL_CHK_BOOL_RET_STATUS(msg_type == hixl::CtrlMsgType::kCreateChannelResp, hixl::PARAM_INVALID,
+                           "Unexpected msg_type=%d in ctrl resp, expect=%d", static_cast<int32_t>(msg_type),
+                           static_cast<int32_t>(hixl::CtrlMsgType::kCreateChannelResp));
+  HIXL_CHK_STATUS_RET(resp.result,
+                      "CreateChannelResp result not SUCCESS, result=%u. Check: 1) peer log for the first error.",
+                      static_cast<uint32_t>(resp.result));
   return hixl::SUCCESS;
 }
 }  // namespace
@@ -206,6 +215,22 @@ Status ConnMsgHandler::SendCreateChannelRequest(const CtrlMsgPluginPtr &connecti
     HIXL_LOGE(ret, "SendCreateChannelRequest failed.");
   }
   return ret;
+}
+
+Status ConnMsgHandler::RecvCreateChannelPermitOrResult(const CtrlMsgPluginPtr &connection, uint32_t timeout_ms,
+                                                       Status &permit_result, bool &received_final_resp) {
+  HIXL_CHECK_NOTNULL(connection);
+  CtrlMsgType msg_type{};
+  CreateChannelResp resp{};
+  HIXL_CHK_STATUS_RET(RecvCreateChannelFrame(connection, timeout_ms, msg_type, resp));
+  HIXL_CHK_BOOL_RET_STATUS(
+      msg_type == CtrlMsgType::kCreateChannelPermitResp || msg_type == CtrlMsgType::kCreateChannelResp, PARAM_INVALID,
+      "Unexpected msg_type=%d in create channel permit resp, expect=%d or %d", static_cast<int32_t>(msg_type),
+      static_cast<int32_t>(CtrlMsgType::kCreateChannelPermitResp),
+      static_cast<int32_t>(CtrlMsgType::kCreateChannelResp));
+  permit_result = resp.result;
+  received_final_resp = (msg_type == CtrlMsgType::kCreateChannelResp);
+  return SUCCESS;
 }
 
 Status ConnMsgHandler::RecvCreateChannelResponse(const CtrlMsgPluginPtr &connection, uint32_t timeout_ms) {

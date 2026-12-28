@@ -12,12 +12,29 @@
 #define AIR_TESTS_DEPENDS_HCCL_SRC_HCCL_STUB_H_
 
 #include <cstdint>
+#ifdef __cplusplus
+#include <functional>
+#endif
 #include "hcomm/hcomm_exception.h"
 #include "hcomm/hcomm_res_defs.h"
 
 #ifdef __cplusplus
 namespace hixl_test {
 using DeviceExceptionCallback = HcommExceptionCallback;
+struct ChannelEndpointPairInfo {
+  EndpointHandle local_ep_handle{nullptr};
+  EndpointDesc local_ep{};
+  EndpointDesc remote_ep{};
+  HcommSocketRole role{HCOMM_SOCKET_ROLE_CLIENT};
+};
+using ChannelCreateHook =
+    std::function<HcommResult(EndpointHandle, CommEngine, const HcommChannelDesc *, ChannelHandle)>;
+using ChannelGetStatusHook = std::function<HcommResult(ChannelHandle, int32_t *)>;
+using ChannelDestroyHook = std::function<HcommResult(ChannelHandle, const ChannelEndpointPairInfo *)>;
+void SetChannelConnectHooks(ChannelCreateHook create_hook, ChannelGetStatusHook status_hook);
+void SetChannelDestroyHook(ChannelDestroyHook destroy_hook);
+bool GetRecordedEndpointDesc(EndpointHandle handle, EndpointDesc *desc);
+void ResetChannelConnectHooks();
 }  // namespace hixl_test
 
 extern "C" {

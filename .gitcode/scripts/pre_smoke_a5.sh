@@ -16,6 +16,7 @@ set -euo pipefail
 A5_CONDA_HOME=/opt/conda
 A5_PY_ENV=python312
 A5_SMOKE_SCRIPT="tests/e2e/a5_ub_ctp_smoke.py"
+A5_BIDIR_SMOKE_SCRIPT="tests/e2e/test_bidirectional_connect.py"
 
 echo "start run A5 smoke test, please wait ..."
 cd "${WORKSPACE}"
@@ -197,6 +198,21 @@ run_a5_smoke() {
   return "${status}"
 }
 
+run_a5_bidir_smoke() {
+  local script="${WORKSPACE}/${A5_BIDIR_SMOKE_SCRIPT}"
+  local status
+  if [ ! -f "${script}" ]; then
+    echo "A5 bidirectional smoke script not found: ${script}" | tee -a "${WORKSPACE}/run_test.log"
+    return 1
+  fi
+  set +e
+  python3 "${script}" --protocol ub_ctp:device --a5-fullmesh --rounds 2 --churn-rounds 10 --base-port 47000 \
+    2>&1 | tee -a "${WORKSPACE}/run_test.log"
+  status=${PIPESTATUS[0]}
+  set -e
+  return "${status}"
+}
+
 # ==============================
 # 运行测试。成功标记只由用例打印，shell 只检索 run_test.log。
 # ==============================
@@ -212,6 +228,12 @@ print_npu_smi "before smoke"
 smoke_status=0
 if ! run_a5_smoke; then
   smoke_status=1
+fi
+if [ "${smoke_status}" -eq 0 ]; then
+  log "run A5 ub_ctp bidirectional connect and teardown smoke"
+  if ! run_a5_bidir_smoke; then
+    smoke_status=1
+  fi
 fi
 print_npu_smi "after smoke"
 

@@ -9,22 +9,29 @@
  */
 
 #include "cs/hixl_cs_server.h"
-#include "common/tls/tls_manager.h"
 #include <algorithm>
-#include <cerrno>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cinttypes>
+#include <map>
 #include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 #include <sys/epoll.h>
 #include <unistd.h>
 #include "nlohmann/json.hpp"
-#include "common/hixl_checker.h"
-#include "common/ctrl_msg.h"
-#include "common/scope_guard.h"
-#include "common/ctrl_msg_plugin.h"
 #include "securec.h"
-#include "cs/resource/transfer_pool.h"
+#include "common/ctrl_msg.h"
+#include "common/ctrl_msg_plugin.h"
+#include "common/hixl_checker.h"
 #include "common/hixl_inner_types.h"
+#include "common/scope_guard.h"
+#include "common/tls/tls_manager.h"
+#include "cs/endpoint/endpoint_pair_lock.h"
+#include "cs/resource/transfer_pool.h"
 
 static inline void to_json(nlohmann::json &j, const CommMem &m) {
   j = nlohmann::json{};
@@ -260,6 +267,7 @@ HixlCSServer::HixlCSServer(const char *ip, uint32_t port, const GlobalConfig &gl
 Status HixlCSServer::Initialize(const EndpointDesc *endpoint_list, uint32_t list_num) {
   HIXL_CHECK_NOTNULL(endpoint_list);
   HIXL_CHK_BOOL_RET_STATUS(list_num > 0, PARAM_INVALID, "endpoint list num:%u is invalid, must > 0", list_num);
+  finalizing_.store(false, std::memory_order_release);
   if (TlsManager::GetInstance().IsInitialized()) {
     (void)TlsManager::GetInstance().GetTlsEnabled(tls_enabled_);
   }
@@ -392,6 +400,7 @@ void HixlCSServer::FreeDeviceMem(void *&ptr) {
 
 Status HixlCSServer::Finalize() {
   HIXL_LOGI("[HixlServer] finalize begin");
+  finalizing_.store(true, std::memory_order_release);
   Status ret = SUCCESS;
   // ctx_guard 在 TransferPool::Finalize() 之前必须析构，否则 Finalize 会销毁 rts_context_
   // 而 ctx_guard 析构时需要恢复到之前的 context，如果之前 context 和 rts_context_ 相同会报错
@@ -500,15 +509,30 @@ Status HixlCSServer::DeregisterMem(MemHandle mem_handle) {
   return SUCCESS;
 }
 
-Status HixlCSServer::SendCreateChannelResp(const CtrlMsgPluginPtr &connection, const CreateChannelResp &resp) {
-  CtrlMsgHeader header{};
-  header.magic = kMagicNumber;
-  header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + sizeof(CreateChannelResp));
-  CtrlMsgType msg_type = CtrlMsgType::kCreateChannelResp;
-  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))));
-  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))));
-  HIXL_CHK_STATUS_RET(connection->Send(&resp, static_cast<uint64_t>(sizeof(resp))));
+Status HixlCSServer::SendCreateChannelStatusMsg(const CtrlMsgPluginPtr &connection, CtrlMsgType msg_type,
+                                                const CreateChannelResp &resp) {
+  HIXL_CHECK_NOTNULL(connection);
+  constexpr size_t kFrameSize = sizeof(CtrlMsgHeader) + sizeof(CtrlMsgType) + sizeof(CreateChannelResp);
+  const CtrlMsgHeader header{kMagicNumber, static_cast<uint64_t>(sizeof(CtrlMsgType) + sizeof(CreateChannelResp))};
+  uint8_t frame[kFrameSize];
+  size_t offset = 0U;
+  errno_t rc = memcpy_s(frame + offset, kFrameSize - offset, &header, sizeof(header));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "Call api:memcpy_s failed for CtrlMsgHeader, ret=%d, size=%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(header));
+  offset += sizeof(header);
+  rc = memcpy_s(frame + offset, kFrameSize - offset, &msg_type, sizeof(msg_type));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "Call api:memcpy_s failed for CtrlMsgType, ret=%d, size=%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(msg_type));
+  offset += sizeof(msg_type);
+  rc = memcpy_s(frame + offset, kFrameSize - offset, &resp, sizeof(resp));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "Call api:memcpy_s failed for CreateChannelResp, ret=%d, size=%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(resp));
+  HIXL_CHK_STATUS_RET(connection->Send(frame, static_cast<uint64_t>(kFrameSize)));
   return SUCCESS;
+}
+
+Status HixlCSServer::SendCreateChannelResp(const CtrlMsgPluginPtr &connection, const CreateChannelResp &resp) {
+  return SendCreateChannelStatusMsg(connection, CtrlMsgType::kCreateChannelResp, resp);
 }
 
 Status HixlCSServer::SendChannelHandshakeResp(const CtrlMsgPluginPtr &connection, Status result, bool done,
@@ -615,7 +639,7 @@ ChannelDesc HixlCSServer::BuildServerChannelDesc(const CreateChannelReq &req, co
 }
 
 Status HixlCSServer::PrepareChannelCreation(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len,
-                                            EndpointPtr &ep, ChannelDesc &channel_desc, uint32_t &timeout_ms) {
+                                            PairPermitContext &ctx) {
   HIXL_CHECK_NOTNULL(msg);
   HIXL_CHK_BOOL_RET_STATUS(msg_len == sizeof(CreateChannelReq), PARAM_INVALID,
                            "invalid msg len:%lu of create channel, must = %zu", msg_len, sizeof(CreateChannelReq));
@@ -626,17 +650,21 @@ Status HixlCSServer::PrepareChannelCreation(const CtrlMsgPluginPtr &connection, 
   HIXL_CHK_BOOL_RET_STATUS(req.timeout_ms <= static_cast<uint32_t>(INT32_MAX), PARAM_INVALID,
                            "invalid req timeout_ms:%u of create channel, max supported:%d ms", req.timeout_ms,
                            INT32_MAX);
-  timeout_ms = req.timeout_ms;
-  if (timeout_ms > kMaxCreateChannelTimeoutMs) {
-    HIXL_LOGW("CreateChannel req timeout_ms:%u exceeds server cap:%u ms, clamping.", timeout_ms,
+  ctx.timeout_ms = req.timeout_ms;
+  if (ctx.timeout_ms > kMaxCreateChannelTimeoutMs) {
+    HIXL_LOGW("CreateChannel req timeout:%u ms exceeds server cap:%u ms, clamping.", ctx.timeout_ms,
               kMaxCreateChannelTimeoutMs);
-    timeout_ms = kMaxCreateChannelTimeoutMs;
+    ctx.timeout_ms = kMaxCreateChannelTimeoutMs;
   }
   EndpointHandle handle = reinterpret_cast<EndpointHandle>(static_cast<uintptr_t>(req.dst_ep_handle));
-  ep = endpoint_store_.GetEndpoint(handle);
-  HIXL_CHECK_NOTNULL(ep);
-  channel_desc = BuildServerChannelDesc(req, ep);
-  const bool uses_handshake = ep->Capabilities().uses_channel_handshake;
+  ctx.ep = endpoint_store_.GetEndpoint(handle);
+  HIXL_CHECK_NOTNULL(ctx.ep);
+  HIXL_CHK_BOOL_RET_STATUS(req.src.protocol == ctx.ep->GetEndpoint().protocol, PARAM_INVALID,
+                           "protocol mismatch in create channel, req_protocol=%d, local_protocol=%d, connection=%s",
+                           static_cast<int32_t>(req.src.protocol), static_cast<int32_t>(ctx.ep->GetEndpoint().protocol),
+                           connection->Desc().c_str());
+  ctx.channel_desc = BuildServerChannelDesc(req, ctx.ep);
+  const bool uses_handshake = ctx.ep->Capabilities().uses_channel_handshake;
   {
     std::lock_guard<std::mutex> lock(chn_mutex_);
     HIXL_CHK_BOOL_RET_STATUS(
@@ -658,55 +686,177 @@ Status HixlCSServer::PrepareChannelCreation(const CtrlMsgPluginPtr &connection, 
   return SUCCESS;
 }
 
-Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {
-  HIXL_DISMISSABLE_GUARD(failed, ([connection, this]() {
-                           CreateChannelResp resp{};
-                           resp.result = FAILED;
-                           HIXL_LOGI("SendCreateChannelResp start");
-                           HIXL_CHK_STATUS(SendCreateChannelResp(connection, resp));
-                         }));
-  EndpointPtr ep;
-  ChannelDesc channel_desc{};
-  uint32_t timeout_ms = 0U;
-  HIXL_CHK_STATUS_RET(PrepareChannelCreation(connection, msg, msg_len, ep, channel_desc, timeout_ms));
-  const bool uses_handshake = ep->Capabilities().uses_channel_handshake;
-  ScopeGuard creating_guard([this, &connection]() {
-    std::lock_guard<std::mutex> lock(chn_mutex_);
-    creating_channels_.erase(connection);
-  });
-  HIXL_DISMISSABLE_GUARD(reserve_guard, ([this, &connection, uses_handshake]() {
-                           if (!uses_handshake) {
-                             return;
-                           }
-                           std::lock_guard<std::mutex> lock(chn_mutex_);
-                           if (channel_handshake_deadlines_.erase(connection) > 0U) {
-                             pending_channel_handshakes_.store(channel_handshake_deadlines_.size(),
-                                                               std::memory_order_release);
-                           }
-                         }));
+void HixlCSServer::ClearCreatingState(const CtrlMsgPluginPtr &connection, bool release_handshake) {
+  std::lock_guard<std::mutex> lock(chn_mutex_);
+  creating_channels_.erase(connection);
+  if (release_handshake && channel_handshake_deadlines_.erase(connection) > 0U) {
+    pending_channel_handshakes_.store(channel_handshake_deadlines_.size(), std::memory_order_release);
+  }
+}
+
+bool HixlCSServer::ShouldAbortChannelCreate(const CtrlMsgPluginPtr &connection) const {
+  return finalizing_.load(std::memory_order_acquire) || connection->IsShutdown();
+}
+
+bool HixlCSServer::CheckAbortChannelCreate(const CtrlMsgPluginPtr &connection, const char *stage) const {
+  const bool is_finalizing = finalizing_.load(std::memory_order_acquire);
+  const bool is_shutdown = connection->IsShutdown();
+  if (!is_finalizing && !is_shutdown) {
+    return false;
+  }
+  HIXL_LOGW("CreateChannel aborted %s, connection=%s, finalizing=%d, shutdown=%d", stage, connection->Desc().c_str(),
+            static_cast<int32_t>(is_finalizing), static_cast<int32_t>(is_shutdown));
+  return true;
+}
+
+Status HixlCSServer::AcquireHighPrioPairLock(PairPermitContext &ctx, EndpointPairLease &pair_lease) const {
+  const auto lock_start = std::chrono::steady_clock::now();
+  auto should_abort = [this, conn = ctx.connection]() { return ShouldAbortChannelCreate(conn); };
+  const PairAcquireOptions opts{true, ctx.timeout_ms, should_abort};
+  const Status ret = EndpointPairLockManager::Instance().Acquire(ctx.ep->GetEndpoint(),
+                                                                 ctx.channel_desc.remote_endpoint, opts, pair_lease);
+  if (ret != SUCCESS) {
+    if (ret == TIMEOUT) {
+      HIXL_LOGE(ret, "CreateChannel timed out waiting for pair lock, timeout=%u ms, connection=%s, local=%s, remote=%s",
+                ctx.timeout_ms, ctx.connection->Desc().c_str(), FormatCommAddr(ctx.ep->GetEndpoint().commAddr).c_str(),
+                FormatCommAddr(ctx.channel_desc.remote_endpoint.commAddr).c_str());
+    } else if (!CheckAbortChannelCreate(ctx.connection, "while waiting for pair lock")) {
+      HIXL_LOGE(ret, "CreateChannel failed waiting for pair lock, ret=%u, connection=%s, local=%s, remote=%s",
+                static_cast<uint32_t>(ret), ctx.connection->Desc().c_str(),
+                FormatCommAddr(ctx.ep->GetEndpoint().commAddr).c_str(),
+                FormatCommAddr(ctx.channel_desc.remote_endpoint.commAddr).c_str());
+    }
+    return ret;
+  }
+  const int64_t waited_ms = static_cast<int64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lock_start).count());
+  if (ctx.timeout_ms > 0U && waited_ms >= static_cast<int64_t>(ctx.timeout_ms)) {
+    pair_lease.Release();
+    HIXL_LOGE(TIMEOUT,
+              "CreateChannel timed out waiting for pair lock, waited=%" PRId64
+              " ms, timeout=%u ms, connection=%s, local=%s, remote=%s",
+              waited_ms, ctx.timeout_ms, ctx.connection->Desc().c_str(),
+              FormatCommAddr(ctx.ep->GetEndpoint().commAddr).c_str(),
+              FormatCommAddr(ctx.channel_desc.remote_endpoint.commAddr).c_str());
+    return TIMEOUT;
+  }
+  if (ctx.timeout_ms > 0U && waited_ms > 0) {
+    ctx.timeout_ms -= static_cast<uint32_t>(waited_ms);
+  }
+  return SUCCESS;
+}
+
+Status HixlCSServer::AcquireServerPairPermit(PairPermitContext &ctx, EndpointPairLease &pair_lease,
+                                             bool &handled_without_create) {
+  handled_without_create = false;
+  if (!ctx.ep->Capabilities().serialize_connect) {
+    return SUCCESS;
+  }
+  if (CheckAbortChannelCreate(ctx.connection, "before permit")) {
+    return FAILED;
+  }
+  const EndpointDesc &local_ep = ctx.ep->GetEndpoint();
+  const bool high_prio = EndpointPairLockManager::IsHighPriorityDirection(ctx.channel_desc.remote_endpoint, local_ep);
+  if (!high_prio) {
+    if (!EndpointPairLockManager::Instance().TryAcquire(local_ep, ctx.channel_desc.remote_endpoint, false,
+                                                        pair_lease)) {
+      ClearCreatingState(ctx.connection, ctx.ep->Capabilities().uses_channel_handshake);
+      handled_without_create = true;
+      const Status send_ret = SendCreateChannelStatusMsg(ctx.connection, CtrlMsgType::kCreateChannelPermitResp,
+                                                         CreateChannelResp{RESOURCE_EXHAUSTED});
+      if (send_ret != SUCCESS) {
+        CleanupClient(ctx.connection);
+      }
+      return send_ret;
+    }
+  } else {
+    const Status lock_ret = AcquireHighPrioPairLock(ctx, pair_lease);
+    if (lock_ret != SUCCESS) {
+      return lock_ret;
+    }
+  }
+  if (CheckAbortChannelCreate(ctx.connection, "after permit")) {
+    return FAILED;
+  }
+  const Status permit_ret =
+      SendCreateChannelStatusMsg(ctx.connection, CtrlMsgType::kCreateChannelPermitResp, CreateChannelResp{SUCCESS});
+  if (permit_ret != SUCCESS) {
+    ClearCreatingState(ctx.connection, ctx.ep->Capabilities().uses_channel_handshake);
+    CleanupClient(ctx.connection);
+    handled_without_create = true;
+  }
+  return permit_ret;
+}
+
+Status HixlCSServer::CreateChannelAfterPrepare(PairPermitContext &ctx, Status &fail_status, bool &suppress_resp) {
+  const bool uses_handshake = ctx.ep->Capabilities().uses_channel_handshake;
+  HIXL_DISMISSABLE_GUARD(creating_guard, ([this, &ctx]() { ClearCreatingState(ctx.connection, false); }));
+  HIXL_DISMISSABLE_GUARD(reserve_guard,
+                         ([this, &ctx, uses_handshake]() { ClearCreatingState(ctx.connection, uses_handshake); }));
+  EndpointPairLease pair_lease;
+  bool handled_without_create = false;
+  const Status permit_ret = AcquireServerPairPermit(ctx, pair_lease, handled_without_create);
+  if (handled_without_create || permit_ret != SUCCESS) {
+    fail_status = permit_ret;
+    suppress_resp = handled_without_create || ShouldAbortChannelCreate(ctx.connection);
+    if (handled_without_create) {
+      HIXL_DISMISS_GUARD(creating_guard);
+      HIXL_DISMISS_GUARD(reserve_guard);
+    }
+    return permit_ret;
+  }
   auto ctx_guard = GetContextGuard();
   (void)ctx_guard;
   ChannelHandle channel_handle = 0UL;
-  HIXL_CHK_STATUS_RET(ep->CreateChannel(channel_desc, channel_handle, timeout_ms), "Failed to create channel");
-  const TrackChannelResult tracked = TrackChannelIfConnected(connection, ep, channel_handle);
+  const Status create_ret = ctx.ep->CreateChannel(ctx.channel_desc, channel_handle, ctx.timeout_ms);
+  if (create_ret != SUCCESS) {
+    fail_status = create_ret;
+    suppress_resp = ShouldAbortChannelCreate(ctx.connection);
+    HIXL_LOGE(create_ret, "Failed to create channel, connection=%s, channel_index=%" PRIu64 ", timeout=%u ms",
+              ctx.connection->Desc().c_str(), ctx.channel_desc.channel_index, ctx.timeout_ms);
+    return create_ret;
+  }
+  const TrackChannelResult tracked = TrackChannelIfConnected(ctx.connection, ctx.ep, channel_handle);
   if (tracked != TrackChannelResult::kTracked) {
-    if (tracked == TrackChannelResult::kDisconnected) {
-      HIXL_DISMISS_GUARD(failed);
-    }
+    suppress_resp = (tracked == TrackChannelResult::kDisconnected);
     HIXL_LOGE(
         FAILED,
         "client connection:%s disconnected or rejected during channel creation, reason=%u, discard channel:%" PRIu64,
-        connection->Desc().c_str(), static_cast<uint32_t>(tracked), channel_handle);
-    HIXL_CHK_STATUS_RET(ep->DestroyChannel(channel_handle), "Failed to destroy channel after client disconnect");
+        ctx.connection->Desc().c_str(), static_cast<uint32_t>(tracked), channel_handle);
+    HIXL_CHK_STATUS_RET(ctx.ep->DestroyChannel(channel_handle),
+                        "Failed to destroy channel after client disconnect, connection=%s, channel=%" PRIu64,
+                        ctx.connection->Desc().c_str(), channel_handle);
     return FAILED;
   }
+  pair_lease.Release();
   HIXL_DISMISS_GUARD(reserve_guard);
-  HIXL_DISMISS_GUARD(failed);
-  CreateChannelResp resp{};
-  resp.result = SUCCESS;
-  HIXL_CHK_STATUS_RET(SendCreateChannelResp(connection, resp), "Failed to send create channel resp");
-  HIXL_LOGI("CreateChannel success, channel_index=%" PRIu64, channel_desc.channel_index);
+  suppress_resp = true;
+  HIXL_CHK_STATUS_RET(SendCreateChannelResp(ctx.connection, CreateChannelResp{SUCCESS}),
+                      "Failed to send create channel resp");
+  HIXL_LOGI("CreateChannel success, channel_index=%" PRIu64, ctx.channel_desc.channel_index);
   return SUCCESS;
+}
+
+Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {
+  HIXL_CHECK_NOTNULL(connection);
+  Status fail_status = FAILED;
+  HIXL_DISMISSABLE_GUARD(failed, ([connection, this, &fail_status]() {
+                           HIXL_LOGW("CreateChannel failed, send error response, connection=%s, fail_status=%u",
+                                     connection->Desc().c_str(), static_cast<uint32_t>(fail_status));
+                           HIXL_CHK_STATUS(SendCreateChannelResp(connection, CreateChannelResp{fail_status}));
+                         }));
+  PairPermitContext ctx{connection, nullptr, {}, 0U};
+  const Status prep_ret = PrepareChannelCreation(connection, msg, msg_len, ctx);
+  if (prep_ret != SUCCESS) {
+    fail_status = prep_ret;
+    return prep_ret;
+  }
+  bool suppress_resp = false;
+  const Status ret = CreateChannelAfterPrepare(ctx, fail_status, suppress_resp);
+  if (suppress_resp) {
+    HIXL_DISMISS_GUARD(failed);
+  }
+  return ret;
 }
 
 Status HixlCSServer::HandleChannelHandshake(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {

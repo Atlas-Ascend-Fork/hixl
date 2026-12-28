@@ -10,45 +10,76 @@
 
 #include "cs/channel/channel.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <vector>
 
+#include "common/ctrl_msg.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
 #include "common/scope_guard.h"
-#include "cs/message/conn_msg_handler.h"
 #include "cs/endpoint/endpoint.h"
+#include "cs/endpoint/endpoint_pair_lock.h"
+#include "cs/message/conn_msg_handler.h"
 #include "cs/resource/hixl_mem_store.h"
 
 namespace hixl {
 namespace {
 constexpr size_t kMaxChannelHandshakeSteps = 16U;
+constexpr uint32_t kInitialPairLockBackoffMs = 5U;
+constexpr uint32_t kMaxPairLockBackoffMs = 40U;
+constexpr uint32_t kPairLockBackoffFactor = 2U;
 
 uint32_t RemainingMs(std::chrono::steady_clock::time_point deadline) {
-  const auto remaining =
-      std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-  return remaining <= 0 ? 0U : static_cast<uint32_t>(remaining);
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= deadline) {
+    return 0U;
+  }
+  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+  if (remaining <= 0) {
+    return 1U;
+  }
+  return static_cast<uint32_t>(
+      std::min<int64_t>(remaining, static_cast<int64_t>(std::numeric_limits<uint32_t>::max())));
+}
+
+Status RequireRemainingTimeout(std::chrono::steady_clock::time_point deadline, uint32_t total_timeout_ms,
+                               const CtrlMsgPluginPtr &connection, const char *stage, uint32_t &out_ms) {
+  out_ms = RemainingMs(deadline);
+  if (out_ms == 0U) {
+    HIXL_LOGE(TIMEOUT, "[Channel] Serialized connect timed out %s, connection=%s, timeout=%u ms", stage,
+              connection->Desc().c_str(), total_timeout_ms);
+    return TIMEOUT;
+  }
+  return SUCCESS;
+}
+
+CreateChannelReq BuildCreateChannelReq(const EndpointDesc &local_ep, const ChannelDesc &channel_desc,
+                                       uint32_t timeout_ms) {
+  return CreateChannelReq{local_ep,
+                          channel_desc.remote_endpoint_handle,
+                          channel_desc.tc,
+                          channel_desc.sl,
+                          channel_desc.retry_cnt,
+                          channel_desc.retry_interval,
+                          channel_desc.channel_index,
+                          channel_desc.qos,
+                          timeout_ms};
 }
 }  // namespace
 
-Status Channel::Connect(const ChannelDesc &channel_desc, uint32_t timeout_ms, const CtrlMsgPluginPtr &connection) {
-  if (connection == nullptr) {
-    return DoConnect(channel_desc, timeout_ms);
+Status Channel::CompleteClientConnect(const ChannelDesc &channel_desc, const CtrlMsgPluginPtr &connection,
+                                      std::chrono::steady_clock::time_point deadline, uint32_t timeout_ms,
+                                      bool enforce_deadline) {
+  uint32_t connect_timeout = timeout_ms;
+  if (enforce_deadline) {
+    HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before DoConnect", connect_timeout));
   }
-  HIXL_CHK_STATUS_RET(EnsureInitialized("Connect"));
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  const CreateChannelReq create_body{ctx_.local_endpoint->GetEndpoint(),
-                                     channel_desc.remote_endpoint_handle,
-                                     channel_desc.tc,
-                                     channel_desc.sl,
-                                     channel_desc.retry_cnt,
-                                     channel_desc.retry_interval,
-                                     channel_desc.channel_index,
-                                     channel_desc.qos,
-                                     timeout_ms};
-  HIXL_CHK_STATUS_RET(ConnMsgHandler::SendCreateChannelRequest(connection, create_body),
-                      "[Channel] SendCreateChannelRequest failed. connection=%s", connection->Desc().c_str());
-  HIXL_CHK_STATUS_RET(DoConnect(channel_desc, timeout_ms), "[Channel] Connect failed. Dst[id:0x%x]",
+  HIXL_CHK_STATUS_RET(DoConnect(channel_desc, connect_timeout), "[Channel] Connect failed. Dst[id:0x%x]",
                       channel_desc.remote_endpoint.commAddr.id);
   HIXL_DISMISSABLE_GUARD(channel_rollback, ([this]() {
                            const Status ret = Disconnect();
@@ -56,13 +87,97 @@ Status Channel::Connect(const ChannelDesc &channel_desc, uint32_t timeout_ms, co
                              HIXL_LOGW("[Channel] Rollback channel failed. ret=%u", static_cast<uint32_t>(ret));
                            }
                          }));
-  HIXL_CHK_STATUS_RET(ConnMsgHandler::RecvCreateChannelResponse(connection, timeout_ms),
+  uint32_t resp_timeout = timeout_ms;
+  if (enforce_deadline) {
+    HIXL_CHK_STATUS_RET(
+        RequireRemainingTimeout(deadline, timeout_ms, connection, "before RecvCreateChannelResponse", resp_timeout));
+  }
+  HIXL_CHK_STATUS_RET(ConnMsgHandler::RecvCreateChannelResponse(connection, resp_timeout),
                       "[Channel] RecvCreateChannelResponse failed. connection=%s, timeout=%u ms",
-                      connection->Desc().c_str(), timeout_ms);
+                      connection->Desc().c_str(), resp_timeout);
   HIXL_CHK_STATUS_RET(RunClientHandshake(channel_desc, connection, deadline),
                       "[Channel] client handshake failed. connection=%s", connection->Desc().c_str());
   HIXL_DISMISS_GUARD(channel_rollback);
   return SUCCESS;
+}
+
+Status Channel::Connect(const ChannelDesc &channel_desc, uint32_t timeout_ms, const CtrlMsgPluginPtr &connection) {
+  if (connection == nullptr) {
+    return DoConnect(channel_desc, timeout_ms);
+  }
+  HIXL_CHK_STATUS_RET(EnsureInitialized("Connect"));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  if (ctx_.local_endpoint->Capabilities().serialize_connect) {
+    return ConnectSerialized(channel_desc, timeout_ms, connection, deadline);
+  }
+  const CreateChannelReq create_body =
+      BuildCreateChannelReq(ctx_.local_endpoint->GetEndpoint(), channel_desc, timeout_ms);
+  HIXL_CHK_STATUS_RET(ConnMsgHandler::SendCreateChannelRequest(connection, create_body),
+                      "[Channel] SendCreateChannelRequest failed. connection=%s", connection->Desc().c_str());
+  return CompleteClientConnect(channel_desc, connection, deadline, timeout_ms, false);
+}
+
+Status Channel::ConnectSerialized(const ChannelDesc &channel_desc, uint32_t timeout_ms,
+                                  const CtrlMsgPluginPtr &connection, std::chrono::steady_clock::time_point deadline) {
+  EndpointPairLease pair_lease;
+  HIXL_CHK_STATUS_RET(AcquireSerializedPermit(channel_desc, timeout_ms, connection, deadline, pair_lease));
+  return CompleteClientConnect(channel_desc, connection, deadline, timeout_ms, true);
+}
+
+Status Channel::RequestSerializedPermitOnce(const ChannelDesc &channel_desc, uint32_t timeout_ms,
+                                            const CtrlMsgPluginPtr &connection,
+                                            std::chrono::steady_clock::time_point deadline, bool &peer_busy) const {
+  peer_busy = false;
+  uint32_t req_timeout = 0U;
+  HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before send request", req_timeout));
+  const CreateChannelReq create_body =
+      BuildCreateChannelReq(ctx_.local_endpoint->GetEndpoint(), channel_desc, req_timeout);
+  HIXL_CHK_STATUS_RET(ConnMsgHandler::SendCreateChannelRequest(connection, create_body),
+                      "[Channel] SendCreateChannelRequest failed. connection=%s", connection->Desc().c_str());
+  uint32_t recv_timeout = 0U;
+  HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before recv permit", recv_timeout));
+  Status permit_result = FAILED;
+  bool received_final_resp = false;
+  HIXL_CHK_STATUS_RET(
+      ConnMsgHandler::RecvCreateChannelPermitOrResult(connection, recv_timeout, permit_result, received_final_resp),
+      "[Channel] RecvCreateChannelPermitOrResult failed. connection=%s, timeout=%u ms", connection->Desc().c_str(),
+      recv_timeout);
+  if (!received_final_resp && permit_result == RESOURCE_EXHAUSTED) {
+    peer_busy = true;
+    return SUCCESS;
+  }
+  if (received_final_resp || permit_result != SUCCESS) {
+    const Status err = (permit_result != SUCCESS) ? permit_result : FAILED;
+    HIXL_LOGE(err, "[Channel] CreateChannel permit rejected, connection=%s, final_resp=%s, result=%u",
+              connection->Desc().c_str(), received_final_resp ? "true" : "false", static_cast<uint32_t>(permit_result));
+    return err;
+  }
+  return SUCCESS;
+}
+
+Status Channel::AcquireSerializedPermit(const ChannelDesc &channel_desc, uint32_t timeout_ms,
+                                        const CtrlMsgPluginPtr &connection,
+                                        std::chrono::steady_clock::time_point deadline,
+                                        EndpointPairLease &pair_lease) const {
+  const EndpointDesc &local_ep = ctx_.local_endpoint->GetEndpoint();
+  const bool high_prio = EndpointPairLockManager::IsHighPriorityDirection(local_ep, channel_desc.remote_endpoint);
+  uint32_t backoff_ms = kInitialPairLockBackoffMs;
+  while (true) {
+    uint32_t wait_ms = 0U;
+    HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "waiting for pair lock", wait_ms));
+    const PairAcquireOptions opts{high_prio, wait_ms, {}};
+    HIXL_CHK_STATUS_RET(
+        EndpointPairLockManager::Instance().Acquire(local_ep, channel_desc.remote_endpoint, opts, pair_lease),
+        "[Channel] Acquire endpoint pair lock failed. connection=%s, timeout=%u ms", connection->Desc().c_str(),
+        wait_ms);
+    bool peer_busy = false;
+    HIXL_CHK_STATUS_RET(RequestSerializedPermitOnce(channel_desc, timeout_ms, connection, deadline, peer_busy));
+    if (!peer_busy) {
+      return SUCCESS;
+    }
+    pair_lease.ReleaseAndWaitBackoff(backoff_ms, deadline);
+    backoff_ms = std::min(backoff_ms * kPairLockBackoffFactor, kMaxPairLockBackoffMs);
+  }
 }
 
 Status Channel::RunClientHandshake(const ChannelDesc &channel_desc, const CtrlMsgPluginPtr &connection,

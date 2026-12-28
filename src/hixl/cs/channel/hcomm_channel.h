@@ -16,6 +16,7 @@
 #include "cs/channel/channel.h"
 
 namespace hixl {
+class EndpointPairLease;
 
 // Generic HCOMM-backed channel: the RoCE / HCCS / UB group path. Owns the shared HCOMM lifecycle
 // (channel descriptor building, create, wait-until-connected, destroy) plus the memory registration used
@@ -40,8 +41,12 @@ class HcommChannel : public Channel {
   CommMem remote_trans_flag_{};
 
  private:
+  void AcquireTeardownPairLease(EndpointPairLease &lease) const;
   Status BuildChannelDesc(const ChannelDesc &channel_desc, HcommChannelDesc &ch_desc, std::string &channel_name) const;
   Status WaitChannelConnected(uint32_t timeout_ms) const;
+
+  EndpointDesc remote_endpoint_{};
+  bool has_remote_endpoint_{false};
 };
 
 }  // namespace hixl

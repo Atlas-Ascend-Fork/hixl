@@ -156,6 +156,26 @@ python3 tests/e2e/a5_ub_ctp_smoke.py
 
 `pytest tests/e2e` does not collect this test. Run `run_hixl_connector_smoke.py` on the host. It starts Prefill and Decode in an existing container and checks the KV transfer. Arguments and cleanup behavior are in the Chinese and English READMEs in that directory.
 
+### 8. Bidirectional Concurrent Connect and Teardown (`test_bidirectional_connect.py`)
+
+Validates cross-process concurrent bidirectional connects (`A <-> B`) and opposing connect/disconnect churn with bidirectional WRITE/READ data integrity checks. The A5 pre-smoke script `.gitcode/scripts/pre_smoke_a5.sh` runs this script after the baseline unidirectional smoke with `--protocol ub_ctp:device --a5-fullmesh --rounds 2 --churn-rounds 10 --base-port 47000`.
+
+**Test Case**:
+
+- `test_bidirectional_connect_and_churn`: Two processes run `--rounds` rounds of barrier-synced bidirectional concurrent connect + WRITE/READ verification, followed by `--churn-rounds` rounds of opposing connect/disconnect churn + post-churn WRITE/READ verification
+
+**Standalone CLI Examples**:
+
+```bash
+# A5 fullmesh ub_ctp bidirectional concurrent connect and teardown
+ASCEND_RT_VISIBLE_DEVICES=0,1 python3 tests/e2e/test_bidirectional_connect.py \
+  --protocol ub_ctp:device --a5-fullmesh --rounds 2 --churn-rounds 10 --base-port 47000
+
+# RoCE bidirectional concurrent connect and teardown
+ASCEND_RT_VISIBLE_DEVICES=0,1 python3 tests/e2e/test_bidirectional_connect.py \
+  --protocol roce:device --rounds 3 --churn-rounds 10 --base-port 47000
+```
+
 ## Running Tests
 
 ### Basic Usage
@@ -185,6 +205,13 @@ python3 -m pytest tests/e2e/test_real_real.py -v -s
 | `HIXL_E2E_LINKS_PER_DEV` | `250` | Logical links per device (scale-reconnect) |
 | `HIXL_E2E_TRANSFER_SIZE` | `4096` | Transfer size per link (scale-reconnect) |
 | `HIXL_E2E_REGISTER_SIZE` | `268435456` (256MB) | Registered memory size (scale-reconnect) |
+| `HIXL_E2E_BIDIR_PROTOCOL` | Unset (uses platform defaults or `ASCEND_GLOBAL_RESOURCE_CONFIG`) | Transport protocol for bidirectional connect tests (`roce:device`, `ub_ctp:device`, `uboe:device`, or `ub_rtp:device`) |
+| `HIXL_E2E_BIDIR_ROUNDS` | `3` | Number of bidirectional concurrent connect rounds (must be >= 1) |
+| `HIXL_E2E_BIDIR_CHURN_ROUNDS` | `10` | Number of opposing connect/disconnect churn rounds (must be >= 1) |
+| `HIXL_E2E_BIDIR_BASE_PORT` | `47000` | Base control-plane TCP port for bidirectional tests (range `[1, 65500]`) |
+| `HIXL_E2E_A5_FULLMESH` | `0` | Set to `1` to reuse the embedded A5 `ub_ctp` fullmesh `LocalCommRes` from `a5_ub_ctp_smoke.py` |
+| `HIXL_E2E_LOCAL_COMM_RES_A` | Empty string | Custom `LocalCommRes` JSON string or file path for Peer A in bidirectional tests |
+| `HIXL_E2E_LOCAL_COMM_RES_B` | Empty string | Custom `LocalCommRes` JSON string or file path for Peer B in bidirectional tests |
 
 When the variable is unset or an empty string, the shared E2E helper `create_engine` omits the global resource configuration option. The underlying library handles default communication resources according to the device platform, topology, and capabilities; the test helper does not specify a default protocol list. Leaving the protocol unspecified therefore does not guarantee a particular communication path. To validate VMM + Device UB, explicitly configure `ub_ctp:device` as shown below.
 
@@ -315,6 +342,7 @@ tests/e2e/
 ├── test_dummy_real_shared_mem.py    # Dummy-Real shared memory mode tests
 ├── test_dummy_real_shared_mem_vmm.py # Dummy-Real VMM shared memory mode tests
 ├── test_scale_reconnect.py          # Scale reconnect tests
+├── test_bidirectional_connect.py    # Bidirectional concurrent connect and teardown tests (pytest, CLI, A5 pre-smoke)
 ├── a5_ub_ctp_smoke.py               # A5 ub_ctp smoke, not collected by pytest
 ├── vllm-hixl_connector/             # PD-disaggregation smoke, started by run_hixl_connector_smoke.py
 ├── README.md                        # Chinese documentation

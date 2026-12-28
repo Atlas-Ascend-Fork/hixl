@@ -163,6 +163,7 @@ Status CtrlMsgPlugin::Initialize() {
   HIXL_CHK_STATUS_RET(TlsManager::GetInstance().GetTlsEnabled(tls_enabled_), "Failed to get process TLS mode");
   local_address_ = "unknown";
   peer_address_ = "unknown";
+  shutdown_.store(false, std::memory_order_release);
   initialized_ = true;
   return SUCCESS;
 }
@@ -632,7 +633,8 @@ Status CtrlMsgPlugin::ShutdownSocket() {
   return ShutdownSocketLocked();
 }
 
-Status CtrlMsgPlugin::ShutdownSocketLocked() const {
+Status CtrlMsgPlugin::ShutdownSocketLocked() {
+  shutdown_.store(true, std::memory_order_release);
   if (fd_ < 0) {
     return SUCCESS;
   }
@@ -645,6 +647,7 @@ Status CtrlMsgPlugin::ShutdownSocketLocked() const {
 }
 
 Status CtrlMsgPlugin::CloseLocked() {
+  shutdown_.store(true, std::memory_order_release);
   if (tls_session_ != nullptr) {
     tls_session_->Shutdown();
     tls_session_.reset();

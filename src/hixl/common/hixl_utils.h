@@ -115,6 +115,11 @@ inline bool IsUbMemProtocol(CommProtocol protocol) {
   return protocol == COMM_PROTOCOL_UB_MEM;
 }
 
+inline bool IsUbHcommProtocol(CommProtocol protocol) {
+  return protocol == COMM_PROTOCOL_UBC_CTP || protocol == COMM_PROTOCOL_UBC_TP || protocol == COMM_PROTOCOL_UBOE ||
+         protocol == COMM_PROTOCOL_UBG;
+}
+
 bool IsIntraRoceEnabled();
 
 const char *IntraRoceEnableStatusStr();

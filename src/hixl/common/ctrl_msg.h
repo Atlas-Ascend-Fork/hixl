@@ -54,6 +54,7 @@ enum class CtrlMsgType : int32_t {
   kGetMemInfoResp = 16,
   kChannelHandshakeReq = 17,
   kChannelHandshakeResp = 18,
+  kCreateChannelPermitResp = 19,
   kEnd
 };
 

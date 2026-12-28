@@ -32,6 +32,7 @@
 #include "cs/message/msg_receiver.h"
 
 namespace hixl {
+class EndpointPairLease;
 struct EndpointMemInfo {
   EndpointHandle endpoint_handle;
   MemHandle mem_handle;
@@ -73,6 +74,12 @@ class HixlCSServer {
     kDisconnected,
     kRejected,
   };
+  struct PairPermitContext {
+    CtrlMsgPluginPtr connection;
+    EndpointPtr ep;
+    ChannelDesc channel_desc{};
+    uint32_t timeout_ms{0U};
+  };
   static constexpr size_t kMaxPendingHandshakes = 128U;
   static constexpr uint32_t kChannelHandshakeTimeoutSec = 30U;
   static constexpr uint32_t kMaxCreateChannelTimeoutMs = 3600U * 1000U;
@@ -82,8 +89,14 @@ class HixlCSServer {
   Status RegisterMsgProcessors();
   Status MatchEndpointMsg(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) const;
   ChannelDesc BuildServerChannelDesc(const CreateChannelReq &req, const EndpointPtr &endpoint) const;
-  Status PrepareChannelCreation(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len, EndpointPtr &ep,
-                                ChannelDesc &channel_desc, uint32_t &timeout_ms);
+  Status PrepareChannelCreation(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len,
+                                PairPermitContext &ctx);
+  void ClearCreatingState(const CtrlMsgPluginPtr &connection, bool release_handshake);
+  bool ShouldAbortChannelCreate(const CtrlMsgPluginPtr &connection) const;
+  bool CheckAbortChannelCreate(const CtrlMsgPluginPtr &connection, const char *stage) const;
+  Status AcquireHighPrioPairLock(PairPermitContext &ctx, EndpointPairLease &pair_lease) const;
+  Status AcquireServerPairPermit(PairPermitContext &ctx, EndpointPairLease &pair_lease, bool &handled_without_create);
+  Status CreateChannelAfterPrepare(PairPermitContext &ctx, Status &fail_status, bool &suppress_resp);
   Status CreateChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
   Status HandleChannelHandshake(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
   TrackChannelResult TrackChannelIfConnected(const CtrlMsgPluginPtr &connection, const EndpointPtr &endpoint,
@@ -105,6 +118,8 @@ class HixlCSServer {
   Status RegisterDeviceFlagMemory(const std::vector<EndpointPtr> &endpoints);
   Status RegisterDeviceTransFinishedFlag(const std::vector<EndpointPtr> &device_endpoints, bool needs_transfer_pool,
                                          bool resolve_notify_addr);
+  static Status SendCreateChannelStatusMsg(const CtrlMsgPluginPtr &connection, CtrlMsgType msg_type,
+                                           const CreateChannelResp &resp);
   static Status SendCreateChannelResp(const CtrlMsgPluginPtr &connection, const CreateChannelResp &resp);
   static Status SendChannelHandshakeResp(const CtrlMsgPluginPtr &connection, Status result, bool done,
                                          const std::vector<uint8_t> &payload);
@@ -125,6 +140,7 @@ class HixlCSServer {
   CtrlMsgPluginPtr listener_connection_;
   int32_t epoll_fd_ = -1;
   std::atomic<bool> listener_running_{false};
+  std::atomic<bool> finalizing_{false};
   std::thread listener_;
 
   std::mutex client_mutex_;

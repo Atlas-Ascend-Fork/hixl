@@ -50,6 +50,7 @@ struct EndpointCapabilities {
   bool requires_device_trans_flag{false};
   uint32_t min_retry_interval{5U};
   uint32_t max_retry_interval{20U};
+  bool serialize_connect{false};
 };
 
 class Endpoint;

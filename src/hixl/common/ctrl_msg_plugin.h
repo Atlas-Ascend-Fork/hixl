@@ -11,6 +11,7 @@
 #ifndef CANN_HIXL_SRC_HIXL_COMMON_CTRL_MSG_PLUGIN_H_
 #define CANN_HIXL_SRC_HIXL_COMMON_CTRL_MSG_PLUGIN_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -63,6 +64,9 @@ class CtrlMsgPlugin {
   Status SetTcpUserTimeout(uint32_t timeout_ms) const;
   bool HasPending();
   bool IsUsable() const;
+  bool IsShutdown() const {
+    return shutdown_.load(std::memory_order_acquire);
+  }
   // SHA-256 fingerprint of the peer TLS certificate. UNSUPPORTED when TLS is not in use.
   Status GetPeerCertificateFingerprint(std::string &fingerprint) const;
   // Abandon an incomplete TLS message and wake I/O; the connection owner still closes the descriptor.
@@ -85,7 +89,7 @@ class CtrlMsgPlugin {
   Status SockAddrInit(const std::string &ip, uint32_t port, int32_t family, struct sockaddr_storage &addr,
                       socklen_t &len);
   Status CloseLocked();
-  Status ShutdownSocketLocked() const;
+  Status ShutdownSocketLocked();
   // Caller holds lifecycle_mutex_, or owns an accepted connection that has not been published yet.
   void UpdateSocketAddresses();
 
@@ -94,6 +98,7 @@ class CtrlMsgPlugin {
   int32_t fd_ = -1;
   bool initialized_ = false;
   bool tls_enabled_ = false;
+  std::atomic<bool> shutdown_{false};
   std::shared_ptr<TlsSession> tls_session_;
   std::string local_address_ = "unknown";
   std::string peer_address_ = "unknown";
