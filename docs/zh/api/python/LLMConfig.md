@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- Ascend 960DT系列产品：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id1 -->
@@ -251,6 +254,10 @@ enable_cache_manager(self, enable_cache_manager: bool)
 Ascend 950PR&950DT系列产品场景下，不支持配置为False。
 <!-- end id4 -->
 
+<!-- npu="960" id15 -->
+Ascend 960DT系列产品场景下，不支持配置为False。
+<!-- end id15 -->
+
 **调用示例**
 
 ```python
@@ -295,6 +302,9 @@ enable_remote_cache_accessible(self, enable_remote_cache_accessible: bool)
 <!-- npu="950" id6 -->
 <br>Ascend 950PR&950DT系列产品场景下，不支持配置为False。
 <!-- end id6 -->
+<!-- npu="960" id16 -->
+<br>Ascend 960DT系列产品场景下，不支持配置为False。
+<!-- end id16 -->
 
 **调用示例**
 
@@ -498,6 +508,10 @@ local_comm_res = ""
 <!-- npu="950" id10 -->
 Ascend 950PR&950DT系列产品场景的配置格式参考[gitcode](https://gitcode.com/cann/hixl/issues/38)，同时需要使能transfer_backend为hixl传输后端。不支持配置为空。
 <!-- end id10 -->
+
+<!-- npu="960" id17 -->
+Ascend 960DT系列产品场景的配置格式参考[gitcode](https://gitcode.com/cann/hixl/issues/38)，同时需要使能transfer_backend为hixl传输后端。不支持配置为空。
+<!-- end id17 -->
 
 **调用示例**
 

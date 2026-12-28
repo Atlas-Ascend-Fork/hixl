@@ -3,6 +3,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- Ascend 960DT系列产品：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id1 -->
@@ -119,7 +122,7 @@ Client侧`global_resource_config`当前支持的配置项如下。
 | roce_config.hixl_backend | 布尔 | 可选 | 控制`roce:host`是否使用HIXL原生RDMA verbs实现，默认false（沿用HCOMM）。非布尔值时初始化返回参数错误；通信两端须保持一致且均为`roce:host`，不一致时建链失败。 |
 | roce_config.retry_cnt | 数字或十进制数字字符串 | 可选 | RDMA重传次数上限，取值范围[1, 7]，默认7。优先级高于环境变量`HCCL_RDMA_RETRY_CNT`；超出范围或非整数时创建返回参数错误。 |
 | roce_config.timeout | 数字或十进制数字字符串 | 可选 | RDMA重传超时指数，取值范围[5, 20]，默认20。优先级高于环境变量`HCCL_RDMA_TIMEOUT`；超出范围或非整数时创建返回参数错误。 |
-| transfer_config.max_transfer_count_per_batch | 数字或十进制数字字符串 | 可选 | 单个内部传输批次最多包含的 buffer 数量。默认值为 **1920**；**Ascend 950PR&950DT系列产品 Host RoCE 的默认值及产品支持的最大值均为 1022**，配置时不可超过该上限。自定义配置后如业务报错，请根据错误日志中的具体提示排查。CANN 9.2.0 及以上版本支持该配置。<br><br>**取值范围**：取值为 `[1, 32766]` 的整数；HCCS 和 UB_MEM 链路限制为 `[1, 1920]`，Ascend 950PR&950DT系列产品 Host RoCE 的产品支持范围为 `[1, 1022]`。实际可用配置还受协议和硬件能力限制。<br><br>**使用场景**：适用于传输大量 KV Cache 数据块等一次传输包含多个 buffer、需要调整内部批次大小的场景。该参数控制 buffer 数量，不是单个 buffer 大小或传输总字节数；参与分批时，超过批次上限的 buffer 按原始顺序分批。<br><br>**配置影响**：调小该参数可能增加批次数量和处理开销；调大可能减少批次数量，并增大适用链路的 Client SQ/SCQ 深度和资源占用。性能影响需结合业务实测。<br><br>**SQ/SCQ 深度说明**：Client 侧按 `max(64, nextPowerOfTwo(配置值 + 2))` 计算，其中 `nextPowerOfTwo` 表示向上取到最近的 2 的幂。例如，配置为 **1022** 时深度为 **1024**，配置为 **1920** 时深度为 **2048**。Server 侧 SQ/SCQ 深度固定为 **64**。上述深度计算适用于支持该配置的 RoCE/URMA 链路。<br><br>**UB_MEM 说明**：`fabric_memory.enable_aicpu_unfold=false` 时，该参数不参与分批，但仍校验取值范围。 |
+| transfer_config.max_transfer_count_per_batch | 数字或十进制数字字符串 | 可选 | 单个内部传输批次最多包含的 buffer 数量。默认值为**1920**。CANN 9.2.0 及以上版本支持该配置。<br><br>**取值范围**：取值为 `[1, 32766]` 的整数；HCCS和UB_MEM链路限制为 `[1, 1920]`。<br><br>**使用场景**：适用于传输大量 KV Cache 数据块等一次传输包含多个 buffer、需要调整内部批次大小的场景。该参数控制 buffer 数量，不是单个 buffer 大小或传输总字节数；参与分批时，超过批次上限的 buffer 按原始顺序分批。<br><br>**配置影响**：调小该参数可能增加批次数量和处理开销；调大可能减少批次数量，并增大适用链路的 Client SQ/SCQ 深度和资源占用。性能影响需结合业务实测。<br><br>**SQ/SCQ 深度说明**：Client 侧按 `max(64, nextPowerOfTwo(配置值 + 2))` 计算，其中 `nextPowerOfTwo` 表示向上取到最近的 2 的幂。例如，配置为 **1022** 时深度为 **1024**，配置为 **1920** 时深度为 **2048**。Server 侧 SQ/SCQ 深度固定为 **64**。上述深度计算适用于支持该配置的 RoCE/URMA 链路。<br><br>**UB_MEM 说明**：`fabric_memory.enable_aicpu_unfold=false` 时，该参数不参与分批，但仍校验取值范围。|
 | transfer_config.max_inflight_desc | 数字或十进制数字字符串 | 可选 | 传输任务下发时允许同时在途的描述符总数上限，取值为 128 的整数倍，同一 device 以首个生效的配置模式为准（包括默认开启、显式正值严格上限与 `-1` 关闭，后续冲突配置记录告警并保持现有模式）。未配置时默认开启约 32 MB 的可溢出缓存池（10240 个槽位，1310720 个描述符），池满时自动回退为临时运行时申请（若默认池初始化失败亦自动降级为临时申请）；显式配置取值为 [128, 42000000] 内 128 的整数倍时启用严格上限，按实际下发的 kernel 数预占槽位，槽位不足返回 `HIXL_RESOURCE_EXHAUSTED`，链路保持连接，待在途传输完成后重试即可；`-1` 表示关闭缓存池。每个槽位最多承载 128 个描述符（约 3.2 KB），每个在途传输至少占用一个槽位，传输完成后归还；当内部拆批（如较小的 `max_transfer_count_per_batch` 或跨批次边界）产生更多 kernel 时会额外占用槽位；例如取值 819200（约 20 MB）时约支持 6400 个单批次在途传输。开启后缓存池占用的内存来源因产品而异（host 内存模式下仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置时仅使用 host 映射内存），见下文。 |
 | fabric_memory.max_capacity | 整数 | 可选 | UB_MEM虚拟内存池大小，单位TB，取值范围(0, 1024]，默认32。仅当本次创建的endpoint协议为UB_MEM时生效；必须在本进程第一次创建UB_MEM的Server或Client之前配置，取值不在范围内时创建失败并返回参数错误。A3平台未显式配置`fabric_memory.start_address`时默认限制在[40TB, 80TB)安全窗口内，容量超过40TB初始化会返回参数错误（确认驱动支持VA >= 80TB时可显式配置`fabric_memory.start_address`）；若默认整块预留失败并降级为2TB分段预留，单块连续注册/申请的内存上限为2TB。 |
 | fabric_memory.start_address | 整数 | 可选 | UB_MEM虚拟内存池起始地址，单位TB，取值范围[0, 1024]，默认40。仅当本次创建的endpoint协议为UB_MEM时生效；必须在本进程第一次创建UB_MEM的Server或Client之前配置，取值不在范围内时创建失败并返回参数错误。 |
@@ -129,6 +132,16 @@ Client侧`global_resource_config`当前支持的配置项如下。
 | tls_config.key_pem | 字符串 | TLS启用时必选 | 控制面TCP TLS私钥PEM内容，单份内容最大64KB。必须与`tls_config.cert_file`成对配置；不成对或超过64KB时创建失败并返回参数错误，不会降级为明文。 |
 | tls_config.ca_file | 字符串 | TLS启用时必选 | 用于校验对端证书的CA文件路径，TLS启用时必选。 |
 | tls_config.ciphers | 字符串 | 可选 | OpenSSL加密套件，仅对TLS 1.2生效。例如`ECDHE-RSA-AES256-GCM-SHA384`，非法取值时创建返回参数错误。 |
+
+<!-- npu="960,950" id14 -->
+#### transfer_config.max_transfer_count_per_batch参数的补充说明 <a id="refer"></a>
+<!-- npu="950" id15 -->
+- Ascend 950PR&950DT系列产品：Host RoCE的默认值为1022，配置时不可超过该上限。自定义配置后如业务报错，请根据错误日志中的具体提示排查。Host RoCE的支持范围为 `[1, 1022]`。实际可用配置还受协议和硬件能力限制。
+<!-- end id15 -->
+<!-- npu="960" id16 -->
+- Ascend 960DT系列产品：Host RoCE的默认值为1022，配置时不可超过该上限。自定义配置后如业务报错，请根据错误日志中的具体提示排查。Host RoCE的支持范围为 `[1, 1022]`。实际可用配置还受协议和硬件能力限制。
+<!-- end id16 -->
+<!-- end id14 -->
 
 开启 `transfer_config.max_inflight_desc` 后，缓存池占用的内存来源因产品而异：
 
@@ -141,6 +154,9 @@ Client侧`global_resource_config`当前支持的配置项如下。
 <!-- npu="950" id6 -->
 - Ascend 950PR&950DT系列产品：PCIe 连接时占用 device 内存，其余情况占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
 <!-- end id6 -->
+<!-- npu="960" id8 -->
+- Ascend 960DT系列产品：PCIe 连接时占用 device 内存，其余情况占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
+<!-- end id8 -->
 
 其他机型占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
 
@@ -154,7 +170,14 @@ Server配置示例：
 }
 ```
 
-Client配置示例（`max_transfer_count_per_batch` 默认值为1920；Ascend 950PR&950DT系列产品 Host RoCE 默认值及产品支持的最大值为1022）：
+Client配置示例（`max_transfer_count_per_batch` 默认值为1920）：
+
+<!-- npu="950" id9 -->
+- Ascend 950PR&950DT系列产品Host RoCE默认值及产品支持的最大值为1022。
+<!-- end id9 -->
+<!-- npu="960" id10 -->
+- Ascend 960DT系列产品Host RoCE默认值及产品支持的最大值为1022。
+<!-- end id10 -->
 
 ```json
 {
@@ -163,7 +186,16 @@ Client配置示例（`max_transfer_count_per_batch` 默认值为1920；Ascend 95
 }
 ```
 
-UB_MEM配置示例（Server与Client均可使用，仅支持Atlas A3系列产品、Ascend 950PR&950DT系列产品）：
+UB_MEM配置示例（Server与Client均可使用），该配置支持的产品如下：
+<!-- npu="A3" id12 -->
+- Atlas A3系列产品
+<!-- end id12 -->
+<!-- npu="950" id11 -->
+- Ascend 950PR&950DT系列产品
+<!-- end id11 -->
+<!-- npu="960" id13 -->
+- Ascend 960DT系列产品
+<!-- end id13 -->
 
 ```json
 {

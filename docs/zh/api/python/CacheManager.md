@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id18 -->
+- Ascend 960DT系列产品：支持
+<!-- end id18 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id1 -->
@@ -13,12 +16,18 @@
 <!-- end id3 -->
 
 说明：
+
 <!-- npu="910b" id4 -->
 针对Atlas A2系列产品，仅支持Atlas 800I A2推理服务器、A200I A2 Box异构组件。
 <!-- end id4 -->
+
 <!-- npu="950" id5 -->
 针对Ascend 950PR&950DT系列产品，不支持remap_registered_memory。
 <!-- end id5 -->
+
+<!-- npu="960" id19 -->
+针对Ascend 960DT系列产品，不支持remap_registered_memory。
+<!-- end id19 -->
 
 ## CacheManager构造函数
 
@@ -250,6 +259,10 @@ register_blocks_cache(cache_desc: CacheDesc, addrs: List[int], blocks_cache_key:
 Ascend 950PR&950DT系列产品场景下，无约束。
 <!-- end id16 -->
 
+<!-- npu="960" id20 -->
+Ascend 960DT系列产品场景下，无约束。
+<!-- end id20 -->
+
 ## transfer\_cache\_async
 
 **功能说明**
@@ -449,6 +462,9 @@ cache_manager.remap_registered_memory(mem_info)
 <!-- npu="950" id17 -->
 <br>Ascend 950PR&950DT系列产品不支持该接口。
 <!-- end id17 -->
+<!-- npu="960" id21 -->
+<br>Ascend 960DT系列产品不支持该接口。
+<!-- end id21 -->
 
 **约束说明**
 

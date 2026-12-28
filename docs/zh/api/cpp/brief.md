@@ -12,3 +12,6 @@
 <!-- npu="950" id5 -->
 - Ascend 950PR&950DT系列产品：超节点内支持的协议包括：UB、RoCE、UB_RTP、UBoE，超节点间支持的协议包括：RoCE、UB_RTP、UBoE。
 <!-- end id5 -->
+<!-- npu="960" id1 -->
+- Ascend 960DT系列产品：超节点内支持的协议包括：UB、RoCE、UB_RTP、UBoE，超节点间支持的协议包括：RoCE、UB_RTP、UBoE。
+<!-- end id1 -->

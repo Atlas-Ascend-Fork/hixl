@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id12 -->
+- Ascend 960DT系列产品：支持
+<!-- end id12 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id1 -->
@@ -16,9 +19,14 @@
 <!-- npu="910b" id4 -->
 针对Atlas A2系列产品，仅支持Atlas 800I A2推理服务器、A200I A2 Box异构组件。
 <!-- end id4 -->
+
 <!-- npu="950" id5 -->
 针对Ascend 950PR&950DT系列产品，不支持link、unlink和query_register_mem_status。
 <!-- end id5 -->
+
+<!-- npu="960" id14 -->
+针对Ascend 960DT系列产品，不支持link、unlink和query_register_mem_status。
+<!-- end id14 -->
 
 ## LLMDataDist构造函数
 
@@ -341,6 +349,9 @@ link(comm_name: str, cluster_rank_info: Dict[int, int], rank_table: str) -> int
 <!-- npu="950" id6 -->
 - Ascend 950PR&950DT系列产品不支持该接口。
 <!-- end id6 -->
+<!-- npu="960" id15 -->
+- Ascend 960DT系列产品不支持该接口。
+<!-- end id15 -->
 
 ## unlink
 
@@ -375,6 +386,10 @@ unlink(comm_id: int)
 <!-- npu="950" id7 -->
 Ascend 950PR&950DT系列产品不支持该接口。
 <!-- end id7 -->
+
+<!-- npu="960" id16 -->
+Ascend 960DT系列产品不支持该接口。
+<!-- end id16 -->
 
 **约束说明**
 
@@ -413,6 +428,10 @@ query_register_mem_status(comm_id: int) -> RegisterMemStatus
 <!-- npu="950" id8 -->
 Ascend 950PR&950DT系列产品不支持该接口。
 <!-- end id8 -->
+
+<!-- npu="960" id17 -->
+Ascend 960DT系列产品不支持该接口。
+<!-- end id17 -->
 
 **约束说明**
 

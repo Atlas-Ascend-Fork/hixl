@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id4 -->
+- Ascend 960DT系列产品：支持
+<!-- end id4 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id1 -->
@@ -95,10 +98,12 @@ initialize(local_engine: str, options: Dict[str, str] = {}) -> int
 <!-- npu="950" id61 -->
 - Ascend 950PR&950DT系列产品：`EnableUseFabricMem`、`RdmaTrafficClass`、`RdmaServiceLevel`、`AutoConnect`、`GlobalResourceConfig`、`LocalCommRes`。
 <!-- end id61 -->
+<!-- npu="960" id5 -->
+- Ascend 960DT系列产品：`EnableUseFabricMem`、`RdmaTrafficClass`、`RdmaServiceLevel`、`AutoConnect`、`GlobalResourceConfig`、`LocalCommRes`。
+<!-- end id5 -->
 
-> 说明：`RdmaTrafficClass`、`RdmaServiceLevel` 仅适用于RoCE场景。
-
-> 说明：环境变量请参考[HCCL环境变量参考](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/hccl_env/README.md)，ranktable请参考《[HCCL集合通信库](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/README.md)》。
+> 说明：
+> `RdmaTrafficClass`、`RdmaServiceLevel` 仅适用于RoCE场景。环境变量请参考[HCCL环境变量参考](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/hccl_env/README.md)，ranktable请参考《[HCCL集合通信库](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/README.md)》。
 
 <a id="option_enable_use_fabric_mem"></a>
 
@@ -249,17 +254,44 @@ options = {hixl.OPTION_GLOBAL_RESOURCE_CONFIG: json.dumps(resource_config)}
 
 **产品支持情况**
 
-<!-- npu="950" id70 -->
-- `comm_resource_config.link_priority`：仅支持Ascend 950PR&950DT系列产品。
+<!-- npu="960,950" id70 -->
+- `comm_resource_config.link_priority`：支持的产品如下
+  <!-- npu="950" id6 -->
+  - Ascend 950PR&950DT系列产品
+  <!-- end id6 -->
+  <!-- npu="960" id7 -->
+  - Ascend 960DT系列产品
+  <!-- end id7 -->
 <!-- end id70 -->
-<!-- npu="950" id69 -->
-- `comm_resource_config.nic_topo_path`：仅支持Ascend 950PR&950DT系列产品。
+<!-- npu="960,950" id69 -->
+- `comm_resource_config.nic_topo_path`：支持的产品如下
+  <!-- npu="950" id38 -->
+  - Ascend 950PR&950DT系列产品
+  <!-- end id38 -->
+  <!-- npu="960" id39 -->
+  - Ascend 960DT系列产品
+  <!-- end id39 -->
 <!-- end id69 -->
-<!-- npu="950,A3" id67 -->
-- `fabric_memory.*`：仅支持Atlas A3系列产品、Ascend 950PR&950DT系列产品。
+<!-- npu="960,950,A3" id67 -->
+- `fabric_memory.*`：支持的产品如下
+  <!-- npu="A3" id40 -->
+  - Atlas A3系列产品
+  <!-- end id40 -->
+  <!-- npu="950" id41 -->
+  - Ascend 950PR&950DT系列产品
+  <!-- end id41 -->
+  <!-- npu="960" id45 -->
+  - Ascend 960DT系列产品
+  <!-- end id45 -->
 <!-- end id67 -->
 <!-- npu="A3,910b" id68 -->
-- `channel_pool.high_waterline`、`channel_pool.low_waterline`：仅通信域模式下支持Atlas A2系列产品、Atlas A3系列产品。
+- `channel_pool.high_waterline`、`channel_pool.low_waterline`：仅通信域模式下支持，支持的产品如下
+  <!-- npu="910b" id46 -->
+  - Atlas A2系列产品
+  <!-- end id46 -->
+  <!-- npu="A3" id47 -->
+  - Atlas A3系列产品
+  <!-- end id47 -->
 <!-- end id68 -->
 
 **详细说明与使用示例**
@@ -281,9 +313,26 @@ options = {hixl.OPTION_GLOBAL_RESOURCE_CONFIG: json.dumps(resource_config)}
     - 显式配置`"ubmem"`时，自动生成Device ubmem endpoint。
     - 环境变量中设置`HCCL_INTRA_ROCE_ENABLE=1`时，表示仅使用RoCE进行传输，此时无论protocol_desc配置了什么，初始化成功后都只使用RoCE进行传输。
   <!-- end id62 -->
+  <!-- npu="960" id48 -->
+  - Ascend 960DT系列产品说明：
+    - 未配置该字段或`protocol_desc`配置为空时，HIXL会尝试生成`"ub_ctp:device"`、`"uboe:device"`、`"ub_rtp:device"`所需的LocalCommRes资源，且不对生成结果过滤。
+    - 仅配置`"ub_ctp:device"`时，自动生成Device UB资源，Host内存通过UBMEM映射到Device地址后使用Device UB链路传输；同时配置`"ub_ctp:device"`和`"ub_ctp:host"`时，自动生成Device+Host UB资源并使用纯URMA路径；配置`"ub_ctp"`与上述组合等价；单独配置`"ub_ctp:host"`时仅保留Host UB CTP Endpoint。
+    - 显式配置`"roce:host"`时，hixl engine会生成Host RoCE所需的资源。可配置`nic_topo_path`指定亲和关系；满足部分条件时，未配置`nic_topo_path`将按DCMI接口探测结果自动选择，具体详见[nic_topo_path](#grc_nic_topo_path)。
+    - 显式配置`"ubmem"`时，自动生成Device ubmem endpoint。
+    - 环境变量中设置`HCCL_INTRA_ROCE_ENABLE=1`时，表示仅使用RoCE进行传输，此时无论protocol_desc配置了什么，初始化成功后都只使用RoCE进行传输。
+  <!-- end id48 -->
   - 手工配置 `LocalCommRes` 时，`"ub_ctp"` 要求同时提供Device和Host UB CTP Endpoint。
-  <!-- npu="950,A3" id66 -->
-  - `ubmem` 仅支持超节点内传输，仅支持Atlas A3系列产品、Ascend 950PR&950DT系列产品（当前仅支持单server内），对于Atlas A3系列产品，如果要使能跨超节点自动选择roce协议，需要同时配置为 `["ubmem", "roce:device"]`；
+  <!-- npu="960,950,A3" id66 -->
+  - `ubmem` 仅支持超节点内传输。支持的产品如下
+    <!-- npu="A3" id49 -->
+    - Atlas A3系列产品：如果要使能跨超节点自动选择roce协议，需要同时配置为 `["ubmem", "roce:device"]`。
+    <!-- end id49 -->
+    <!-- npu="950" id50 -->
+    - Ascend 950PR&950DT系列产品：当前仅支持单server内。
+    <!-- end id50 -->
+    <!-- npu="960" id55 -->
+    - Ascend 960DT系列产品：当前仅支持单server内。
+    <!-- end id55 -->
   <!-- end id66 -->
 
 <a id="grc_link_priority"></a>
@@ -323,6 +372,9 @@ options = {
 <!-- npu="950" id58 -->
   - Ascend 950PR&950DT系列产品：未配置时，由底层通信组件自动选择可用端口，HIXL自动查询实际监听端口。
 <!-- end id58 -->
+  <!-- npu="960" id63 -->
+  - Ascend 960DT系列产品：未配置时，由底层通信组件自动选择可用端口，HIXL自动查询实际监听端口。
+  <!-- end id63 -->
 
 <a id="grc_qos"></a>
 
@@ -440,9 +492,21 @@ options = {
 
 <a id="grc_transfer_batch"></a>
 
-- **max_transfer_count_per_batch**：单个内部传输批次最多包含的 buffer 数量。默认值为 **1920**；**Ascend 950PR&950DT系列产品 Host RoCE 的默认值及产品支持的最大值均为 1022**，配置时不可超过该上限。自定义配置后如业务报错，请根据错误日志中的具体提示排查。CANN 9.2.0 及以上版本支持该配置。
+- **max_transfer_count_per_batch**：单个内部传输批次最多包含的 buffer 数量。默认值为1920；CANN 9.2.0 及以上版本支持该配置。
+  <!-- npu="950" id64 -->
+  - Ascend 950PR&950DT系列产品：Host RoCE的默认值及产品支持的最大值均为1022，配置时不可超过该上限。自定义配置后如业务报错，请根据错误日志中的具体提示排查。
+  <!-- end id64 -->
+  <!-- npu="960" id71 -->
+  - Ascend 960DT系列产品：Host RoCE的默认值及产品支持的最大值均为1022，配置时不可超过该上限。自定义配置后如业务报错，请根据错误日志中的具体提示排查。
+  <!-- end id71 -->
 
-- **取值范围**：取值为 `[1, 32766]` 的整数；HCCS/FabricMem 链路限制为 `[1, 1920]`，Ascend 950PR&950DT系列产品 Host RoCE 的产品支持范围为 `[1, 1022]`。实际可用配置还受协议和硬件能力限制。
+- **取值范围**：取值为 `[1, 32766]` 的整数；HCCS/FabricMem链路限制为 `[1, 1920]`。
+  <!-- npu="950" id72 -->
+  - Ascend 950PR&950DT系列产品：Host RoCE的产品支持范围为 `[1, 1022]`。实际可用配置还受协议和硬件能力限制。
+  <!-- end id72 -->
+  <!-- npu="960" id73 -->
+  - Ascend 960DT系列产品：Host RoCE的产品支持范围为 `[1, 1022]`。实际可用配置还受协议和硬件能力限制。
+  <!-- end id73 -->
 
 - **使用场景**：适用于传输大量 KV Cache 数据块等一次传输包含多个 buffer、需要调整内部批次大小的场景。该参数控制 buffer 数量，不是单个 buffer 大小或传输总字节数；参与分批时，超过批次上限的 buffer 按原始顺序分批。
 
@@ -456,9 +520,20 @@ options = {
 
 ```jsonc
 {
-    "transfer_config.max_transfer_count_per_batch": 1022 //可选，单个内部传输批次最多包含的 buffer 数量，默认1920；Ascend 950PR&950DT系列产品 Host RoCE 默认值及产品支持的最大值为1022
+    "transfer_config.max_transfer_count_per_batch": 1022 //可选，单个内部传输批次最多包含的 buffer 数量，默认1920；
 }
 ```
+
+<!-- npu="960,950" id76 -->
+如上示例参数的补充说明如下：
+<!-- end id76 -->
+
+<!-- npu="950" id74 -->
+- Ascend 950PR&950DT系列产品：Host RoCE默认值及产品支持的最大值为1022。
+<!-- end id74 -->
+<!-- npu="960" id75 -->
+- Ascend 960DT系列产品：Host RoCE默认值及产品支持的最大值为1022。
+<!-- end id75 -->
 
 <a id="grc_max_inflight_desc"></a>
 
@@ -473,6 +548,9 @@ options = {
 <!-- npu="950" id91 -->
 - Ascend 950PR&950DT系列产品：PCIe 连接时占用 device 内存，其余情况占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
 <!-- end id91 -->
+<!-- npu="960" id77 -->
+- Ascend 960DT系列产品：PCIe 连接时占用 device 内存，其余情况占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
+<!-- end id77 -->
 
 其他机型占用 host 内存（仅默认缓存池在初始化时额外预分配最多约 32 MB device 镜像用于多描述符批次，申请失败自动回退；显式配置 `max_inflight_desc` 时仅使用 host 映射内存，不额外申请 device 镜像）。
 
@@ -663,6 +741,9 @@ options = {
 <!-- npu="950" id53 -->
 - Ascend 950PR&950DT系列产品：不配置或配置为空串时由HIXL自动生成。自动生成的注意事项见下方"Ascend 950PR&950DT系列产品注意事项"。
 <!-- end id53 -->
+<!-- npu="960" id78 -->
+- Ascend 960DT系列产品：不配置或配置为空串时由HIXL自动生成。自动生成的注意事项见下方"Ascend 960DT系列产品注意事项"。
+<!-- end id78 -->
 
 <a id="lcr_net_instance_id"></a>
 
@@ -689,6 +770,14 @@ options = {
 2. 目前仅UB场景支持自动生成 `net_instance_id` 与 `endpoint_list`。如需自行配置LocalCommRes，可使用工具辅助生成指定NPU的信息，详见 [scripts/tools/hixl_tool/readme.md](../../../../scripts/tools/hixl_tool/readme.md)。
 3. UB场景下，若 `endpoint_list` 仅配置placement为device的UB endpoint，则仅支持Device地址的注册和传输；若仅配置placement为host的UB endpoint，则仅支持Host地址的注册和传输。需要同时使用Device和Host地址时，需同时配置对应placement的UB endpoint。
 <!-- end id54 -->
+
+<!-- npu="960" id79 -->
+**Ascend 960DT系列产品注意事项**
+
+1. 自动生成LocalCommRes要求LCNE版本不低于 `LCNE: UBM_2.0.0.B011`（可前往1213前台执行 `dis startup` 查看LCNE版本信息），HDK版本不低于 `25.1.RC1.B108`（可通过 `npu-smi info` 查看HDK版本信息）。
+2. 目前仅UB场景支持自动生成 `net_instance_id` 与 `endpoint_list`。如需自行配置LocalCommRes，可使用工具辅助生成指定NPU的信息，详见 [scripts/tools/hixl_tool/readme.md](../../../../scripts/tools/hixl_tool/readme.md)。
+3. UB场景下，若 `endpoint_list` 仅配置placement为device的UB endpoint，则仅支持Device地址的注册和传输；若仅配置placement为host的UB endpoint，则仅支持Host地址的注册和传输。需要同时使用Device和Host地址时，需同时配置对应placement的UB endpoint。
+<!-- end id79 -->
 
 **配置样例**
 
@@ -890,6 +979,9 @@ ret, handle = engine.register_mem(mem_desc, hixl.MemType.MEM_DEVICE)
 <!-- npu="950" id14 -->
 - Ascend 950PR&950DT系列产品场景下，使用host RoCE网卡当前不支持注册"aclrtMallocHost"申请出来的内存，可使用malloc等方式。
 <!-- end id14 -->
+<!-- npu="960" id80 -->
+- Ascend 960DT系列产品场景下，使用host RoCE网卡当前不支持注册"aclrtMallocHost"申请出来的内存，可使用malloc等方式。
+<!-- end id80 -->
 
 ## deregister\_mem
 

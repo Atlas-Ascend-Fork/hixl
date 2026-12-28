@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id23 -->
+- Ascend 960DT系列产品：支持
+<!-- end id23 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id1 -->
@@ -126,6 +129,9 @@ OPTION_LOCAL_COMM_RES参数补充说明如下：
  <!-- npu="950" id4 -->
  - Ascend 950PR&950DT系列产品场景下，配置格式参考[通信资源配置字段说明](./HIXL-interface.md#通信资源配置字段说明)。同时需要使能OPTION_TRANSFER_BACKEND为hixl传输后端。该option必选，配置为空不会自动生成相关信息。
  <!-- end id4 -->
+ <!-- npu="960" id24 -->
+ - Ascend 960DT系列产品场景下，配置格式参考[通信资源配置字段说明](./HIXL-interface.md#通信资源配置字段说明)。同时需要使能OPTION_TRANSFER_BACKEND为hixl传输后端。该option必选，配置为空不会自动生成相关信息。
+ <!-- end id24 -->
 
 如上表格中ranktable具体信息请参见《[HCCL集合通信库](https://gitcode.com/cann/hccl/blob/master/docs/zh/user_guide/README.md)》。<br>OPTION_LOCAL_COMM_RES配置version为"1.3"时，通信资源配置字段说明请参考[HIXL接口文档](./HIXL-interface.md#通信资源配置字段说明)。
 
