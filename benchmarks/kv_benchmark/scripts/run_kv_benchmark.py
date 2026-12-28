@@ -268,10 +268,24 @@ def combine_results(output_dir: str, num_processes: int) -> Path | None:
     for csv_path in rank_csvs:
         try:
             with csv_path.open(newline="", encoding="utf-8") as csv_file:
-                reader = csv.DictReader(csv_file)
+                reader = csv.DictReader(csv_file, strict=True)
+                columns = reader.fieldnames or []
+                if not columns or len(set(columns)) != len(columns):
+                    raise csv.Error(f"expected a nonempty, unique header, got {columns}")
                 if fieldnames is None:
-                    fieldnames = reader.fieldnames
-                rank_rows = list(reader)
+                    fieldnames = columns
+                elif set(columns) != set(fieldnames):
+                    raise csv.Error(f"expected columns {fieldnames}, got {columns}")
+                rank_rows = []
+                for row in reader:
+                    if None in row or None in row.values():
+                        actual = sum(row[name] is not None for name in columns)
+                        actual += len(row.get(None, []))
+                        raise csv.Error(
+                            f"line {reader.line_num}: got {actual} fields, "
+                            f"expected {len(columns)} columns"
+                        )
+                    rank_rows.append(row)
         except (OSError, UnicodeError, csv.Error) as exc:
             log.error(
                 "[ERROR] failed to read KV benchmark result CSV %s: %s", csv_path, exc
