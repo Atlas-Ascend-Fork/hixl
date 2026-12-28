@@ -66,6 +66,27 @@ def _reject_unknown_pull_kwargs(kwargs: Dict) -> None:
     raise_if_false(not unknown, "unexpected arguments: {0}", unknown)
 
 
+def _push_layer_ranges(src, dst, layer_count):
+    check_layer_range("src_layer_range", src, True)
+    check_layer_range("dst_layer_range", dst, True)
+    if src is None:
+        src = range(layer_count)
+    if dst is None:
+        dst = range(layer_count)
+    # Validate the entire local range before dispatching the first layer.
+    raise_if_false(
+        src.stop <= layer_count,
+        "src_layer_range {0} exceeds the source layer range [0, {1})",
+        src,
+        layer_count,
+    )
+    raise_if_false(
+        len(src) == len(dst),
+        "src_layer_range size should be equal to size of dst_layer_range size.",
+    )
+    return src, dst
+
+
 class CacheManager(object):
     """
     提供了一组Cache的操作函数, 在LLMEngine初始化后通过LLMEngine获取实例
@@ -852,19 +873,10 @@ class CacheManager(object):
             tensor_num_per_layer,
             src_cache.cache_desc.num_tensors,
         )
-        check_layer_range("src_layer_range", src_layer_range, True)
-        check_layer_range("dst_layer_range", dst_layer_range, True)
-        if src_layer_range is None:
-            src_layer_range = range(
-                0, src_cache.cache_desc.num_tensors // tensor_num_per_layer
-            )
-        if dst_layer_range is None:
-            dst_layer_range = range(
-                0, src_cache.cache_desc.num_tensors // tensor_num_per_layer
-            )
-        raise_if_false(
-            len(src_layer_range) == len(dst_layer_range),
-            "src_layer_range size should be equal to size of dst_layer_range size.",
+        src_layer_range, dst_layer_range = _push_layer_ranges(
+            src_layer_range,
+            dst_layer_range,
+            src_cache.cache_desc.num_tensors // tensor_num_per_layer,
         )
         check_int64("size", size)
         raise_if_false(
@@ -950,19 +962,10 @@ class CacheManager(object):
             tensor_num_per_layer,
             src_cache.cache_desc.num_tensors,
         )
-        check_layer_range("src_layer_range", src_layer_range, True)
-        check_layer_range("dst_layer_range", dst_layer_range, True)
-        if src_layer_range is None:
-            src_layer_range = range(
-                0, src_cache.cache_desc.num_tensors // tensor_num_per_layer
-            )
-        if dst_layer_range is None:
-            dst_layer_range = range(
-                0, src_cache.cache_desc.num_tensors // tensor_num_per_layer
-            )
-        raise_if_false(
-            len(src_layer_range) == len(dst_layer_range),
-            "src_layer_range size should be equal to size of dst_layer_range size.",
+        src_layer_range, dst_layer_range = _push_layer_ranges(
+            src_layer_range,
+            dst_layer_range,
+            src_cache.cache_desc.num_tensors // tensor_num_per_layer,
         )
 
         log.info(

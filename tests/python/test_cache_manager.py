@@ -15,6 +15,7 @@
 
 import time
 import unittest
+from unittest.mock import Mock
 import ctypes
 
 import llm_datadist as ld
@@ -25,6 +26,29 @@ _INVALID_ID = 2**64 - 1
 
 for item in v2_list:
     globals()[item] = getattr(ld, item)
+
+
+class PushLayerRangeTest(unittest.TestCase):
+    def test_invalid_source_range_dispatches_no_layers(self):
+        from llm_datadist.v2.cache_manager import CacheManager
+
+        backend = Mock()
+        manager = CacheManager(backend, {"llm.EnableRemoteCacheAccessible": "1"})
+        desc = CacheDesc(4, [2, 4], DataType.DT_INT8, Placement.DEVICE)
+        for blocks in (False, True):
+            with self.subTest(blocks=blocks):
+                cache = Cache(1, desc, [1, 2, 3, 4], manager, False, blocks)
+                ranges = dict(src_layer_range=range(1, 3), dst_layer_range=range(2))
+                with self.assertRaisesRegex(LLMException, "src_layer_range"):
+                    if blocks:
+                        manager.push_blocks(
+                            BlocksCacheKey(2, 0), cache, [0], [0], **ranges
+                        )
+                    else:
+                        manager.push_cache(
+                            CacheKeyByIdAndIndex(2, 0, 0), cache, **ranges
+                        )
+                backend.transfer_cache_v2.assert_not_called()
 
 
 class LlmCacheManagerSt(unittest.TestCase):
