@@ -26,6 +26,7 @@
 #include "depends/mmpa/src/mmpa_stub.h"
 #include "depends/sys_api/src/sys_api_wrap.h"
 #include "engine/test_mmpa_utils.h"
+#include "proxy/hccp_proxy_test_helpers.h"
 
 namespace hixl {
 
@@ -71,6 +72,8 @@ class DirectMultiChannelTransportTest : public ::testing::Test {
   void SetUp() override {
     acl_stub_ = endpoint_test::CreateAclRuntimeStub("Ascend910_9391", 0, 0, 9, 8);
     llm::AclRuntimeStub::SetInstance(acl_stub_);
+    // ResolveNotifyAddress loads libra; preload the stubs so this fixture does not depend on which cases ran before.
+    hccp_proxy_test::EnsureLibRaStubLoaded();
     hixl_test::InstallSysApiHooks(std::make_shared<hixl::test::KernelJsonMmpaStub>());
     DsmiStubSetInterconType(4U);
     options_ubg_[hixl::OPTION_LOCAL_COMM_RES] = AscendString(BuildUbgLocalCommRes().c_str());

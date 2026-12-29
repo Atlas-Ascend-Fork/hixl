@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -310,6 +311,7 @@ TEST_F(HostRegisterProxyTest, ConcurrentRegisterUnregisterAndQuery) {
 TEST_F(HostRegisterProxyTest, ConcurrentQueryWhileEntryIsErased) {
   const int32_t dev_phy_id = GetUniqueDevPhyId();
   constexpr int32_t kThreadNum = 8;
+  constexpr int32_t kQueryThreadNum = kThreadNum / 2;
   constexpr int32_t kLoopNum = 2000;
   int32_t test_data = 42;
   void *host_addr = &test_data;
@@ -317,6 +319,15 @@ TEST_F(HostRegisterProxyTest, ConcurrentQueryWhileEntryIsErased) {
   ASSERT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, device_addr), SUCCESS);
   ASSERT_NE(device_addr, nullptr);
   ASSERT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+
+  // 两条读取路径在这里确定性地走一遍：表项存在时查询成功，引用计数减到 0 表项被删除后查询失败。
+  // 并发阶段每条路径是否出现取决于线程调度，不作为断言。
+  ASSERT_EQ(HostRegisterProxy::RegisterByDev(dev_phy_id, host_addr, kTestMemSize, device_addr), SUCCESS);
+  void *queried_addr = nullptr;
+  ASSERT_EQ(HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, queried_addr), SUCCESS);
+  EXPECT_EQ(queried_addr, device_addr);
+  ASSERT_EQ(HostRegisterProxy::UnregisterByDev(dev_phy_id, host_addr), SUCCESS);
+  EXPECT_NE(HostRegisterProxy::GetRegisteredDeviceAddrByDev(dev_phy_id, host_addr, queried_addr), SUCCESS);
 
   std::atomic<int32_t> query_success_cnt = 0;
   std::atomic<int32_t> query_fail_cnt = 0;
@@ -343,9 +354,8 @@ TEST_F(HostRegisterProxyTest, ConcurrentQueryWhileEntryIsErased) {
     thread.join();
   }
 
-  // 查询线程既遇到过表项存在，也遇到过表项已被删除，两种读取路径都执行过
-  EXPECT_GT(query_success_cnt.load(), 0);
-  EXPECT_GT(query_fail_cnt.load(), 0);
+  // 每次查询都要么成功要么失败，没有第三种结果；查询成功时地址必须正确（已在循环内断言）
+  EXPECT_EQ(query_success_cnt.load() + query_fail_cnt.load(), kQueryThreadNum * kLoopNum);
 
   // 每次注册都由同一线程注销，用例结束后表项应已删除
   void *retrieved_dev_addr = nullptr;

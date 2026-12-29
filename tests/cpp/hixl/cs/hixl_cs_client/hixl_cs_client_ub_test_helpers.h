@@ -29,6 +29,7 @@
 #include "gmock/gmock.h"
 #include "ascendcl_stub.h"
 #include "engine/test_mmpa_utils.h"
+#include "proxy/hccp_proxy_test_helpers.h"
 #define private public
 #define protected public
 #include "cs/hixl_cs_client.h"
@@ -236,6 +237,8 @@ class HixlCSClientDeviceFixture : public ::testing::Test {
   }
 
   void SetUp() override {
+    // ResolveNotifyAddress loads libra; preload the stubs so this fixture does not depend on which cases ran before.
+    hccp_proxy_test::EnsureLibRaStubLoaded();
     // TransferPool initialization loads device kernels, so MmpaStub must be ready before Create.
     auto kernel_stub = std::make_shared<MockMmpaStub>();
     kernel_stub->real_path_ok_ = true;

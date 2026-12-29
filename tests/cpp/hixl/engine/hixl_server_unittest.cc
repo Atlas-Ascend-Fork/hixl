@@ -27,6 +27,7 @@
 #include "common/hixl_inner_types.h"
 #include "common/ctrl_msg.h"
 #include "engine/endpoint_test_utils.h"
+#include "proxy/hccp_proxy_test_helpers.h"
 
 namespace hixl {
 static constexpr uint32_t kMemAddr1 = 0x1000;
@@ -38,6 +39,8 @@ static constexpr uint32_t kPort = 26390;
 class HixlServerTest : public hixl::test::PlainTlsTest {
  protected:
   void SetUp() override {
+    // ResolveNotifyAddress loads libra; preload the stubs so this fixture does not depend on which cases ran before.
+    hccp_proxy_test::EnsureLibRaStubLoaded();
     ASSERT_NO_FATAL_FAILURE(hixl::test::PlainTlsTest::SetUp());
     EndpointConfig ep0;
     ep0.protocol = "roce";

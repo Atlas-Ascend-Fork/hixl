@@ -29,6 +29,7 @@ namespace fs = std::experimental::filesystem;
 #include "depends/sys_api/src/sys_api_wrap.h"
 #include "depends/dsmi/src/dsmi_stub.h"
 #include "engine/test_mmpa_utils.h"
+#include "proxy/hccp_proxy_test_helpers.h"
 
 namespace hixl {
 
@@ -72,6 +73,8 @@ class HixlEngineUboeTest : public ::testing::Test {
     acl_stub_ = endpoint_test::CreateAclRuntimeStub("Ascend910_9391", 0, 0, 9, 8);
     llm::AclRuntimeStub::SetInstance(acl_stub_);
     // TransferPool initialization loads device kernels, so MmpaStub must be ready before Create.
+    // ResolveNotifyAddress loads libra; preload the stubs so this fixture does not depend on which cases ran before.
+    hccp_proxy_test::EnsureLibRaStubLoaded();
     hixl_test::InstallSysApiHooks(std::make_shared<UboeMmpaStub>());
     DsmiStubSetInterconType(2U);  // DSMI stub 默认 UB_RTP(4)，UBoE 测试需要设为 UBoE(2)
     temp_dir_ = fs::path("/tmp/hixl_engine_uboe_unittest");

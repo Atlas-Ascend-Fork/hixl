@@ -522,14 +522,20 @@ run() {
           fi
       }
 
+      # Optional arguments: a label for the log and report names (defaults to the suite) and a gtest filter.
       run_cpp_test_parallel() {
           local suite="$1"
+          local label="${2:-${suite}}"
+          local gtest_filter="${3:-}"
           local test_bin
           test_bin=$(get_cpp_test_bin "${suite}")
-          local report_name="${suite}_test.xml"
+          local report_name="${label}_test.xml"
           local run_cmd="${test_bin} --gtest_output=xml:${report_dir}/${report_name}"
-          local log_file="${report_dir}/${suite}.log"
-          local timeout_file="${report_dir}/${suite}.timeout"
+          if [[ -n "${gtest_filter}" ]]; then
+              run_cmd="${run_cmd} --gtest_filter=${gtest_filter}"
+          fi
+          local log_file="${report_dir}/${label}.log"
+          local timeout_file="${report_dir}/${label}.timeout"
           echo "Run (parallel): ${run_cmd} (log: ${log_file})"
           rm -f "${timeout_file}"
           ${run_cmd} > "${log_file}" 2>&1 &
@@ -554,17 +560,29 @@ run() {
           local monitor_pid="$!"
           HIXL_PARALLEL_TEST_PIDS+=("${test_pid}")
           HIXL_PARALLEL_TEST_MONITOR_PIDS+=("${monitor_pid}")
-          HIXL_PARALLEL_TEST_SUITES+=("${suite}")
+          HIXL_PARALLEL_TEST_SUITES+=("${label}")
           HIXL_PARALLEL_TEST_CMDS+=("${run_cmd}")
           HIXL_PARALLEL_TEST_LOGS+=("${log_file}")
           HIXL_PARALLEL_TEST_TIMEOUT_FILES+=("${timeout_file}")
       }
 
+      # hixl_test runs as three processes. The suites in hixl_api_unittest.cc and test_hixl_api.cc spend almost all
+      # their time waiting for engine teardown (about one second per engine), so running them beside the rest of
+      # the binary cuts the wall time of the suite roughly in half. The three parts must not share a listen port:
+      # those two files use 26240-26243 and 26250-26253, which no other test file uses.
+      HIXL_API_TEST_FILTER="HixlUTest.*:HccnConfTest.*:HccnToolTest.*:HccnGetOutputTest.*"
+      HIXL_API_ST_TEST_FILTER="HixlSTest.*"
+      HIXL_REST_TEST_FILTER="-${HIXL_API_TEST_FILTER}:${HIXL_API_ST_TEST_FILTER}"
+
       for suite in "${CPP_TEST_SUITES[@]}"; do
-          run_cpp_test_parallel "${suite}"
           if [[ "${suite}" == "hixl" ]]; then
+              run_cpp_test_parallel "hixl" "hixl_api" "${HIXL_API_TEST_FILTER}"
+              run_cpp_test_parallel "hixl" "hixl_api_st" "${HIXL_API_ST_TEST_FILTER}"
+              run_cpp_test_parallel "hixl" "hixl" "${HIXL_REST_TEST_FILTER}"
               run_cpp_test_parallel "log_fallback"
               run_cpp_test_parallel "profiling_fallback"
+          else
+              run_cpp_test_parallel "${suite}"
           fi
       done
 

@@ -530,6 +530,22 @@ class ThreadPoolBacklogTest : public ::testing::Test {
     return future.valid() && future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
   }
 
+  // Arms the observation and keeps waking the core until it is seen entering a real wait. A single notify can be
+  // lost when it lands between the core reading the observation pointer and its real wait, which leaves the core
+  // asleep without ever being observed.
+  bool ObserveCoreWait(std::future<void> &entered) {
+    g_wait_observation.store(wait_observation_.get());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (entered.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return false;
+      }
+      pool_->cond_var_.notify_all();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  }
+
   std::unique_ptr<ThreadPool> pool_;
   std::vector<std::shared_ptr<TaskGate>> gates_;
   std::vector<std::thread> helpers_;
@@ -690,9 +706,7 @@ TEST_F(ThreadPoolBacklogTest, WaitingCoreExecutesAtMostOneQueuedTaskAfterStop) {
     }
   };
   auto entered = wait_observation_->entered.get_future();
-  g_wait_observation.store(wait_observation_.get());
-  pool_->cond_var_.notify_all();
-  ASSERT_TRUE(IsReady(entered));  // Observe a real core wait without changing the business implementation.
+  ASSERT_TRUE(ObserveCoreWait(entered));  // Observe a real core wait without changing the business implementation.
   entered.get();
   pool_->Destroy();
   ASSERT_TRUE(IsReady(futures[0]));
@@ -717,9 +731,7 @@ TEST_F(ThreadPoolBacklogTest, CleanupWhileObservedCoreIsWaitingJoinsBeforeReset)
     }
   };
   auto entered = wait_observation_->entered.get_future();
-  g_wait_observation.store(wait_observation_.get());
-  pool->cond_var_.notify_all();
-  ASSERT_TRUE(IsReady(entered));
+  ASSERT_TRUE(ObserveCoreWait(entered));
   entered.get();
 
   // Exercise the same cleanup as an early assertion return, without explicitly destroying the pool first.

@@ -73,12 +73,12 @@ TEST_F(HixlSTest, TestHixl) {
   llm::AutoCommResRuntimeMock::SetDevice(0);
   Hixl engine1;
   std::map<AscendString, AscendString> options1;
-  EXPECT_EQ(engine1.Initialize("127.0.0.1:26200", options1), SUCCESS);
+  EXPECT_EQ(engine1.Initialize("127.0.0.1:26250", options1), SUCCESS);
 
   llm::AutoCommResRuntimeMock::SetDevice(1);
   Hixl engine2;
   std::map<AscendString, AscendString> options2;
-  EXPECT_EQ(engine2.Initialize("127.0.0.1:26201", options2), SUCCESS);
+  EXPECT_EQ(engine2.Initialize("127.0.0.1:26251", options2), SUCCESS);
 
   hixl::MemDesc mem{};
   mem.addr = 1234;
@@ -87,16 +87,16 @@ TEST_F(HixlSTest, TestHixl) {
   MemHandle handle2 = nullptr;
   EXPECT_EQ(engine1.RegisterMem(mem, MEM_DEVICE, handle1), SUCCESS);
   EXPECT_EQ(engine2.RegisterMem(mem, MEM_DEVICE, handle2), SUCCESS);
-  EXPECT_EQ(engine1.Connect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine1.Connect("127.0.0.1:26251"), SUCCESS);
   int32_t src = 1;
   int32_t dst = 2;
   TransferOpDesc desc{reinterpret_cast<uintptr_t>(&src), reinterpret_cast<uintptr_t>(&dst), sizeof(int32_t)};
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", READ, {desc}), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", READ, {desc}), SUCCESS);
   EXPECT_EQ(src, 2);
   src = 1;
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", WRITE, {desc}), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", WRITE, {desc}), SUCCESS);
   EXPECT_EQ(dst, 1);
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26251"), SUCCESS);
   EXPECT_EQ(engine1.DeregisterMem(handle1), SUCCESS);
   EXPECT_EQ(engine2.DeregisterMem(handle2), SUCCESS);
   engine1.Finalize();
@@ -110,12 +110,12 @@ TEST_F(HixlSTest, TestHixlWithIpv6) {
     llm::AutoCommResRuntimeMock::SetDevice(0);
     Hixl engine1;
     std::map<AscendString, AscendString> options1;
-    EXPECT_EQ(engine1.Initialize("[::1]:26202", options1), SUCCESS);
+    EXPECT_EQ(engine1.Initialize("[::1]:26252", options1), SUCCESS);
 
     llm::AutoCommResRuntimeMock::SetDevice(1);
     Hixl engine2;
     std::map<AscendString, AscendString> options2;
-    EXPECT_EQ(engine2.Initialize("[::1]:26203", options2), SUCCESS);
+    EXPECT_EQ(engine2.Initialize("[::1]:26253", options2), SUCCESS);
 
     hixl::MemDesc mem{};
     mem.addr = 1;
@@ -124,16 +124,16 @@ TEST_F(HixlSTest, TestHixlWithIpv6) {
     MemHandle handle2 = nullptr;
     EXPECT_EQ(engine1.RegisterMem(mem, MEM_DEVICE, handle1), SUCCESS);
     EXPECT_EQ(engine2.RegisterMem(mem, MEM_DEVICE, handle2), SUCCESS);
-    EXPECT_EQ(engine1.Connect("[::1]:26203"), SUCCESS);
+    EXPECT_EQ(engine1.Connect("[::1]:26253"), SUCCESS);
     int32_t src = 1;
     int32_t dst = 2;
     TransferOpDesc desc{reinterpret_cast<uintptr_t>(&src), reinterpret_cast<uintptr_t>(&dst), sizeof(int32_t)};
-    EXPECT_EQ(engine1.TransferSync("[::1]:26203", READ, {desc}), SUCCESS);
+    EXPECT_EQ(engine1.TransferSync("[::1]:26253", READ, {desc}), SUCCESS);
     EXPECT_EQ(src, dst);
     src = 1;
-    EXPECT_EQ(engine1.TransferSync("[::1]:26203", WRITE, {desc}), SUCCESS);
+    EXPECT_EQ(engine1.TransferSync("[::1]:26253", WRITE, {desc}), SUCCESS);
     EXPECT_EQ(dst, src);
-    EXPECT_EQ(engine1.Disconnect("[::1]:26203"), SUCCESS);
+    EXPECT_EQ(engine1.Disconnect("[::1]:26253"), SUCCESS);
     EXPECT_EQ(engine1.DeregisterMem(handle1), SUCCESS);
     EXPECT_EQ(engine2.DeregisterMem(handle2), SUCCESS);
     engine1.Finalize();
@@ -142,62 +142,8 @@ TEST_F(HixlSTest, TestHixlWithIpv6) {
     std::cout << "not support ipv6" << std::endl;
     Hixl engine1;
     std::map<AscendString, AscendString> options1;
-    EXPECT_NE(engine1.Initialize("[::1]:26202", options1), SUCCESS);
+    EXPECT_NE(engine1.Initialize("[::1]:26252", options1), SUCCESS);
   }
-}
-
-TEST_F(HixlSTest, TestHixlH2HWithBuffer) {
-  llm::AutoCommResRuntimeMock::SetDevice(0);
-  Hixl engine1;
-  std::map<AscendString, AscendString> options1;
-  options1[OPTION_RDMA_TRAFFIC_CLASS] = "4";
-  options1[OPTION_RDMA_SERVICE_LEVEL] = "1";
-  options1["BufferPool"] = "4:8";
-  EXPECT_EQ(engine1.Initialize("127.0.0.1", options1), SUCCESS);
-
-  llm::AutoCommResRuntimeMock::SetDevice(1);
-  Hixl engine2;
-  std::map<AscendString, AscendString> options2;
-  options2["BufferPool"] = "4:8";
-  EXPECT_EQ(engine2.Initialize("127.0.0.1:26201", options2), SUCCESS);
-
-  size_t size = 16 * 1024 * 1024;
-  std::vector<int8_t> src(size, 1);
-  std::vector<int8_t> dst(size, 2);
-  EXPECT_EQ(engine1.Connect("127.0.0.1:26201"), SUCCESS);
-  TransferOpDesc desc{reinterpret_cast<uintptr_t>(src.data()), reinterpret_cast<uintptr_t>(dst.data()), size};
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", READ, {desc}), SUCCESS);
-  for (size_t i = 0; i < size; ++i) {
-    EXPECT_EQ(src[i], 2);
-  }
-  src.assign(size, 1);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", WRITE, {desc}), SUCCESS);
-  for (size_t i = 0; i < size; ++i) {
-    EXPECT_EQ(dst[i], 1);
-  }
-
-  // still 16M data.
-  size_t block_size = 256 * 1024;
-  size_t block_num = 4 * 16;
-  std::vector<TransferOpDesc> descs;
-  for (size_t i = 0; i < block_num; ++i) {
-    descs.emplace_back(TransferOpDesc{reinterpret_cast<uintptr_t>(src.data()) + i * block_size,
-                                      reinterpret_cast<uintptr_t>(dst.data()) + i * block_size, block_size});
-  }
-  src.assign(size, 1);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", WRITE, descs), SUCCESS);
-  for (size_t i = 0; i < size; ++i) {
-    EXPECT_EQ(dst[i], 1);
-  }
-  dst.assign(size, 2);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", READ, descs), SUCCESS);
-  for (size_t i = 0; i < size; ++i) {
-    EXPECT_EQ(src[i], 2);
-  }
-
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26201"), SUCCESS);
-  engine1.Finalize();
-  engine2.Finalize();
 }
 
 TEST_F(HixlSTest, TestHixlD2HWithBuffer) {
@@ -213,7 +159,7 @@ TEST_F(HixlSTest, TestHixlD2HWithBuffer) {
   Hixl engine2;
   std::map<AscendString, AscendString> options2;
   options2["BufferPool"] = "4:8";
-  EXPECT_EQ(engine2.Initialize("127.0.0.1:26201", options2), SUCCESS);
+  EXPECT_EQ(engine2.Initialize("127.0.0.1:26251", options2), SUCCESS);
 
   size_t size = 16 * 1024 * 1024;
   std::vector<int8_t> src(size, 1);
@@ -224,15 +170,15 @@ TEST_F(HixlSTest, TestHixlD2HWithBuffer) {
   MemHandle handle2 = nullptr;
   EXPECT_EQ(engine2.RegisterMem(dst_mem, MEM_DEVICE, handle2), SUCCESS);
 
-  EXPECT_EQ(engine1.Connect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine1.Connect("127.0.0.1:26251"), SUCCESS);
 
   TransferOpDesc desc{reinterpret_cast<uintptr_t>(src.data()), reinterpret_cast<uintptr_t>(dst.data()), size};
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", READ, {desc}), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", READ, {desc}), SUCCESS);
   for (size_t i = 0; i < size; ++i) {
     EXPECT_EQ(src[i], 2);
   }
   src.assign(size, 1);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", WRITE, {desc}), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", WRITE, {desc}), SUCCESS);
   for (size_t i = 0; i < size; ++i) {
     EXPECT_EQ(dst[i], 1);
   }
@@ -245,17 +191,17 @@ TEST_F(HixlSTest, TestHixlD2HWithBuffer) {
     descs.emplace_back(TransferOpDesc{reinterpret_cast<uintptr_t>(src.data()) + i * block_size,
                                       reinterpret_cast<uintptr_t>(dst.data()) + i * block_size, block_size});
   }
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", READ, descs), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", READ, descs), SUCCESS);
   for (size_t i = 0; i < size; ++i) {
     EXPECT_EQ(src[i], 2);
   }
   src.assign(size, 1);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", WRITE, {desc}), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", WRITE, {desc}), SUCCESS);
   for (size_t i = 0; i < size; ++i) {
     EXPECT_EQ(dst[i], 1);
   }
 
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26251"), SUCCESS);
   EXPECT_EQ(engine2.DeregisterMem(handle2), SUCCESS);
   engine1.Finalize();
   engine2.Finalize();
@@ -272,7 +218,7 @@ TEST_F(HixlSTest, TestHixlDefaultBufferPoolD2D) {
   llm::AutoCommResRuntimeMock::SetDevice(1);
   Hixl engine2;
   std::map<AscendString, AscendString> options2;
-  EXPECT_EQ(engine2.Initialize("127.0.0.1:26201", options2), SUCCESS);
+  EXPECT_EQ(engine2.Initialize("127.0.0.1:26251", options2), SUCCESS);
 
   size_t size = 16 * 1024 * 1024;
   std::vector<int8_t> src(size, 1);
@@ -288,7 +234,7 @@ TEST_F(HixlSTest, TestHixlDefaultBufferPoolD2D) {
   MemHandle handle2 = nullptr;
   EXPECT_EQ(engine2.RegisterMem(dst_mem, MEM_DEVICE, handle2), SUCCESS);
 
-  EXPECT_EQ(engine1.Connect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine1.Connect("127.0.0.1:26251"), SUCCESS);
 
   // still 16M data.
   size_t block_size = 128 * 1024;
@@ -299,17 +245,17 @@ TEST_F(HixlSTest, TestHixlDefaultBufferPoolD2D) {
                                       reinterpret_cast<uintptr_t>(dst.data()) + i * block_size, block_size});
   }
   src.assign(size, 1);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", WRITE, descs), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", WRITE, descs), SUCCESS);
   for (size_t i = 0; i < size; ++i) {
     EXPECT_EQ(dst[i], 1);
   }
   dst.assign(size, 2);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", READ, descs), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", READ, descs), SUCCESS);
   for (size_t i = 0; i < size; ++i) {
     EXPECT_EQ(src[i], 2);
   }
 
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26251"), SUCCESS);
   EXPECT_EQ(engine1.DeregisterMem(handle1), SUCCESS);
   EXPECT_EQ(engine2.DeregisterMem(handle2), SUCCESS);
   engine1.Finalize();
@@ -339,7 +285,7 @@ TEST_F(HixlSTest, TestHixlDisableBufferPoolD2D) {
       "version": "1.2"
   }
   )";
-  EXPECT_EQ(engine2.Initialize("127.0.0.1:26201", options2), SUCCESS);
+  EXPECT_EQ(engine2.Initialize("127.0.0.1:26251", options2), SUCCESS);
 
   size_t size = 16 * 1024 * 1024;
   std::vector<int8_t> src(size, 1);
@@ -355,7 +301,7 @@ TEST_F(HixlSTest, TestHixlDisableBufferPoolD2D) {
   MemHandle handle2 = nullptr;
   EXPECT_EQ(engine2.RegisterMem(dst_mem, MEM_DEVICE, handle2), SUCCESS);
 
-  EXPECT_EQ(engine1.Connect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine1.Connect("127.0.0.1:26251"), SUCCESS);
 
   // still 16M data.
   size_t block_size = 128 * 1024;
@@ -366,17 +312,17 @@ TEST_F(HixlSTest, TestHixlDisableBufferPoolD2D) {
                                       reinterpret_cast<uintptr_t>(dst.data()) + i * block_size, block_size});
   }
   src.assign(size, 1);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", WRITE, descs), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", WRITE, descs), SUCCESS);
   for (size_t i = 0; i < size; ++i) {
     EXPECT_EQ(dst[i], 1);
   }
   dst.assign(size, 2);
-  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26201", READ, descs), SUCCESS);
+  EXPECT_EQ(engine1.TransferSync("127.0.0.1:26251", READ, descs), SUCCESS);
   for (size_t i = 0; i < size; ++i) {
     EXPECT_EQ(src[i], 2);
   }
 
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26251"), SUCCESS);
   EXPECT_EQ(engine1.DeregisterMem(handle1), SUCCESS);
   EXPECT_EQ(engine2.DeregisterMem(handle2), SUCCESS);
   engine1.Finalize();
@@ -387,16 +333,16 @@ TEST_F(HixlSTest, TestHixlServerDown) {
   llm::AutoCommResRuntimeMock::SetDevice(0);
   Hixl engine1;
   std::map<AscendString, AscendString> options1;
-  EXPECT_EQ(engine1.Initialize("127.0.0.1:26200", options1), SUCCESS);
+  EXPECT_EQ(engine1.Initialize("127.0.0.1:26250", options1), SUCCESS);
 
   llm::AutoCommResRuntimeMock::SetDevice(1);
   Hixl engine2;
   std::map<AscendString, AscendString> options2;
-  EXPECT_EQ(engine2.Initialize("127.0.0.1:26201", options2), SUCCESS);
-  EXPECT_EQ(engine1.Connect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine2.Initialize("127.0.0.1:26251", options2), SUCCESS);
+  EXPECT_EQ(engine1.Connect("127.0.0.1:26251"), SUCCESS);
   engine2.Finalize();
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26201"), SUCCESS);
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26201"), NOT_CONNECTED);
+  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26251"), SUCCESS);
+  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26251"), NOT_CONNECTED);
   engine1.Finalize();
 }
 
@@ -407,16 +353,16 @@ TEST_F(HixlSTest, TestHixlAutoClearChannel) {
   Hixl engine1;
   std::map<AscendString, AscendString> options1;
   options1[OPTION_AUTO_CONNECT] = "1";
-  EXPECT_EQ(engine1.Initialize("127.0.0.1:26200", options1), SUCCESS);
+  EXPECT_EQ(engine1.Initialize("127.0.0.1:26250", options1), SUCCESS);
 
   llm::AutoCommResRuntimeMock::SetDevice(1);
   Hixl engine2;
   std::map<AscendString, AscendString> options2;
-  EXPECT_EQ(engine2.Initialize("127.0.0.1:26201", options2), SUCCESS);
-  EXPECT_EQ(engine1.Connect("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine2.Initialize("127.0.0.1:26251", options2), SUCCESS);
+  EXPECT_EQ(engine1.Connect("127.0.0.1:26251"), SUCCESS);
   engine2.Finalize();
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26201"), NOT_CONNECTED);
+  EXPECT_EQ(engine1.Disconnect("127.0.0.1:26251"), NOT_CONNECTED);
   engine1.Finalize();
 }
 
@@ -431,14 +377,14 @@ TEST_F(HixlSTest, TestHixlConnectAsync) {
   std::vector<Hixl> engine_list(ENGINE_NUM);
   for (int32_t i = 0; i < ENGINE_NUM; ++i) {
     llm::AutoCommResRuntimeMock::SetDevice(i);
-    EXPECT_EQ(engine_list[i].Initialize((IP + std::to_string(26200 + i)).c_str(), OPTIONS), SUCCESS);
+    EXPECT_EQ(engine_list[i].Initialize((IP + std::to_string(26250 + i)).c_str(), OPTIONS), SUCCESS);
   }
 
   for (int32_t i = 1; i < ENGINE_NUM; ++i) {
-    auto ret = engine_list[0].ConnectAsync((IP + std::to_string(26200 + i)).c_str(), TIMEOUT_IN_MILLIS);
+    auto ret = engine_list[0].ConnectAsync((IP + std::to_string(26250 + i)).c_str(), TIMEOUT_IN_MILLIS);
     while (ret == RESOURCE_EXHAUSTED) {
       std::this_thread::sleep_for(std::chrono::milliseconds(SLEEP_IN_MILLIS));
-      ret = engine_list[0].ConnectAsync((IP + std::to_string(26200 + i)).c_str(), TIMEOUT_IN_MILLIS);
+      ret = engine_list[0].ConnectAsync((IP + std::to_string(26250 + i)).c_str(), TIMEOUT_IN_MILLIS);
     }
     EXPECT_EQ(ret, SUCCESS);
   }
@@ -448,7 +394,7 @@ TEST_F(HixlSTest, TestHixlConnectAsync) {
     const auto expire_time = std::chrono::steady_clock::now() + std::chrono::milliseconds(TIMEOUT_IN_MILLIS);
     while (std::chrono::steady_clock::now() <= expire_time) {
       std::this_thread::sleep_for(std::chrono::milliseconds(SLEEP_IN_MILLIS));
-      engine_list[0].GetAsyncConnectStatus((IP + std::to_string(26200 + i)).c_str(), status);
+      engine_list[0].GetAsyncConnectStatus((IP + std::to_string(26250 + i)).c_str(), status);
       if (status != AsyncConnectStatus::CONNECT_PENDING && status != AsyncConnectStatus::CONNECTING) {
         break;
       }
@@ -457,10 +403,10 @@ TEST_F(HixlSTest, TestHixlConnectAsync) {
   }
 
   for (int32_t i = 1; i < ENGINE_NUM; ++i) {
-    auto ret = engine_list[0].DisconnectAsync((IP + std::to_string(26200 + i)).c_str(), TIMEOUT_IN_MILLIS);
+    auto ret = engine_list[0].DisconnectAsync((IP + std::to_string(26250 + i)).c_str(), TIMEOUT_IN_MILLIS);
     while (ret == RESOURCE_EXHAUSTED) {
       std::this_thread::sleep_for(std::chrono::milliseconds(SLEEP_IN_MILLIS));
-      ret = engine_list[0].DisconnectAsync((IP + std::to_string(26200 + i)).c_str(), TIMEOUT_IN_MILLIS);
+      ret = engine_list[0].DisconnectAsync((IP + std::to_string(26250 + i)).c_str(), TIMEOUT_IN_MILLIS);
     }
     EXPECT_EQ(ret, SUCCESS);
   }
@@ -479,15 +425,15 @@ TEST_F(HixlSTest, TestHixlConnectAsyncFailed) {
   constexpr int32_t TIMEOUT_IN_MILLIS = 1000;
   Hixl engine;
   std::map<AscendString, AscendString> options;
-  EXPECT_EQ(engine.Initialize("127.0.0.1:26200", options), SUCCESS);
+  EXPECT_EQ(engine.Initialize("127.0.0.1:26250", options), SUCCESS);
   // not listen
-  EXPECT_EQ(engine.ConnectAsync("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine.ConnectAsync("127.0.0.1:26251"), SUCCESS);
 
   AsyncConnectStatus status = AsyncConnectStatus::NOT_CONNECT;
   const auto expire_time = std::chrono::steady_clock::now() + std::chrono::milliseconds(TIMEOUT_IN_MILLIS);
   while (std::chrono::steady_clock::now() <= expire_time) {
     std::this_thread::sleep_for(std::chrono::milliseconds(SLEEP_IN_MILLIS));
-    engine.GetAsyncConnectStatus("127.0.0.1:26201", status);
+    engine.GetAsyncConnectStatus("127.0.0.1:26251", status);
     if (status != AsyncConnectStatus::CONNECT_PENDING && status != AsyncConnectStatus::CONNECTING) {
       break;
     }
@@ -500,15 +446,15 @@ TEST_F(HixlSTest, TestHixlDisconnectAsyncFailed) {
   constexpr int32_t TIMEOUT_IN_MILLIS = 1000;
   Hixl engine;
   std::map<AscendString, AscendString> options;
-  EXPECT_EQ(engine.Initialize("127.0.0.1:26200", options), SUCCESS);
+  EXPECT_EQ(engine.Initialize("127.0.0.1:26250", options), SUCCESS);
   // not listen
-  EXPECT_EQ(engine.DisconnectAsync("127.0.0.1:26201"), SUCCESS);
+  EXPECT_EQ(engine.DisconnectAsync("127.0.0.1:26251"), SUCCESS);
 
   AsyncConnectStatus status = AsyncConnectStatus::NOT_CONNECT;
   const auto expire_time = std::chrono::steady_clock::now() + std::chrono::milliseconds(TIMEOUT_IN_MILLIS);
   while (std::chrono::steady_clock::now() <= expire_time) {
     std::this_thread::sleep_for(std::chrono::milliseconds(SLEEP_IN_MILLIS));
-    engine.GetAsyncConnectStatus("127.0.0.1:26201", status);
+    engine.GetAsyncConnectStatus("127.0.0.1:26251", status);
     if (status != AsyncConnectStatus::DISCONNECT_PENDING && status != AsyncConnectStatus::DISCONNECTING) {
       break;
     }

@@ -898,6 +898,9 @@ TEST_F(TransferPoolTest, ErrFlagOnUbAttachedA5UsesHostMappedPath) {
       std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_UB, "Ascend950A"));
   auto *pool = TransferPool::GetInstance(kTransferPoolA5DevId);
   ASSERT_NE(pool, nullptr);
+  // The stub counts registrations for the whole process, so the case reasons about what its own initialize added.
+  const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
+  const uint64_t device_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
   std::vector<TransferPool::SlotHandle> slots;
   ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
@@ -906,8 +909,8 @@ TEST_F(TransferPoolTest, ErrFlagOnUbAttachedA5UsesHostMappedPath) {
     EXPECT_NE(slot.err_flag_host_addr, nullptr);
     EXPECT_NE(slot.err_flag_dev_addr, 0U);
   }
-  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
-  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost) - device_mapped_before, 0U);
   pool->Finalize();
 }
 
@@ -917,6 +920,9 @@ TEST_F(TransferPoolTest, ErrFlagOnA2UsesDeviceMappedPathWithoutLinkQuery) {
   llm::AclRuntimeStub::SetInstance(acl_stub);
   auto *pool = TransferPool::GetInstance(kTransferPoolA2DevId);
   ASSERT_NE(pool, nullptr);
+  // The stub counts registrations for the whole process, so the case reasons about what its own initialize added.
+  const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
+  const uint64_t device_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
   std::vector<TransferPool::SlotHandle> slots;
   ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
@@ -929,8 +935,8 @@ TEST_F(TransferPoolTest, ErrFlagOnA2UsesDeviceMappedPathWithoutLinkQuery) {
   *slots[0].err_flag_host_addr = 1U;
   EXPECT_EQ(*slots[0].err_flag_host_addr, 1U);
   EXPECT_EQ(acl_stub->link_query_count_, 0U);
-  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
-  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost) - device_mapped_before, 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 0U);
   pool->Finalize();
 }
 
@@ -941,6 +947,9 @@ TEST_F(TransferPoolTest, ErrFlagOnPcieAttachedA5UsesDeviceMappedPath) {
       std::make_shared<ConnectTypeAclRuntimeStub>(ACL_HOST_DEVICE_CONNECT_TYPE_PCIE, "Ascend950A"));
   auto *pool = TransferPool::GetInstance(kTransferPoolA5PcieDevId);
   ASSERT_NE(pool, nullptr);
+  // The stub counts registrations for the whole process, so the case reasons about what its own initialize added.
+  const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
+  const uint64_t device_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
   std::vector<TransferPool::SlotHandle> slots;
   ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
@@ -949,8 +958,8 @@ TEST_F(TransferPoolTest, ErrFlagOnPcieAttachedA5UsesDeviceMappedPath) {
     EXPECT_NE(slot.err_flag_host_addr, nullptr);
     EXPECT_NE(slot.err_flag_dev_addr, 0U);
   }
-  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
-  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost) - device_mapped_before, 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 0U);
   pool->Finalize();
 }
 
@@ -960,6 +969,9 @@ TEST_F(TransferPoolTest, ErrFlagOnA5WithoutLinkReportUsesHostMappedPath) {
   llm::AclRuntimeStub::SetInstance(acl_stub);
   auto *pool = TransferPool::GetInstance(kTransferPoolA5DevId);
   ASSERT_NE(pool, nullptr);
+  // The stub counts registrations for the whole process, so the case reasons about what its own initialize added.
+  const uint64_t host_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh);
+  const uint64_t device_mapped_before = AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost);
   ASSERT_EQ(pool->Initialize(2U), SUCCESS);
   std::vector<TransferPool::SlotHandle> slots;
   ASSERT_EQ(pool->GetAllSlots(slots), SUCCESS);
@@ -969,8 +981,8 @@ TEST_F(TransferPoolTest, ErrFlagOnA5WithoutLinkReportUsesHostMappedPath) {
     EXPECT_NE(slot.err_flag_dev_addr, 0U);
   }
   EXPECT_EQ(acl_stub->link_query_count_, 1U);
-  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh), 0U);
-  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost), 0U);
+  EXPECT_GT(AscendHalStubGetHostRegisterCountByFlag(kRegFlagHostMemMapDevPcieTh) - host_mapped_before, 0U);
+  EXPECT_EQ(AscendHalStubGetHostRegisterCountByFlag(kRegFlagDevSvmMapHost) - device_mapped_before, 0U);
   pool->Finalize();
 }
 

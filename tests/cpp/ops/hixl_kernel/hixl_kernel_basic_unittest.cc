@@ -857,6 +857,10 @@ class TaskExceptionHandlerTest : public ::testing::Test {
     (void)SyncContext(kKernelTestThread, TRANSFER_CONTEXT_OP_DELETE, &state);
     aicpu_test::ResetAicpuGetContextResult();
     ResetExceptionCallbackStub();
+    // The handler is a process-wide singleton: leave it unregistered so a later case that registers the device
+    // exception callback, such as TransferPoolLegacyHcommTest, is not skipped as already registered.
+    TaskExceptionHandler::Instance().DisableExceptionCallback();
+    ResetExceptionCallbackStub();
   }
 };
 

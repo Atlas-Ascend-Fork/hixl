@@ -41,6 +41,7 @@
 #include "engine/hixl_engine/hixl_engine_mock_client.h"
 #include "engine/test_mmpa_utils.h"
 #include "engine/hixl_test_helpers.h"
+#include "proxy/hccp_proxy_test_helpers.h"
 
 namespace hixl {
 
@@ -148,6 +149,8 @@ class HixlEngineTest : public ::testing::Test {
     mmpa_stub_ = std::make_shared<EngineSysApiStub>();
     mmpa_stub_->real_path_ok_ = true;
     mmpa_stub_->access_ok_ = true;
+    // ResolveNotifyAddress loads libra; preload the stubs so this fixture does not depend on which cases ran before.
+    hccp_proxy_test::EnsureLibRaStubLoaded();
     hixl_test::InstallSysApiHooks(mmpa_stub_);
     CreateHccnTool();
     const char *old_intra_roce_enable = std::getenv("HCCL_INTRA_ROCE_ENABLE");

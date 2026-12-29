@@ -55,8 +55,11 @@ static void SetupDisconnectedEngineWithFailedTransferReqs(
     const void *user_data1 = reinterpret_cast<const void *>(0x3000),
     const void *user_data2 = reinterpret_cast<const void *>(0x4000)) {
   engine.is_initialized_ = true;
-  engine.auto_connect_ = true;
-  ASSERT_EQ(engine.client_manager_.Initialize(true), SUCCESS);
+  // These cases exercise batch status query, not the heartbeat. With auto-connect on, the heartbeat thread runs
+  // its first round right away, finds the client without a control connection and destroys it, racing with the
+  // assertions on the main thread.
+  engine.auto_connect_ = false;
+  ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
   auto transport = std::make_unique<MockClientTransport>();
   transport->default_ret = FAILED;
   ctx.client = CreateMockClient(std::move(transport));

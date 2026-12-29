@@ -35,6 +35,7 @@
 #include "engine/transport/ub_multi_channel_transport.h"
 #include "engine/endpoint_test_utils.h"
 #include "engine/test_mmpa_utils.h"
+#include "proxy/hccp_proxy_test_helpers.h"
 #include "hixl/hixl_types.h"
 
 namespace hixl {
@@ -77,6 +78,8 @@ class ClientTransportFactoryUbMemUt : public hixl::test::PlainTlsTest {
     ASSERT_NO_FATAL_FAILURE(hixl::test::PlainTlsTest::SetUp());
     acl_stub_ = endpoint_test::CreateAclRuntimeStub("Ascend910_9391", 0, 0, 9, 8);
     llm::AclRuntimeStub::SetInstance(acl_stub_);
+    // ResolveNotifyAddress loads libra; preload the stubs so this fixture does not depend on which cases ran before.
+    hccp_proxy_test::EnsureLibRaStubLoaded();
     hixl_test::InstallSysApiHooks(std::make_shared<hixl::test::KernelJsonMmpaStub>());
     VirtualMemoryManager::GetInstance().Finalize();
   }
@@ -140,6 +143,8 @@ class ClientTransportFactoryUbUt : public hixl::test::PlainTlsTest {
     ASSERT_NO_FATAL_FAILURE(hixl::test::PlainTlsTest::SetUp());
     acl_stub_ = endpoint_test::CreateAclRuntimeStub("Ascend910_9391", 0, 0, 9, 8);
     llm::AclRuntimeStub::SetInstance(acl_stub_);
+    // ResolveNotifyAddress loads libra; preload the stubs so this fixture does not depend on which cases ran before.
+    hccp_proxy_test::EnsureLibRaStubLoaded();
     hixl_test::InstallSysApiHooks(std::make_shared<hixl::test::KernelJsonMmpaStub>());
   }
 
