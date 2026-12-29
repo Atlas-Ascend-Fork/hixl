@@ -170,6 +170,21 @@ class CacheManagerLifecycleTest(unittest.TestCase):
                 else:
                     self.assertTrue(self.backend.mock_calls)
 
+    def test_deallocate_preserves_registered_cache(self):
+        manager = CacheManager(self.backend, OPTIONS)
+        desc = CacheDesc(2, [4, 2], DataType.DT_INT8)
+        for blocks in (False, True):
+            with self.subTest(blocks=blocks):
+                cache = Cache(7, desc, [4096, 8192], manager, True, blocks)
+                with self.assertRaisesRegex(LLMException, "unregister_cache"):
+                    if blocks:
+                        manager.deallocate_blocks_cache(cache)
+                    else:
+                        manager.deallocate_cache(cache)
+                self.backend.deallocate_cache_v2.assert_not_called()
+                self.assertEqual(cache.tensor_addrs, [4096, 8192])
+                self.assertTrue(cache._valid)
+
     def test_copy_blocks_with_no_pairs_skips_backend(self):
         manager = CacheManager(self.backend, OPTIONS)
         desc = CacheDesc(2, [4, 2], DataType.DT_INT8)

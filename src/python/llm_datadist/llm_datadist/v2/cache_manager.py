@@ -333,6 +333,11 @@ class CacheManager(object):
         raise_if_false(
             cache.is_blocks_cache, "param check failed, cache should be blocks cache."
         )
+        raise_if_true(
+            cache._is_registered,
+            "Cache {0} is registered, use unregister_cache instead of deallocate_blocks_cache",
+            cache.cache_id,
+        )
         log.info("[deallocate_blocks_cache] start, cache_id = %d", cache.cache_id)
         ret = self._llm_datadist.deallocate_cache_v2(cache.cache_id)
         handle_llm_status(
@@ -357,6 +362,11 @@ class CacheManager(object):
         check_isinstance("cache", cache, Cache)
         raise_if_true(
             cache.is_blocks_cache, "param check failed, cache can not be blocks cache."
+        )
+        raise_if_true(
+            cache._is_registered,
+            "Cache {0} is registered, use unregister_cache instead of deallocate_cache",
+            cache.cache_id,
         )
         log.info("[deallocate_cache] start, cache_id = %d", cache.cache_id)
         ret = self._llm_datadist.deallocate_cache_v2(cache.cache_id)

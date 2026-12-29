@@ -103,6 +103,8 @@ cache_manager.deallocate_cache(cache)
 
 Returns nothing on success.
 
+Passing a registered cache raises `LLMException` with error code `LLM_PARAM_INVALID`. Use `unregister_cache` to unregister it.
+
 Raises **TypeError** or **ValueError** for an incorrect input data type.
 
 Raises **LLMException** if execution exceeds **sync\_kv\_timeout**.
@@ -266,6 +268,8 @@ cache_manager.deallocate_blocks_cache(blocks_cache)
 **Return Value**
 
 Returns nothing on success.
+
+Passing a registered cache raises `LLMException` with error code `LLM_PARAM_INVALID`. Use `unregister_cache` to unregister it.
 
 Raises **TypeError** or **ValueError** for an incorrect input data type.
 

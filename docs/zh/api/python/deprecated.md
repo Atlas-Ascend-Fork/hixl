@@ -104,6 +104,8 @@ cache_manager.deallocate_cache(cache)
 
 正常情况下无返回值。
 
+传入已注册的缓存时，接口会抛出 `LLMException`，错误码为 `LLM_PARAM_INVALID`。请调用 `unregister_cache` 解除注册。
+
 传入数据类型错误情况下会抛出TypeError或ValueError异常。
 
 执行时间超过sync\_kv\_timeout配置会抛出LLMException异常。
@@ -267,6 +269,8 @@ cache_manager.deallocate_blocks_cache(blocks_cache)
 **返回值说明**
 
 正常情况下无返回值。
+
+传入已注册的缓存时，接口会抛出 `LLMException`，错误码为 `LLM_PARAM_INVALID`。请调用 `unregister_cache` 解除注册。
 
 传入数据类型错误情况下会抛出TypeError或ValueError异常。
 
