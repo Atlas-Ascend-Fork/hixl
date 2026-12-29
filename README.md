@@ -5,7 +5,7 @@
 <h4>面向集群场景提供简单、可靠、高效的点对点数据传输能力</h4>
 
 <p align="center">
-  <a href="./README_en.md">English</a> · 简体中文
+  简体中文 · <a href="./README_en.md">English</a>
 </p>
 
 [![Documentation](https://img.shields.io/badge/docs-在线文档-brightgreen)](https://hixl.readthedocs.io/zh-cn/latest)
@@ -15,13 +15,17 @@
 [![WeChat](https://img.shields.io/badge/contact_us-HIXL微信交流群-blue)](docs/zh/figures/HIXL_contact.png)
 </div>
 
-## 🔥Latest News
+## 📰 最新动态
 
 - [2026/11] hixl Python 接口支持运行时多 Python 版本 [Issue #931](https://gitcode.com/cann/hixl/issues/931)；支持 named engine，以及通过 ExportLocalMD/ImportRemoteMD 进行元数据交换 [Issue #1011](https://gitcode.com/cann/hixl/issues/1011)；支持 UB CTP 链路优先级配置，默认优先使用 CLOS 链路 [Issue #997](https://gitcode.com/cann/hixl/issues/997)。
 - [2026/10] 新增 hixl_benchmark.py 纯 Python 打流工具 [Issue #723](https://gitcode.com/cann/hixl/issues/723)；Host RoCE 按 NPU 自动获取网卡信息 [Issue #898](https://gitcode.com/cann/hixl/issues/898)，并支持通过 nic_topo_path 指定 Host RoCE 网卡与 device 设备的亲和关系 [Issue #639](https://gitcode.com/cann/hixl/issues/639)；多通道并发传输扩展至 UB CTP [Issue #845](https://gitcode.com/cann/hixl/issues/845)；控制面 TCP 连接支持 TLS 加密 [Issue #894](https://gitcode.com/cann/hixl/issues/894)。
 - [2026/09] HIXL支持多通道并发传输 [Issue #615](https://gitcode.com/cann/hixl/issues/615)，可配置队列深度按需降低链路资源占用 [Issue #559](https://gitcode.com/cann/hixl/issues/559)；FabricMem支持跨超节点自动切换至hixl_cs参数面传输 [Issue #702](https://gitcode.com/cann/hixl/issues/702)，并放开注销内存必须断链的限制 [Issue #581](https://gitcode.com/cann/hixl/issues/581)。
 - [2026/08] HIXL支持Host内存经UBMEM进行注册、建链与传输 [Issue #550](https://gitcode.com/cann/hixl/issues/550)；FabricMem支持AICPU展开 [Issue #493](https://gitcode.com/cann/hixl/issues/493)；新增IPv6 Device RoCE地址配置 [Issue #520](https://gitcode.com/cann/hixl/issues/520)、数据面异常上报机制 [Issue #453](https://gitcode.com/cann/hixl/issues/453)与Python API [Issue #461](https://gitcode.com/cann/hixl/issues/461)。
 - [2026/07] 新增资源池资源上限配置 [Issue #456](https://gitcode.com/cann/hixl/issues/456)、指定通信资源监听端口 [Issue #457](https://gitcode.com/cann/hixl/issues/457)、通过option指定通信协议 [Issue #458](https://gitcode.com/cann/hixl/issues/458)；A2/A3支持驱动低于25.5.0场景使用HIXL CS [Issue #468](https://gitcode.com/cann/hixl/issues/468)。
+
+<details>
+<summary>📜 更多历史动态</summary>
+
 - [2026/06] HIXL单边通信支持UB_RTP协议并支持自动选取scaleout口 [Issue #302](https://gitcode.com/cann/hixl/issues/302)；支持与通用服务器异构 [Issue #174](https://gitcode.com/cann/hixl/issues/174)、HIXL Engine支持Notify与AutoConnect能力 [Issue #245](https://gitcode.com/cann/hixl/issues/245)、异步建链/断链 [Issue #172](https://gitcode.com/cann/hixl/issues/172)、按传输方向自动建链 [Issue #398](https://gitcode.com/cann/hixl/issues/398)。
 - [2026/05] [《HIXL应用开发系列教程》](https://gitcode.com/cann/cann-learning-hub/tree/master/tutorials/hixl_development)发布，讲解昇腾单边通信库核心概念与应用开发方法。
 - [2026/04] HIXL支持Device UBoE，详见[Issue #275](https://gitcode.com/cann/hixl/issues/275); HIXL跨代际能力增强，支持A2/A3/A5异构 [Issue #138](https://gitcode.com/cann/hixl/issues/138)，[Issue #115](https://gitcode.com/cann/hcomm/issues/115)。
@@ -30,6 +34,8 @@
 - [2025/12] 基于A3超平面实现D2rH直传；新增链路池与IPv6支持，并对接Mooncake社区的下一代TENT架构。
 - [2025/11] HIXL提供异步传输能力，支持更高并发的非阻塞数据传输场景。
 - [2025/10] HIXL项目开源，在昇腾芯片上提供高效的多链路D2D/D2H/H2D等单边通信能力，并优化了小数据量批量传输场景的性能。同时HIXL已对接多个开源社区，包含[Mooncake](https://github.com/kvcache-ai/Mooncake/issues/719)，[DeepLink](https://github.com/DeepLink-org/DLSlime/pull/21)等。
+
+</details>
 
 ## 🚀概述
 
@@ -116,7 +122,6 @@ HIXL（Huawei Xfer Library）是一个灵活、高效的昇腾单边通信库，
 ## 🤖 AI Agent支持
 
 - [AI辅助编程](.agents/README.md)：介绍仓内默认使用的一些skills及触发方式，用于提升开发者编程效率和代码质量。
-- [Zread智能问答](https://zread.ai/hicann/hixl)：本仓已集成 Zread 代码仓智能体，旨在通过 AI 技术为您提供更深度的代码理解与技术支持，开启在线智能代码学习与知识问答体验！
 
 > ⚠️ 说明：
 当前代码AI Agent服务处于试点阶段。在使用过程中，如果您发现 AI 生成的内容存在准确性问题，或对智能助手的功能有任何改进建议，欢迎通过 Issues 与我们交流，您的反馈对我们非常重要！

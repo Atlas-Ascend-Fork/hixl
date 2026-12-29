@@ -5,7 +5,7 @@
 <h4>Simple, reliable, and efficient point-to-point data transmission for cluster scenarios</h4>
 
 <p align="center">
-  English · <a href="./README.md">简体中文</a>
+  <a href="./README.md">简体中文</a> · English
 </p>
 
 [![Documentation](https://img.shields.io/badge/docs-Online_Docs-brightgreen)](https://hixl.readthedocs.io/en/latest)
@@ -16,13 +16,17 @@
 [![zread](https://img.shields.io/badge/Ask_Zread-_.svg?style=flat&color=00b0aa&labelColor=000000&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTQuOTYxNTYgMS42MDAxSDIuMjQxNTZDMS44ODgxIDEuNjAwMSAxLjYwMTU2IDEuODg2NjQgMS42MDE1NiAyLjI0MDFWNC45NjAxQzEuNjAxNTYgNS4zMTM1NiAxLjg4ODEgNS42MDAxIDIuMjQxNTYgNS42MDAxSDQuOTYxNTZDNS4zMTUwMiA1LjYwMDEgNS42MDE1NiA1LjMxMzU2IDUuNjAxNTYgNC45NjAxVjIuMjQwMUM1LjYwMTU2IDEuODg2NjQgNS4zMTUwMiAxLjYwMDEgNC45NjE1NiAxLjYwMDFaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00Ljk2MTU2IDEwLjM5OTlIMi4yNDE1NkMxLjg4ODEgMTAuMzk5OSAxLjYwMTU2IDEwLjY4NjQgMS42MDE1NiAxMS4wMzk5VjEzLjc1OTlDMS42MDE1NiAxNC4xMTM0IDEuODg4MSAxNC4zOTk5IDIuMjQxNTYgMTQuMzk5OUg0Ljk2MTU2QzUuMzE1MDIgMTQuMzk5OSA1LjYwMTU2IDE0LjExMzQgNS42MDE1NiAxMy43NTk5VjExLjAzOTlDNS42MDE1NiAxMC42ODY0IDUuMzE1MDIgMTAuMzk5OSA0Ljk2MTU2IDEwLjM5OTlaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0xMy43NTg0IDEuNjAwMUgxMS4wMzg0QzEwLjY4NSAxLjYwMDEgMTAuMzk4NCAxLjg4NjY0IDEwLjM5ODQgMi4yNDAxVjQuOTYwMUMxMC4zOTg0IDUuMzEzNTYgMTAuNjg1IDUuNjAwMSAxMS4wMzg0IDUuNjAwMUgxMy43NTg0QzE0LjExMTkgNS42MDAxIDE0LjM5ODQgNS4zMTM1NiAxNC4zOTg0IDQuOTYwMVYyLjI0MDFDMTQuMzk4NCAxLjg4NjY0IDE0LjExMTkgMS42MDAxIDEzLjc1ODQgMS42MDAxWiIgZmlsbPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00IDEyTDEyIDRMNCAxMiIgZmlsbD0iI2ZmZiI%2BCjxwYXRoIGQ9Ik00IDEyTDEyIDQiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K&logoColor=ffffff)](https://zread.ai/hicann/hixl)
 </div>
 
-## 🔥 Latest News
+## 📰 Latest News
 
 - [2026/11] The hixl Python package supports multiple Python versions at runtime [Issue #931](https://gitcode.com/cann/hixl/issues/931); named engines are supported, along with engine metadata exchange via ExportLocalMD/ImportRemoteMD [Issue #1011](https://gitcode.com/cann/hixl/issues/1011); UB CTP link priority is configurable, with CLOS links preferred by default [Issue #997](https://gitcode.com/cann/hixl/issues/997).
 - [2026/10] Added hixl_benchmark.py, a pure Python traffic generation tool [Issue #723](https://gitcode.com/cann/hixl/issues/723); Host RoCE automatically obtains NIC information for each NPU [Issue #898](https://gitcode.com/cann/hixl/issues/898), and nic_topo_path can be set to specify the affinity between Host RoCE NICs and devices [Issue #639](https://gitcode.com/cann/hixl/issues/639); multi-channel concurrent transmission is extended to UB CTP [Issue #845](https://gitcode.com/cann/hixl/issues/845); control-plane TCP connections support TLS encryption [Issue #894](https://gitcode.com/cann/hixl/issues/894).
 - [2026/09] HIXL supports multi-channel concurrent transmission [Issue #615](https://gitcode.com/cann/hixl/issues/615), configurable queue depth to reduce per-link resource usage on demand [Issue #559](https://gitcode.com/cann/hixl/issues/559); FabricMem automatically switches to hixl_cs parameter-plane transmission across SuperPods [Issue #702](https://gitcode.com/cann/hixl/issues/702), and the restriction that memory deregistration requires unlinking is relaxed [Issue #581](https://gitcode.com/cann/hixl/issues/581).
 - [2026/08] HIXL supports registering, linking and transferring Host memory via UBMEM [Issue #550](https://gitcode.com/cann/hixl/issues/550); FabricMem supports AICPU unfold [Issue #493](https://gitcode.com/cann/hixl/issues/493); added IPv6 Device RoCE address configuration [Issue #520](https://gitcode.com/cann/hixl/issues/520), data-plane exception reporting [Issue #453](https://gitcode.com/cann/hixl/issues/453) and Python API [Issue #461](https://gitcode.com/cann/hixl/issues/461).
 - [2026/07] Added resource pool upper-limit configuration [Issue #456](https://gitcode.com/cann/hixl/issues/456), communication resource listen port configuration [Issue #457](https://gitcode.com/cann/hixl/issues/457), communication protocol selection via option [Issue #458](https://gitcode.com/cann/hixl/issues/458); A2/A3 support HIXL CS with driver versions below 25.5.0 [Issue #468](https://gitcode.com/cann/hixl/issues/468).
+
+<details>
+<summary>📜 Earlier Updates</summary>
+
 - [2026/06] HIXL one-sided communication supports UB_RTP protocol with automatic scaleout port selection [Issue #302](https://gitcode.com/cann/hixl/issues/302); supports heterogeneous general servers [Issue #174](https://gitcode.com/cann/hixl/issues/174), HIXL Engine Notify and AutoConnect capabilities [Issue #245](https://gitcode.com/cann/hixl/issues/245), asynchronous link/unlink [Issue #172](https://gitcode.com/cann/hixl/issues/172) and direction-based automatic link establishment [Issue #398](https://gitcode.com/cann/hixl/issues/398).
 - [2026/05] [HIXL Application Development Series Tutorials](https://gitcode.com/cann/cann-learning-hub/tree/master/tutorials/hixl_development) released, covering core concepts and application development methods of Ascend one-sided communication library.
 - [2026/04] HIXL supports Device UBoE, see [Issue #275](https://gitcode.com/cann/hixl/issues/275); HIXL intergenerational capability enhanced, supporting A2/A3/A5 heterogeneous compute [Issue #138](https://gitcode.com/cann/hixl/issues/138), [Issue #115](https://gitcode.com/cann/hcomm/issues/115).
@@ -31,6 +35,8 @@
 - [2025/12] D2rH direct transmission implemented based on A3 scale-up plane; added link pool and IPv6 support, and integrated with Mooncake community's next-generation TENT architecture.
 - [2025/11] HIXL provides asynchronous transmission capability, supporting higher concurrency in non-blocking data transmission scenarios.
 - [2025/10] HIXL project open-sourced, providing efficient multi-link D2D/D2H/H2D one-sided communication capabilities on Ascend chips, and optimizing performance for small data batch transmission scenarios. HIXL has integrated with multiple open-source communities including [Mooncake](https://github.com/kvcache-ai/Mooncake/issues/719), [DeepLink](https://github.com/DeepLink-org/DLSlime/pull/21), etc.
+
+</details>
 
 ## 🚀 Overview
 
@@ -117,7 +123,6 @@ If you want to deeply understand HIXL development guide and technical articles, 
 ## 🤖 AI Agent Support
 
 - [AI-assisted Programming](.agents/README.md): Introduces some default skills and trigger methods used in the repository, for improving developer programming efficiency and code quality.
-- [Zread Intelligent Q&A](https://zread.ai/hicann/hixl): This repository has integrated Zread code repository agent, aiming to provide deeper code understanding and technical support through AI technology, enabling online intelligent code learning and knowledge Q&A experience!
 
 > ⚠️ Note:
 The current code AI Agent service is in pilot stage. During use, if you find accuracy issues in AI-generated content, or have any improvement suggestions for the assistant's functionality, welcome to communicate with us through Issues. Your feedback is very important to us!
