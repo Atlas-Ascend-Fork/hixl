@@ -72,7 +72,13 @@ class BufferTransferServiceUTest : public ::testing::Test {
       service_->Finalize();
     }
     scoped_runtime_mock_.reset();
+    test_runtime_.reset();
     mock_runtime_.reset();
+  }
+
+  void UseTestRuntime(const std::shared_ptr<llm::AclRuntimeStub> &runtime) {
+    test_runtime_ = runtime;
+    llm::AclRuntimeStub::SetInstance(test_runtime_);
   }
 
   template <typename Queue, typename Predicate>
@@ -95,6 +101,7 @@ class BufferTransferServiceUTest : public ::testing::Test {
   std::unique_ptr<BufferTransferService> service_;
   std::shared_ptr<llm::AclRuntimeStub> mock_runtime_;
   std::unique_ptr<ScopedRuntimeMockForBuffer> scoped_runtime_mock_;
+  std::shared_ptr<llm::AclRuntimeStub> test_runtime_;
 };
 
 TEST(BufferTransferServiceTimeoutTest, LargeTimeoutConvertsWithoutSignedOverflow) {
@@ -262,7 +269,7 @@ void FillCopySlices(size_t count, std::vector<uintptr_t> &src_addrs, std::vector
 
 TEST_F(BufferTransferServiceUTest, ProcessCopyRejectsBudgetBelowBatchFloor) {
   auto runtime = std::make_shared<CountingBatchRuntime>();
-  llm::AclRuntimeStub::SetInstance(runtime);
+  UseTestRuntime(runtime);
   auto channel = CreateChannel();
   std::vector<uintptr_t> src_addrs;
   std::vector<uintptr_t> dst_addrs;
@@ -278,7 +285,7 @@ TEST_F(BufferTransferServiceUTest, ProcessCopyRejectsBudgetBelowBatchFloor) {
 TEST_F(BufferTransferServiceUTest, ProcessCopyStopsWhenElapsedExceedsBatchFloor) {
   auto runtime = std::make_shared<CountingBatchRuntime>();
   runtime->pause_first_batch = true;
-  llm::AclRuntimeStub::SetInstance(runtime);
+  UseTestRuntime(runtime);
   auto channel = CreateChannel();
   // One past kMemcpyBatchLimit so the second loop observes the first batch's elapsed time.
   constexpr size_t kTwoBatchSliceCount = 4097U;
@@ -660,7 +667,7 @@ TEST_F(BufferTransferServiceUTest, TransferLargeDataReturnsCopyFailureWithoutWai
   };
 
   auto failing_runtime = std::make_shared<FailingBatchRuntime>();
-  ScopedRuntimeMockForBuffer runtime_guard(failing_runtime);
+  UseTestRuntime(failing_runtime);
 
   void *fake_buf = reinterpret_cast<void *>(0x6000);
   service_->buff_addr_idles_.resize(1U);
@@ -772,7 +779,7 @@ TEST_F(BufferTransferServiceUTest, TransferWaitsSentBatchWhenSubsequentBatchFail
   ASSERT_NE(peer_conn, nullptr);
 
   auto runtime = std::make_shared<FailSecondCopyRuntime>();
-  ScopedRuntimeMockForBuffer runtime_guard(runtime);
+  UseTestRuntime(runtime);
 
   void *buf1 = reinterpret_cast<void *>(0x8000);
   void *buf2 = reinterpret_cast<void *>(0x9000);
