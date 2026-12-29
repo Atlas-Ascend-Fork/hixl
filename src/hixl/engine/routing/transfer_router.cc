@@ -11,7 +11,7 @@
 #include "engine/routing/transfer_router.h"
 
 #include <algorithm>
-#include <stdexcept>
+#include <mutex>
 #include <utility>
 
 #include "common/hixl_checker.h"
@@ -52,13 +52,18 @@ Status TransferRouter::FailoverFromError(SubReq &sub, TransferOp op, uint32_t ti
 
 Status TransferRouter::TransferSync(const std::vector<TransferOpDesc> &descs, TransferOp operation,
                                     uint32_t timeout_ms) {
+  const bool failover_enable = group_.Config().failover_enable;
+  std::unique_lock<std::mutex> lock(failover_mutex_, std::defer_lock);
+  if (failover_enable) {
+    lock.lock();
+  }
   size_t first = 0U;
   HIXL_CHK_STATUS_RET(SelectActive(first),
                       "[TransferRouter] select active route failed, local_engine:%s, remote_engine:%s",
                       local_engine_.c_str(), remote_engine_.c_str());
   // Forward the batch unchanged and only plan a failover when it fails.
   const Status ret = group_.RouteAt(first).transport->TransferSync(descs, operation, timeout_ms);
-  if (ret == SUCCESS) {
+  if (ret == SUCCESS || !failover_enable) {
     return ret;
   }
   SubReq sub{};
@@ -69,18 +74,18 @@ Status TransferRouter::TransferSync(const std::vector<TransferOpDesc> &descs, Tr
 }
 
 Status TransferRouter::TransferAsync(const std::vector<TransferOpDesc> &descs, TransferOp operation, TransferReq &req) {
+  const bool failover_enable = group_.Config().failover_enable;
+  std::unique_lock<std::mutex> lock(failover_mutex_, std::defer_lock);
+  if (failover_enable) {
+    lock.lock();
+  }
   size_t first = 0U;
   HIXL_CHK_STATUS_RET(SelectActive(first),
                       "[TransferRouter] select active route failed, local_engine:%s, remote_engine:%s",
                       local_engine_.c_str(), remote_engine_.c_str());
-  // Forward the batch unchanged and only plan a failover when it fails.
-  if (!group_.Config().failover_enable) {
-    // The route cannot go down while failover is off, so the transport request can be handed back directly.
-    const Status ret = group_.RouteAt(first).transport->TransferAsync(descs, operation, req);
-    if (ret == SUCCESS && req != nullptr) {
-      passthrough_reqs_[req] = first;
-    }
-    return ret;
+  if (!failover_enable) {
+    // RouteGroup::Build only builds the primary route when failover is disabled, so pass through directly.
+    return group_.RouteAt(first).transport->TransferAsync(descs, operation, req);
   }
   auto transfer = MakeUnique<RoutingTransferReq>();
   HIXL_CHECK_NOTNULL(transfer, "[TransferRouter] async request allocate failed, local_engine:%s, remote_engine:%s",
@@ -212,8 +217,8 @@ void TransferRouter::PollSubReq(SubReq &sub, TransferOp op, bool &any_waiting, b
     any_failed = true;
     return;
   }
-  // The re-submission itself is synchronous: when the backup route is not connected yet this connects it here,
-  // under HixlClient::mutex_, for up to the connect timeout. The slice then stays WAITING until it completes.
+  // Re-submission is synchronous under failover_mutex_ (while HixlClient::mutex_ is held shared),
+  // connecting the backup route up to connect_timeout_ms_ while keeping this slice WAITING.
   group_.MarkDown(sub.route);
   if (Failover(sub, op, 0U, true, ret) == SUCCESS) {
     any_waiting = true;
@@ -230,16 +235,28 @@ TransferRouter::RoutingTransferReq *TransferRouter::FindReq(const TransferReq &r
   return it == reqs_.end() ? nullptr : it->get();
 }
 
+void TransferRouter::Dump(const char *reason, DumpLogLevel level) const {
+  std::unique_lock<std::mutex> lock(failover_mutex_, std::defer_lock);
+  if (group_.Config().failover_enable) {
+    lock.lock();
+  }
+  group_.DumpAll(reason, level);
+}
+
 Status TransferRouter::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
-  const auto passthrough = passthrough_reqs_.find(req);
-  if (passthrough != passthrough_reqs_.end()) {
-    // A single-route submission returned the transport request itself; delegate to the route that accepted it
-    // until the transfer terminates.
-    const Status ret = group_.RouteAt(passthrough->second).transport->GetTransferStatus(req, status);
-    if (ret != SUCCESS || status != TransferStatus::WAITING) {
-      passthrough_reqs_.erase(passthrough);
+  if (!group_.Config().failover_enable) {
+    size_t first = 0U;
+    const Status select_ret = SelectActive(first);
+    if (select_ret != SUCCESS) {
+      status = TransferStatus::FAILED;
+      return select_ret;
     }
-    return ret;
+    return group_.RouteAt(first).transport->GetTransferStatus(req, status);
+  }
+  std::unique_lock<std::mutex> lock(failover_mutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    status = TransferStatus::WAITING;
+    return SUCCESS;
   }
   RoutingTransferReq *transfer = FindReq(req);
   if (transfer == nullptr) {

@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstddef>
 #include <shared_mutex>
 #include <string>
 #include <unordered_set>
@@ -376,7 +377,14 @@ Status HixlEngine::GetTransferStatus(const TransferReq &req, TransferStatus &sta
   }
   HIXL_CHK_BOOL_RET_STATUS(client != nullptr, PARAM_INVALID,
                            "[HixlEngine] Request not found, request has been completed or does not exist, req:%p", req);
-  Status ret = client->GetTransferStatus(req, status);
+  const Status ret = client->GetTransferStatus(req, status);
+  if (ret == PARAM_INVALID) {
+    // Another poller already completed and removed req from this live client; keep the link intact.
+    HIXL_LOGW("[HixlEngine] Request already completed or not found on client, local_engine:%s, req:%p",
+              local_engine_.c_str(), req);
+    client_manager_.EraseTransferReq(req);
+    return PARAM_INVALID;
+  }
   if (ret != SUCCESS) {
     HIXL_LOGE(ret, "[HixlEngine] Failed to get status through client, local_engine:%s, req:%p, status:%d",
               local_engine_.c_str(), req, static_cast<int32_t>(status));
@@ -400,42 +408,41 @@ Status HixlEngine::GetTransferStatus(const GetTransferStatusArgs &args, std::vec
   results.reserve(reqs.size());
   std::unordered_set<std::string> disconnected_engines;
   for (const auto &it : reqs) {
-    TransferReq req = it.req;
-    ClientPtr client = it.client;
-    if (client == nullptr) {
-      client_manager_.EraseTransferReq(req);
+    if (results.size() >= static_cast<size_t>(args.max_query_count)) {
+      break;
+    }
+    if (it.client == nullptr) {
+      client_manager_.EraseTransferReq(it.req);
       continue;
     }
-    const std::string remote_engine = client->GetRemoteEngine();
+    const std::string remote_engine = it.client->GetRemoteEngine();
     if (disconnected_engines.count(remote_engine) != 0U) {
-      client_manager_.EraseTransferReq(req);
-      results.emplace_back(TransferResult{req, it.user_data, TransferStatus::FAILED});
-      if (results.size() >= static_cast<size_t>(args.max_query_count)) {
-        break;
-      }
+      client_manager_.EraseTransferReq(it.req);
+      results.emplace_back(TransferResult{it.req, it.user_data, TransferStatus::FAILED});
       continue;
     }
     TransferStatus status = TransferStatus::FAILED;
-    Status ret = client->GetTransferStatus(req, status);
-    status = (ret == SUCCESS) ? status : TransferStatus::FAILED;
+    const Status ret = it.client->GetTransferStatus(it.req, status);
+    if (ret == PARAM_INVALID) {
+      client_manager_.EraseTransferReq(it.req);
+      continue;
+    }
     if (ret != SUCCESS) {
+      status = TransferStatus::FAILED;
       HIXL_LOGE(ret, "[HixlEngine] Failed to get status through client, local_engine:%s, req:%p, status:%d",
-                local_engine_.c_str(), req, static_cast<int32_t>(status));
+                local_engine_.c_str(), it.req, static_cast<int32_t>(status));
       // failover keeps the engine's client, so its remaining requests are still polled instead of being failed.
       if (!failover_enabled_ && disconnected_engines.insert(remote_engine).second) {
         (void)AutoDisconnect(AscendString(remote_engine.c_str()), GetConnectTimeoutMs());
       }
     }
     if (status != TransferStatus::WAITING) {
-      client_manager_.EraseTransferReq(req);
+      client_manager_.EraseTransferReq(it.req);
     }
     if (args.skip_waiting && status == TransferStatus::WAITING) {
       continue;
     }
-    results.emplace_back(TransferResult{req, it.user_data, status});
-    if (results.size() >= static_cast<size_t>(args.max_query_count)) {
-      break;
-    }
+    results.emplace_back(TransferResult{it.req, it.user_data, status});
   }
   return SUCCESS;
 }

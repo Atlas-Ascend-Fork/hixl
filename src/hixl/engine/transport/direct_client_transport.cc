@@ -10,9 +10,12 @@
 
 #include "engine/transport/direct_client_transport.h"
 #include <algorithm>
+#include <mutex>
+#include <shared_mutex>
 #include "cs/hixl_cs_inner.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
+#include "engine/session/transfer_request_manager.h"
 #include "common/transfer_config.h"
 #include "common/hixl_utils.h"
 #include "engine/transport/client_transport_config_helper.h"
@@ -60,7 +63,7 @@ Status DirectClientTransport::Create(const TransportSessionArgs &args, const Tra
 }
 
 Status DirectClientTransport::Connect(uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   if (is_connected_) {
     HIXL_LOGW("DirectClientTransport already connected");
     return ALREADY_CONNECTED;
@@ -75,11 +78,12 @@ Status DirectClientTransport::Connect(uint32_t timeout_ms) {
 }
 
 bool DirectClientTransport::IsConnected() const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return is_connected_;
 }
 
 Status DirectClientTransport::Disconnect() {
-  std::scoped_lock lock(mutex_, complete_handles_mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   Status ret = SUCCESS;
   if (is_connected_) {
     ret = static_cast<Status>(HixlCSClientDisconnect(handle_));
@@ -87,7 +91,7 @@ Status DirectClientTransport::Disconnect() {
   }
   // The channel released every in-flight completion handle, so the local request table drops them as well;
   // a link that is already down may still have left entries behind.
-  complete_handles_.clear();
+  complete_handles_.Clear();
   return ret;
 }
 
@@ -105,7 +109,7 @@ Status DirectClientTransport::RegisterMem(const MemHandleInfo &mem_info) {
   hccl_mem.addr = reinterpret_cast<void *>(mem_info.mem.addr);
   hccl_mem.size = mem_info.mem.len;
 
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   if (handle_to_mem_handle_.find(mem_info.mem_handle) != handle_to_mem_handle_.end()) {
     return SUCCESS;
   }
@@ -118,7 +122,7 @@ Status DirectClientTransport::RegisterMem(const MemHandleInfo &mem_info) {
 }
 
 Status DirectClientTransport::DeregisterMem(MemHandle mem_handle) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   auto it = handle_to_mem_handle_.find(mem_handle);
   if (it == handle_to_mem_handle_.end()) {
     return SUCCESS;
@@ -136,7 +140,7 @@ Status DirectClientTransport::DeregisterMem(MemHandle mem_handle) {
 
 Status DirectClientTransport::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
   (void)timeout_ms;
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   return static_cast<Status>(HixlCSClientImportRemoteMem(handle_, mem_json));
 }
 
@@ -149,32 +153,40 @@ Status DirectClientTransport::TransferAsync(const std::vector<TransferOpDesc> &o
     hixl_descs[i].local_buf = reinterpret_cast<void *>(op_descs[i].local_addr);
     hixl_descs[i].len = op_descs[i].len;
   }
+  TransferReq token = nullptr;
+  HIXL_CHK_STATUS_RET(TransferRequestManager::AllocateId(token),
+                      "[DirectClientTransport] failed to allocate async transfer request id, local_engine:%s, "
+                      "remote_engine:%s",
+                      local_engine_.c_str(), remote_engine_.c_str());
   CompleteHandle complete_handle = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (operation == WRITE) {
-      const Status put_ret = HixlCSClientBatchPutAsync(handle_, list_num, hixl_descs.data(), &complete_handle);
-      if (IsCallerTransferResult(put_ret)) {
-        return put_ret;  // A full pool or an unsupported direction is returned to the caller.
-      }
-      HIXL_CHK_STATUS_RET(put_ret);
-    } else {
-      const Status get_ret = HixlCSClientBatchGetAsync(handle_, list_num, hixl_descs.data(), &complete_handle);
-      if (IsCallerTransferResult(get_ret)) {
-        return get_ret;  // A full pool or an unsupported direction is returned to the caller.
-      }
-      HIXL_CHK_STATUS_RET(get_ret);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  if (operation == WRITE) {
+    const Status put_ret = HixlCSClientBatchPutAsync(handle_, list_num, hixl_descs.data(), &complete_handle);
+    if (IsCallerTransferResult(put_ret)) {
+      return put_ret;  // A full pool or an unsupported direction is returned to the caller.
     }
+    HIXL_CHK_STATUS_RET(put_ret,
+                        "[DirectClientTransport] BatchPutAsync failed, local_engine:%s, remote_engine:%s, list_num:%u",
+                        local_engine_.c_str(), remote_engine_.c_str(), list_num);
+  } else {
+    const Status get_ret = HixlCSClientBatchGetAsync(handle_, list_num, hixl_descs.data(), &complete_handle);
+    if (IsCallerTransferResult(get_ret)) {
+      return get_ret;  // A full pool or an unsupported direction is returned to the caller.
+    }
+    HIXL_CHK_STATUS_RET(get_ret,
+                        "[DirectClientTransport] BatchGetAsync failed, local_engine:%s, remote_engine:%s, list_num:%u",
+                        local_engine_.c_str(), remote_engine_.c_str(), list_num);
   }
-  req = static_cast<TransferReq>(complete_handle);
-  std::lock_guard<std::mutex> ch_lock(complete_handles_mutex_);
-  complete_handles_[req] = complete_handle;
+  HIXL_CHK_STATUS_RET(complete_handles_.Insert(token, complete_handle),
+                      "[DirectClientTransport] failed to record async transfer request, req:%p, complete_handle:%p, "
+                      "local_engine:%s, remote_engine:%s, handle:%p",
+                      token, complete_handle, local_engine_.c_str(), remote_engine_.c_str(), handle_);
+  req = token;
   return SUCCESS;
 }
 
 Status DirectClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                            uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(mutex_);
   const uint32_t list_num = static_cast<uint32_t>(op_descs.size());
   std::vector<HixlOneSideOpDesc> hixl_descs(list_num);
   for (size_t i = 0; i < list_num; i++) {
@@ -182,6 +194,7 @@ Status DirectClientTransport::TransferSync(const std::vector<TransferOpDesc> &op
     hixl_descs[i].local_buf = reinterpret_cast<void *>(op_descs[i].local_addr);
     hixl_descs[i].len = op_descs[i].len;
   }
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   if (operation == WRITE) {
     return static_cast<Status>(HixlCSClientBatchPutSync(handle_, list_num, hixl_descs.data(), timeout_ms));
   }
@@ -189,24 +202,28 @@ Status DirectClientTransport::TransferSync(const std::vector<TransferOpDesc> &op
 }
 
 Status DirectClientTransport::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
-  // Only the handle table is touched here, so the transport-wide mutex_ stays free for the other operations.
-  std::lock_guard<std::mutex> lock(complete_handles_mutex_);
-  if (complete_handles_.empty()) {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  using PollState = AsyncRequestTable<CompleteHandle>::PollState;
+  auto lease = complete_handles_.BeginPoll(req);
+  if (lease.State() == PollState::kEmpty) {
     HIXL_LOGE(FAILED, "DirectClientTransport GetTransferStatus failed, no transfer tasks in progress, req:%p", req);
     status = TransferStatus::FAILED;
     return FAILED;
   }
-  auto it = complete_handles_.find(req);
-  if (it == complete_handles_.end()) {
+  if (lease.State() == PollState::kNotFound) {
     HIXL_LOGE(PARAM_INVALID, "DirectClientTransport GetTransferStatus failed, invalid req:%p", req);
     status = TransferStatus::FAILED;
     return PARAM_INVALID;
   }
+  if (lease.State() == PollState::kAlreadyPolling) {
+    status = TransferStatus::WAITING;
+    return SUCCESS;
+  }
   HixlCompleteStatus cs = HIXL_COMPLETE_STATUS_WAITING;
-  Status ret = static_cast<Status>(HixlCSClientQueryCompleteStatus(handle_, it->second, &cs));
+  Status ret = static_cast<Status>(HixlCSClientQueryCompleteStatus(handle_, lease.Value(), &cs));
   if (ret != SUCCESS) {
     status = TransferStatus::FAILED;
-    complete_handles_.erase(req);
+    lease.MarkTerminal();
     return ret;
   }
   status = ToTransferStatus(cs);
@@ -219,13 +236,13 @@ Status DirectClientTransport::GetTransferStatus(const TransferReq &req, Transfer
   } else {
     HIXL_LOGE(FAILED, "DirectClientTransport GetTransferStatus failed, cs=%d, req:%p", static_cast<int32_t>(cs), req);
   }
-  complete_handles_.erase(req);
+  lease.MarkTerminal();
   return SUCCESS;
 }
 
 Status DirectClientTransport::Finalize() {
-  std::scoped_lock lock(mutex_, complete_handles_mutex_);
-  complete_handles_.clear();
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  complete_handles_.Clear();
   for (auto &mh : mem_handles_) {
     if (mh != nullptr) {
       HixlCSClientUnregMem(handle_, mh);
@@ -242,14 +259,14 @@ Status DirectClientTransport::Finalize() {
 }
 
 void DirectClientTransport::Dump(const char *reason, DumpLogLevel level) const {
-  std::scoped_lock lock(mutex_, complete_handles_mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   if (level == DumpLogLevel::ERROR) {
     HIXL_LOGE(FAILED,
               "[DirectClientTransport] dump, reason:%s, local_engine:%s, remote_engine:%s, handle:%p, "
               "is_connected:%d, mem_handle_count:%zu, complete_handle_count:%zu, comm_type:%s, "
               "local_endpoint:{%s}, remote_endpoint:{%s}",
               reason, local_engine_.c_str(), remote_engine_.c_str(), handle_, static_cast<int32_t>(is_connected_),
-              mem_handles_.size(), complete_handles_.size(), CommTypeToString(pair_.type),
+              mem_handles_.size(), complete_handles_.Size(), CommTypeToString(pair_.type),
               pair_.local.ToString().c_str(), pair_.remote.ToString().c_str());
     return;
   }
@@ -258,7 +275,7 @@ void DirectClientTransport::Dump(const char *reason, DumpLogLevel level) const {
       "is_connected:%d, mem_handle_count:%zu, complete_handle_count:%zu, comm_type:%s, "
       "local_endpoint:{%s}, remote_endpoint:{%s}",
       reason, local_engine_.c_str(), remote_engine_.c_str(), handle_, static_cast<int32_t>(is_connected_),
-      mem_handles_.size(), complete_handles_.size(), CommTypeToString(pair_.type), pair_.local.ToString().c_str(),
+      mem_handles_.size(), complete_handles_.Size(), CommTypeToString(pair_.type), pair_.local.ToString().c_str(),
       pair_.remote.ToString().c_str());
 }
 

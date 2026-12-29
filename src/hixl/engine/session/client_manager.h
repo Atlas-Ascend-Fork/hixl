@@ -12,7 +12,6 @@
 #define HIXL_SRC_HIXL_ENGINE_SESSION_CLIENT_MANAGER_H_
 
 #include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -20,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -98,8 +98,10 @@ class ClientManager {
   // 淘汰前再确认一次。占用中的链路留在池里，removed 为 false。
   Status DestroyIdleClient(const std::string &remote_engine, bool &removed);
   std::vector<std::string> SelectLruIdleClientsLocked(size_t evict_count);
-  void TouchClientLocked(const std::string &remote_engine);
-  void ClaimTransferUseLocked(const ClientPtr &client, bool &transfer_use);
+  void TouchClient(const ClientPtr &client);
+  void ClaimTransferUse(const ClientPtr &client, bool &transfer_use);
+  Status PublishNewClient(const std::string &remote_engine, const ClientPtr &new_client, bool &slot_reserved,
+                          bool *transfer_use);
   struct ChannelAdmit {
     ClientPtr client;
     bool already_connected = false;
@@ -118,11 +120,9 @@ class ClientManager {
   void EraseTransferReqLocked(const TransferReq &req);
   void EraseReqIndexByClient(const ClientPtr &client);
 
-  mutable std::mutex mutex_;
+  mutable std::shared_mutex mutex_;
   std::map<std::string, ClientPtr> clients_;
-  // Access order of clients_, used to pick the least recently used link when the channel pool is full.
-  std::unordered_map<std::string, uint64_t> last_access_seq_;
-  uint64_t access_seq_ = 0U;
+  std::atomic<uint64_t> access_seq_{0U};
   std::optional<uint32_t> max_channel_;
   // In-flight connects already counted against max_channel_. Occupancy is clients_.size() + creating_count_.
   size_t creating_count_ = 0U;
@@ -136,7 +136,7 @@ class ClientManager {
   OptionalAclrtContext recovery_ctx_;
   bool auto_connect_{false};
 
-  std::mutex req_index_mutex_;
+  mutable std::shared_mutex req_index_mutex_;
   std::list<TransferReq> ordered_reqs_;
   std::unordered_map<TransferReq, ReqOwner> req_to_client_;
 };

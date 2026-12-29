@@ -10,11 +10,41 @@
 
 #include "engine/session/transfer_request_manager.h"
 #include <limits>
+#include <mutex>
 #include <new>
+#include <shared_mutex>
+#include <utility>
 #include "common/hixl_checker.h"
 
 namespace hixl {
 std::atomic<uintptr_t> TransferRequestManager::next_id_{1U};
+
+TransferRequestManager::Reservation::~Reservation() {
+  if (manager_ != nullptr && !published_) {
+    manager_->Remove(req_);
+  }
+}
+
+void TransferRequestManager::Reservation::Publish(TransferReq backend_req) {
+  if (entry_ == nullptr || published_) {
+    return;
+  }
+  entry_->backend_req = backend_req;
+  entry_->ready.store(true, std::memory_order_release);
+  published_ = true;
+}
+
+TransferRequestManager::PollLease::~PollLease() {
+  if (manager_ == nullptr || entry_ == nullptr) {
+    return;
+  }
+  if (!remove_) {
+    entry_->polling.store(false, std::memory_order_release);
+    return;
+  }
+  std::unique_lock<std::shared_mutex> lock(manager_->mutex_);
+  manager_->requests_.erase(req_);
+}
 
 Status TransferRequestManager::AllocateId(TransferReq &req) {
   auto id = next_id_.load(std::memory_order_relaxed);
@@ -30,34 +60,48 @@ Status TransferRequestManager::AllocateId(TransferReq &req) {
   return RESOURCE_EXHAUSTED;
 }
 
-Status TransferRequestManager::Add(const TransferRequest &request, TransferReq &req) {
+TransferRequestManager::Reservation TransferRequestManager::Reserve(TransferReq &req, ProfStartPtr prof_start) {
   req = nullptr;
   TransferReq id = nullptr;
-  HIXL_CHK_STATUS_RET(AllocateId(id), "Failed to allocate transfer request ID");
+  if (AllocateId(id) != SUCCESS) {
+    return Reservation();
+  }
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   try {
-    requests_.emplace(id, request);
+    auto [it, inserted] = requests_.try_emplace(id, std::move(prof_start));
+    (void)inserted;
     req = id;
+    return Reservation(this, id, &it->second);
   } catch (const std::bad_alloc &) {
     HIXL_LOGE(RESOURCE_EXHAUSTED, "Failed to allocate transfer request record");
-    return RESOURCE_EXHAUSTED;
+    return Reservation();
   }
-  return SUCCESS;
 }
 
-TransferRequest *TransferRequestManager::Get(TransferReq req) {
+TransferRequestManager::PollLease TransferRequestManager::TryBeginPoll(TransferReq req) {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   auto it = requests_.find(req);
-  return it == requests_.end() ? nullptr : &it->second;
+  if (it == requests_.end() || !it->second.ready.load(std::memory_order_acquire)) {
+    return PollLease(false, false);
+  }
+  if (it->second.polling.exchange(true, std::memory_order_acquire)) {
+    return PollLease(true, true);
+  }
+  return PollLease(this, req, &it->second);
 }
 
 void TransferRequestManager::Remove(TransferReq req) {
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   requests_.erase(req);
 }
 
 bool TransferRequestManager::Empty() const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return requests_.empty();
 }
 
 void TransferRequestManager::Clear() {
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   requests_.clear();
 }
 }  // namespace hixl

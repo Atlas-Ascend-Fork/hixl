@@ -18,6 +18,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -220,7 +221,7 @@ TEST_F(ClientManagerTest, FinalizeClearsClientsUnderLockBeforeClientFinalize) {
   EXPECT_TRUE(manager.IsEmpty());
 
   {
-    std::lock_guard<std::mutex> lock(manager.mutex_);
+    std::unique_lock<std::shared_mutex> lock(manager.mutex_);
     manager.clients_["probe"] = CreateMockClient();
   }
   allow_return.set_value();
@@ -236,7 +237,7 @@ class HookableClientManager : public ClientManager {
  private:
   Status CreateClient(const ClientConfig &config, ClientPtr &client_ptr) const override {
     {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::shared_lock<std::shared_mutex> lock(mutex_);
       if (finalized_) {
         return FAILED;
       }
@@ -406,8 +407,10 @@ TEST_F(ClientManagerTest, ChannelPoolSkipsTransferringClientWhenEvicting) {
   ClientManager manager;
   ASSERT_EQ(manager.Initialize(false, 2U), SUCCESS);
   auto transferring_client = CreateMockClient();
-  transferring_client->request_manager_.requests_[reinterpret_cast<TransferReq>(0x1000)] =
-      TransferRequest{nullptr, TransferInfo{nullptr, READ, AscendString()}};
+  TransferReq req = nullptr;
+  auto req_res = transferring_client->request_manager_.Reserve(req);
+  ASSERT_TRUE(req_res.Valid());
+  req_res.Publish(req);
   manager.clients_["127.0.0.1:26301"] = transferring_client;
   manager.clients_["127.0.0.1:26302"] = CreateMockClient();
   // 26301 最久未使用，但它正在传输，因此只能淘汰 26302
@@ -463,7 +466,7 @@ TEST_F(ClientManagerTest, ChannelPoolDisabledDoesNotClaimTransferUse) {
   auto client = CreateMockClient();
   manager.clients_["127.0.0.1:26301"] = client;
   bool transfer_use = false;
-  manager.ClaimTransferUseLocked(client, transfer_use);
+  manager.ClaimTransferUse(client, transfer_use);
   EXPECT_FALSE(transfer_use);
   EXPECT_FALSE(client->IsBusy());
   EXPECT_EQ(manager.Finalize(), SUCCESS);
@@ -473,8 +476,10 @@ TEST_F(ClientManagerTest, ChannelPoolRejectsNewClientWhenAllClientsAreTransferri
   ClientManager manager;
   ASSERT_EQ(manager.Initialize(false, 1U), SUCCESS);
   auto transferring_client = CreateMockClient();
-  transferring_client->request_manager_.requests_[reinterpret_cast<TransferReq>(0x1000)] =
-      TransferRequest{nullptr, TransferInfo{nullptr, READ, AscendString()}};
+  TransferReq req = nullptr;
+  auto req_res = transferring_client->request_manager_.Reserve(req);
+  ASSERT_TRUE(req_res.Valid());
+  req_res.Publish(req);
   manager.clients_["127.0.0.1:26301"] = transferring_client;
 
   ClientManager::ClientLock client_lock;
@@ -618,7 +623,7 @@ TEST_F(ClientManagerTest, ChannelPoolConcurrentReserveDoesNotExceedMaxChannel) {
   int32_t exhausted_count = 0;
   CountReserveResults(results, reserved_count, exhausted_count);
   {
-    std::lock_guard<std::mutex> lock(manager.mutex_);
+    std::shared_lock<std::shared_mutex> lock(manager.mutex_);
     EXPECT_LE(manager.clients_.size() + manager.creating_count_, static_cast<size_t>(kMaxChannel));
     EXPECT_EQ(manager.creating_count_, static_cast<size_t>(reserved_count));
   }
@@ -650,7 +655,7 @@ TEST(HixlClientBusyTest, IsBusyWhenAnotherThreadHoldsTheClient) {
   std::promise<void> release;
   auto release_future = release.get_future();
   std::thread holder([&client, &locked, &release_future]() {
-    std::lock_guard<std::mutex> lock(client->mutex_);
+    std::unique_lock<std::shared_mutex> lock(client->mutex_);
     locked.set_value();
     release_future.wait();
   });
@@ -733,7 +738,7 @@ TEST(HixlEngineBatchStatusTest, BusyClientReturnsWaitingAndBatchQueriesOtherClie
 
   TransferStatus status = TransferStatus::FAILED;
   std::vector<TransferResult> results;
-  std::unique_lock<std::mutex> lock(busy_client->mutex_);
+  std::unique_lock<std::shared_mutex> lock(busy_client->mutex_);
   auto query = std::async(std::launch::async, [&] {
     const auto single_ret = engine.GetTransferStatus(busy_req, status);
     GetTransferStatusArgs args{};
@@ -863,7 +868,7 @@ TEST(HixlEngineBatchStatusTest, RequestsBeyondMaxQueryCountAreReportedByTheNextR
   EXPECT_EQ(results[1].status, TransferStatus::COMPLETED);
   // The third request was not queried, so it is still known to the engine and to the client.
   EXPECT_EQ(engine.client_manager_.GetClientByReq(third), client);
-  EXPECT_NE(client->request_manager_.Get(third), nullptr);
+  EXPECT_FALSE(client->request_manager_.Empty());
 
   results.clear();
   ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
@@ -905,7 +910,7 @@ TEST(HixlEngineBatchStatusTest, MaxQueryCountIsSharedByAllClients) {
     EXPECT_EQ(result.status, TransferStatus::COMPLETED) << result.req;
   }
   EXPECT_EQ(engine.client_manager_.GetClientByReq(second_b), second_client);
-  EXPECT_NE(second_client->request_manager_.Get(second_b), nullptr);
+  EXPECT_FALSE(second_client->request_manager_.Empty());
 
   results.clear();
   ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
@@ -944,7 +949,7 @@ TEST(HixlEngineBatchStatusTest, InterleavedClientsQueryOnlyReportedRequests) {
   EXPECT_EQ(results[0].req, a1);
   EXPECT_EQ(results[1].req, b1);
   // a2 is beyond the round budget, so it must be neither queried nor consumed by the client.
-  EXPECT_NE(first_client->request_manager_.Get(a2), nullptr);
+  EXPECT_FALSE(first_client->request_manager_.Empty());
   EXPECT_EQ(engine.client_manager_.GetClientByReq(a2), first_client);
 
   results.clear();

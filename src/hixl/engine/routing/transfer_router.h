@@ -12,9 +12,9 @@
 #define CANN_HIXL_SRC_HIXL_ENGINE_ROUTING_TRANSFER_ROUTER_H_
 
 #include <cstdint>
-#include <map>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +24,9 @@
 namespace hixl {
 // Forwards every transfer to the one ACTIVE route of the group and re-submits a failed transfer on the failover
 // chain. With failover off the failure goes straight back to the caller.
+// Concurrency contract: route-group lifecycle mutations (Connect/Disconnect/Finalize/ImportRemoteMem/RecoverRoutes)
+// require exclusive HixlClient::mutex_; concurrent data-plane calls run under shared HixlClient::mutex_ and
+// serialize failover-mode state via failover_mutex_.
 class TransferRouter {
  public:
   TransferRouter(RouteGroup &group, uint32_t connect_timeout_ms, std::string local_engine, std::string remote_engine)
@@ -35,10 +38,11 @@ class TransferRouter {
   Status TransferSync(const std::vector<TransferOpDesc> &descs, TransferOp operation, uint32_t timeout_ms);
   Status TransferAsync(const std::vector<TransferOpDesc> &descs, TransferOp operation, TransferReq &req);
   Status GetTransferStatus(const TransferReq &req, TransferStatus &status);
+  void Dump(const char *reason, DumpLogLevel level = DumpLogLevel::EVENT) const;
   // Releases every in-flight composite request when the session is torn down.
   void ClearReqs() {
+    std::lock_guard<std::mutex> lock(failover_mutex_);
     reqs_.clear();
-    passthrough_reqs_.clear();
   }
 
  private:
@@ -92,10 +96,9 @@ class TransferRouter {
   uint32_t connect_timeout_ms_;
   std::string local_engine_;
   std::string remote_engine_;
+  // Serializes failover-mode route mutations and reqs_. Unused on the non-failover fast path.
+  mutable std::mutex failover_mutex_;
   std::vector<std::unique_ptr<RoutingTransferReq>> reqs_;
-  // Transport requests returned by passthrough submissions mapped to the route that owns them, so status
-  // queries are delegated to the transport that actually accepted the request.
-  std::map<TransferReq, size_t> passthrough_reqs_;
 };
 }  // namespace hixl
 

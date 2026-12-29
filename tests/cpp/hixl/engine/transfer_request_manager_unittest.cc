@@ -12,11 +12,11 @@
 #include <cstdint>
 #include <future>
 #include <limits>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <set>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 #include <gtest/gtest.h>
@@ -125,26 +125,46 @@ class ClientRequestIdTest : public test::PlainTlsTest {
 
 TEST_F(ClientRequestIdTest, ManagerCopiesCompleteRequestAndRemovesIt) {
   TransferRequestManager manager;
+  TransferReq unpublished = nullptr;
+  {
+    auto res = manager.Reserve(unpublished);
+    ASSERT_TRUE(res.Valid());
+    ASSERT_NE(unpublished, nullptr);
+    EXPECT_FALSE(manager.TryBeginPoll(unpublished).Found());
+  }
+  EXPECT_TRUE(manager.Empty());
+
   TransferReq first = nullptr;
-  TransferRequest input{reinterpret_cast<TransferReq>(0x1234), {nullptr, WRITE, AscendString()}};
-  ASSERT_EQ(manager.Add(input, first), SUCCESS);
+  auto first_res = manager.Reserve(first);
+  ASSERT_TRUE(first_res.Valid());
   ASSERT_NE(first, nullptr);
-  const auto *record = manager.Get(first);
-  ASSERT_NE(record, nullptr);
-  EXPECT_EQ(input.backend_req, reinterpret_cast<TransferReq>(0x1234));
-  EXPECT_EQ(input.info.op_type, WRITE);
-  input.backend_req = nullptr;
-  input.info.op_type = READ;
+  EXPECT_FALSE(manager.TryBeginPoll(first).Found());
+  first_res.Publish(reinterpret_cast<TransferReq>(0x1234));
+
   TransferReq second = nullptr;
-  ASSERT_EQ(manager.Add({}, second), SUCCESS);
+  auto second_res = manager.Reserve(second);
+  ASSERT_TRUE(second_res.Valid());
+  second_res.Publish(nullptr);
   EXPECT_NE(first, second);
-  EXPECT_EQ(manager.Get(first), record);
-  EXPECT_EQ(record->backend_req, reinterpret_cast<TransferReq>(0x1234));
-  EXPECT_EQ(record->info.op_type, WRITE);
+
+  {
+    auto poll = manager.TryBeginPoll(first);
+    ASSERT_TRUE(poll.Found());
+    EXPECT_FALSE(poll.AlreadyPolling());
+    EXPECT_EQ(poll.BackendReq(), reinterpret_cast<TransferReq>(0x1234));
+    auto concurrent = manager.TryBeginPoll(first);
+    EXPECT_TRUE(concurrent.Found());
+    EXPECT_TRUE(concurrent.AlreadyPolling());
+  }
+  {
+    auto poll = manager.TryBeginPoll(first);
+    ASSERT_TRUE(poll.Found());
+    EXPECT_FALSE(poll.AlreadyPolling());
+    poll.MarkRemove();
+  }
   manager.Remove(first);
-  manager.Remove(first);
-  EXPECT_EQ(manager.Get(first), nullptr);
-  EXPECT_EQ(manager.Get(nullptr), nullptr);
+  EXPECT_FALSE(manager.TryBeginPoll(first).Found());
+  EXPECT_FALSE(manager.TryBeginPoll(nullptr).Found());
   EXPECT_FALSE(manager.Empty());
   manager.Clear();
   EXPECT_TRUE(manager.Empty());
@@ -154,8 +174,8 @@ TEST_F(ClientRequestIdTest, ManagerAllocationFailureDoesNotExposeId) {
   TransferRequestManager manager;
   TransferReq req = reinterpret_cast<TransferReq>(0x99);
   g_request_allocations_before_failure = 0;
-  const auto ret = manager.Add({}, req);
-  EXPECT_EQ(ret, RESOURCE_EXHAUSTED);
+  auto reservation = manager.Reserve(req);
+  EXPECT_FALSE(reservation.Valid());
   EXPECT_EQ(req, nullptr);
   EXPECT_TRUE(manager.Empty());
 }
@@ -168,7 +188,8 @@ TEST_F(ClientRequestIdTest, IdsAreUniqueAcrossConcurrentManagers) {
     workers.emplace_back([output]() {
       TransferRequestManager manager;
       for (auto &req : *output) {
-        EXPECT_EQ(manager.Add({}, req), SUCCESS);
+        auto reservation = manager.Reserve(req);
+        EXPECT_TRUE(reservation.Valid());
       }
     });
   }
@@ -188,14 +209,17 @@ TEST_F(ClientRequestIdTest, ManagerIdExhaustionDoesNotWrap) {
   const auto saved = TransferRequestManager::next_id_.exchange(std::numeric_limits<uintptr_t>::max() - 1U);
   HIXL_MAKE_GUARD(restore, ([saved]() { TransferRequestManager::next_id_.store(saved); }));
   TransferReq last = nullptr;
-  ASSERT_EQ(manager.Add({}, last), SUCCESS);
+  auto last_res = manager.Reserve(last);
+  ASSERT_TRUE(last_res.Valid());
+  last_res.Publish(nullptr);
   EXPECT_EQ(reinterpret_cast<uintptr_t>(last), std::numeric_limits<uintptr_t>::max() - 1U);
   for (uint32_t attempt = 0; attempt < 2U; ++attempt) {
     TransferReq req = last;
-    EXPECT_EQ(manager.Add({}, req), RESOURCE_EXHAUSTED);
+    auto reservation = manager.Reserve(req);
+    EXPECT_FALSE(reservation.Valid());
     EXPECT_EQ(req, nullptr);
   }
-  EXPECT_NE(manager.Get(last), nullptr);
+  EXPECT_FALSE(manager.Empty());
   EXPECT_EQ(TransferRequestManager::next_id_.load(), std::numeric_limits<uintptr_t>::max());
 }
 
@@ -203,7 +227,7 @@ TEST_F(ClientRequestIdTest, IdExhaustionDoesNotSubmitBackend) {
   auto client = MakeIdClient();
   auto other = MakeIdClient();
   const auto old_id = SubmitId(*client);
-  const auto other_id = SubmitId(*other);
+  ASSERT_NE(SubmitId(*other), nullptr);
   auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
   auto &other_transport = static_cast<RequestIdTransport &>(*other->client_transport_);
   const auto saved = TransferRequestManager::next_id_.exchange(std::numeric_limits<uintptr_t>::max());
@@ -215,7 +239,7 @@ TEST_F(ClientRequestIdTest, IdExhaustionDoesNotSubmitBackend) {
   EXPECT_EQ(transport.finalize_calls, 0U);
   EXPECT_EQ(transport.pending_tasks, 1U);
   EXPECT_EQ(transport.dump_calls, 1U);
-  EXPECT_NE(client->request_manager_.Get(old_id), nullptr);
+  EXPECT_FALSE(client->request_manager_.Empty());
   EXPECT_TRUE(client->is_connected_);
   EXPECT_FALSE(client->is_finalized_);
   EXPECT_EQ(client->Finalize(), SUCCESS);
@@ -224,7 +248,7 @@ TEST_F(ClientRequestIdTest, IdExhaustionDoesNotSubmitBackend) {
   EXPECT_TRUE(client->request_manager_.Empty());
   EXPECT_EQ(client->Finalize(), SUCCESS);
   EXPECT_EQ(transport.finalize_calls, 1U);
-  EXPECT_NE(other->request_manager_.Get(other_id), nullptr);
+  EXPECT_FALSE(other->request_manager_.Empty());
   EXPECT_TRUE(other->is_connected_);
   EXPECT_EQ(other_transport.finalize_calls, 0U);
   EXPECT_EQ(other->Finalize(), SUCCESS);
@@ -239,16 +263,16 @@ TEST_F(ClientRequestIdTest, ReusedBackendHandleGetsNewPublicId) {
   TransferStatus status = TransferStatus::FAILED;
   EXPECT_EQ(client->GetTransferStatus(first, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
-  EXPECT_NE(client->request_manager_.Get(first), nullptr);
+  EXPECT_FALSE(client->request_manager_.Empty());
   transport.query_status = TransferStatus::COMPLETED;
   EXPECT_EQ(client->GetTransferStatus(first, status), SUCCESS);
-  EXPECT_EQ(client->request_manager_.Get(first), nullptr);
+  EXPECT_TRUE(client->request_manager_.Empty());
   EXPECT_FALSE(client->IsBusy());
   const auto second = SubmitId(*client);
   EXPECT_NE(second, first);
   EXPECT_EQ(client->GetTransferStatus(first, status), PARAM_INVALID);
   EXPECT_EQ(transport.query_calls, 2U);
-  EXPECT_NE(client->request_manager_.Get(second), nullptr);
+  EXPECT_FALSE(client->request_manager_.Empty());
   EXPECT_EQ(client->GetTransferStatus(second, status), SUCCESS);
   EXPECT_EQ(transport.query_calls, 3U);
   EXPECT_EQ(client->Finalize(), SUCCESS);
@@ -320,7 +344,7 @@ TEST_F(ClientRequestIdTest, RecordAllocationFailureDoesNotSubmitBackend) {
   EXPECT_EQ(transport.submit_calls, 1U);
   EXPECT_EQ(transport.finalize_calls, 0U);
   EXPECT_EQ(transport.pending_tasks, 1U);
-  EXPECT_NE(client->request_manager_.Get(old_id), nullptr);
+  EXPECT_FALSE(client->request_manager_.Empty());
   EXPECT_FALSE(client->is_finalized_);
   EXPECT_TRUE(client->is_connected_);
   EXPECT_EQ(client->Finalize(), SUCCESS);
@@ -356,13 +380,13 @@ TEST_F(ClientRequestIdTest, QueryFailureAndEveryTerminalStatusRemoveRecord) {
     TransferStatus status = TransferStatus::WAITING;
     EXPECT_EQ(client->GetTransferStatus(req, status), SUCCESS);
     EXPECT_EQ(status, terminal);
-    EXPECT_EQ(client->request_manager_.Get(req), nullptr);
+    EXPECT_TRUE(client->request_manager_.Empty());
   }
   auto req = SubmitId(*client);
   transport.query_ret = FAILED;
   TransferStatus status;
   EXPECT_EQ(client->GetTransferStatus(req, status), FAILED);
-  EXPECT_EQ(client->request_manager_.Get(req), nullptr);
+  EXPECT_TRUE(client->request_manager_.Empty());
   const auto calls = transport.query_calls;
   EXPECT_EQ(client->GetTransferStatus(req, status), PARAM_INVALID);
   EXPECT_EQ(client->GetTransferStatus(nullptr, status), PARAM_INVALID);
@@ -375,7 +399,7 @@ TEST_F(ClientRequestIdTest, BusyClientReturnsWaitingWithoutQueryingBackend) {
   auto client = MakeIdClient();
   auto &transport = static_cast<RequestIdTransport &>(*client->client_transport_);
   auto req = SubmitId(*client);
-  std::unique_lock<std::mutex> lock(client->mutex_);
+  std::unique_lock<std::shared_mutex> lock(client->mutex_);
   auto query = std::async(std::launch::async, [&]() {
     TransferStatus status = TransferStatus::FAILED;
     EXPECT_EQ(client->GetTransferStatus(req, status), SUCCESS);
@@ -384,7 +408,7 @@ TEST_F(ClientRequestIdTest, BusyClientReturnsWaitingWithoutQueryingBackend) {
   query.get();
   EXPECT_EQ(transport.query_calls, 0U);
   lock.unlock();
-  EXPECT_NE(client->request_manager_.Get(req), nullptr);
+  EXPECT_FALSE(client->request_manager_.Empty());
   EXPECT_EQ(client->Finalize(), SUCCESS);
 }
 }  // namespace hixl

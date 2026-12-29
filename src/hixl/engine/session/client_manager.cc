@@ -53,7 +53,7 @@ Status ClientManager::CreateClient(const ClientConfig &config, ClientPtr &client
                       "Failed to parse ip, dial_addr:%s, remote_engine:%s", config.server_addr.c_str(),
                       config.remote_engine.c_str());
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock<std::shared_mutex> lock(mutex_);
     HIXL_CHK_BOOL_RET_STATUS(!finalized_, FAILED, "ClientManager already finalized, cannot create new client");
   }
   client_ptr = MakeShared<HixlClient>(ip, static_cast<uint32_t>(port), config);
@@ -63,12 +63,12 @@ Status ClientManager::CreateClient(const ClientConfig &config, ClientPtr &client
   return SUCCESS;
 }
 
-void ClientManager::TouchClientLocked(const std::string &remote_engine) {
-  if (!max_channel_.has_value()) {
+void ClientManager::TouchClient(const ClientPtr &client) {
+  if (!max_channel_.has_value() || (client == nullptr)) {
     return;
   }
-  ++access_seq_;
-  last_access_seq_[remote_engine] = access_seq_;
+  const uint64_t seq = access_seq_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+  client->SetLastAccessSeq(seq);
 }
 
 std::vector<std::string> ClientManager::SelectLruIdleClientsLocked(size_t evict_count) {
@@ -77,9 +77,7 @@ std::vector<std::string> ClientManager::SelectLruIdleClientsLocked(size_t evict_
     if ((client == nullptr) || client->IsBusy()) {
       continue;
     }
-    const auto &seq_it = last_access_seq_.find(remote_engine);
-    const uint64_t seq = (seq_it == last_access_seq_.cend()) ? 0U : seq_it->second;
-    idle_clients.emplace_back(seq, remote_engine);
+    idle_clients.emplace_back(client->GetLastAccessSeq(), remote_engine);
   }
   std::sort(idle_clients.begin(), idle_clients.end());
   if (idle_clients.size() > evict_count) {
@@ -94,13 +92,13 @@ std::vector<std::string> ClientManager::SelectLruIdleClientsLocked(size_t evict_
 }
 
 void ClientManager::ReleaseChannelSlot() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   if (creating_count_ > 0U) {
     --creating_count_;
   }
 }
 
-void ClientManager::ClaimTransferUseLocked(const ClientPtr &client, bool &transfer_use) {
+void ClientManager::ClaimTransferUse(const ClientPtr &client, bool &transfer_use) {
   if (transfer_use || !max_channel_.has_value() || (client == nullptr)) {
     return;
   }
@@ -133,7 +131,7 @@ Status ClientManager::DestroyIdleClient(const std::string &remote_engine, bool &
   client_lock.owner = GetClientMutex(remote_engine);
   client_lock.guard = std::unique_lock<std::mutex>(*client_lock.owner);
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::shared_mutex> lock(mutex_);
     const auto it = clients_.find(remote_engine);
     if (it == clients_.end()) {
       return NOT_CONNECTED;
@@ -144,7 +142,6 @@ Status ClientManager::DestroyIdleClient(const std::string &remote_engine, bool &
     }
     client = it->second;
     clients_.erase(it);
-    last_access_seq_.erase(remote_engine);
     HIXL_LOGI("Erase client end, remote_engine=%s", remote_engine.c_str());
   }
   removed = true;
@@ -155,13 +152,13 @@ Status ClientManager::DestroyIdleClient(const std::string &remote_engine, bool &
 }
 
 void ClientManager::EvaluateChannelAdmit(const std::string &remote_engine, bool *transfer_use, ChannelAdmit &admit) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   const auto it = clients_.find(remote_engine);
   if (it != clients_.cend()) {
     if (transfer_use != nullptr) {
-      ClaimTransferUseLocked(it->second, *transfer_use);
+      ClaimTransferUse(it->second, *transfer_use);
     }
-    TouchClientLocked(remote_engine);
+    TouchClient(it->second);
     admit.client = it->second;
     admit.already_connected = true;
     return;
@@ -206,7 +203,7 @@ Status ClientManager::FinishEvict(const std::string &remote_engine, const std::v
   DestroyIdleClients(victims, remote_engine);
   size_t still_present = 0U;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock<std::shared_mutex> lock(mutex_);
     for (const auto &victim : victims) {
       if (clients_.find(victim) != clients_.cend()) {
         ++still_present;
@@ -257,6 +254,26 @@ Status ClientManager::ReserveChannelSlot(const std::string &remote_engine, Clien
   }
 }
 
+Status ClientManager::PublishNewClient(const std::string &remote_engine, const ClientPtr &new_client,
+                                       bool &slot_reserved, bool *transfer_use) {
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  HIXL_CHK_BOOL_RET_STATUS(!finalized_, FAILED, "ClientManager has been finalized, remote_engine:%s",
+                           remote_engine.c_str());
+  clients_.emplace(remote_engine, new_client);
+  if (transfer_use != nullptr) {
+    ClaimTransferUse(new_client, *transfer_use);
+  }
+  TouchClient(new_client);
+  // 建链前占的名额在这里换成池里的一条链路，clients_.size() + creating_count_ 不超过 max_channel。
+  if (slot_reserved) {
+    if (creating_count_ > 0U) {
+      --creating_count_;
+    }
+    slot_reserved = false;
+  }
+  return SUCCESS;
+}
+
 Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::vector<MemHandleInfo> &mem_info_list,
                                         int32_t timeout_in_millis, ClientPtr &client_ptr, bool *transfer_use) {
   bool slot_reserved = false;
@@ -287,24 +304,8 @@ Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::v
   HIXL_CHK_STATUS_RET(new_client->Connect(timeout_in_millis),
                       "Failed to connect client, remote_engine:%s, timeout:%d ms", config.remote_engine.c_str(),
                       timeout_in_millis);
-
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    HIXL_CHK_BOOL_RET_STATUS(!finalized_, FAILED, "ClientManager has been finalized, remote_engine:%s",
-                             config.remote_engine.c_str());
-    clients_.emplace(config.remote_engine, new_client);
-    if (transfer_use != nullptr) {
-      ClaimTransferUseLocked(new_client, *transfer_use);
-    }
-    TouchClientLocked(config.remote_engine);
-    // 建链前占的名额在这里换成池里的一条链路，clients_.size() + creating_count_ 不超过 max_channel。
-    if (slot_reserved) {
-      if (creating_count_ > 0U) {
-        --creating_count_;
-      }
-      slot_reserved = false;
-    }
-  }
+  HIXL_CHK_STATUS_RET(PublishNewClient(config.remote_engine, new_client, slot_reserved, transfer_use),
+                      "Failed to publish new client, remote_engine:%s", config.remote_engine.c_str());
   HIXL_DISMISS_GUARD(fail_guard);
   client_ptr = new_client;
   HIXL_DISMISS_GUARD(slot_guard);
@@ -312,38 +313,45 @@ Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::v
 }
 
 ClientPtr ClientManager::GetClient(const std::string &remote_engine) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  const auto &it = clients_.find(remote_engine);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  const auto it = clients_.find(remote_engine);
   if (it != clients_.cend()) {
-    TouchClientLocked(remote_engine);
+    TouchClient(it->second);
     return it->second;
   }
   return nullptr;
 }
 
 ClientPtr ClientManager::GetClientForUse(const std::string &remote_engine, bool &transfer_use) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   const auto it = clients_.find(remote_engine);
   if (it == clients_.cend()) {
     return nullptr;
   }
-  ClaimTransferUseLocked(it->second, transfer_use);
-  TouchClientLocked(remote_engine);
+  ClaimTransferUse(it->second, transfer_use);
+  TouchClient(it->second);
   return it->second;
 }
 
 ClientPtr ClientManager::GetClientByReq(const TransferReq &req) {
-  std::lock_guard<std::mutex> lock(req_index_mutex_);
-  auto it = req_to_client_.find(req);
-  if (it == req_to_client_.end()) {
-    return nullptr;
+  {
+    std::shared_lock<std::shared_mutex> lock(req_index_mutex_);
+    const auto it = req_to_client_.find(req);
+    if (it == req_to_client_.end()) {
+      return nullptr;
+    }
+    ClientPtr client = it->second.client.lock();
+    if (client != nullptr) {
+      return client;
+    }
   }
-  ClientPtr client = it->second.client.lock();
-  if (client == nullptr) {
+  std::unique_lock<std::shared_mutex> lock(req_index_mutex_);
+  const auto it = req_to_client_.find(req);
+  if (it != req_to_client_.end() && it->second.client.expired()) {
     ordered_reqs_.erase(it->second.order_it);
     req_to_client_.erase(it);
   }
-  return client;
+  return nullptr;
 }
 
 void ClientManager::EraseTransferReqLocked(const TransferReq &req) {
@@ -359,46 +367,53 @@ void ClientManager::RegisterTransferReq(const TransferReq &req, const ClientPtr 
   if (req == nullptr || client == nullptr) {
     return;
   }
-  std::lock_guard<std::mutex> lock(req_index_mutex_);
+  std::unique_lock<std::shared_mutex> lock(req_index_mutex_);
   EraseTransferReqLocked(req);
   ordered_reqs_.push_back(req);
   req_to_client_[req] = ReqOwner{client, user_data, std::prev(ordered_reqs_.end())};
 }
 
 void ClientManager::EraseTransferReq(const TransferReq &req) {
-  std::lock_guard<std::mutex> lock(req_index_mutex_);
+  std::unique_lock<std::shared_mutex> lock(req_index_mutex_);
   EraseTransferReqLocked(req);
 }
 
 std::vector<TransferReqInfo> ClientManager::GetOrderedReqs(size_t max_count) {
   std::vector<TransferReqInfo> reqs;
-  std::lock_guard<std::mutex> lock(req_index_mutex_);
-  for (auto it = ordered_reqs_.begin(); it != ordered_reqs_.end();) {
-    const TransferReq req = *it;
-    auto owner_it = req_to_client_.find(req);
-    if (owner_it == req_to_client_.end()) {
-      it = ordered_reqs_.erase(it);
-      continue;
+  std::vector<TransferReq> expired_reqs;
+  {
+    std::shared_lock<std::shared_mutex> lock(req_index_mutex_);
+    for (const TransferReq req : ordered_reqs_) {
+      const auto owner_it = req_to_client_.find(req);
+      if (owner_it == req_to_client_.end()) {
+        continue;
+      }
+      ClientPtr client = owner_it->second.client.lock();
+      if (client == nullptr) {
+        expired_reqs.push_back(req);
+        continue;
+      }
+      reqs.emplace_back(TransferReqInfo{req, std::move(client), owner_it->second.user_data});
+      if (max_count > 0U && reqs.size() >= max_count) {
+        break;
+      }
     }
-
-    ClientPtr client = owner_it->second.client.lock();
-    if (client == nullptr) {
-      req_to_client_.erase(owner_it);
-      it = ordered_reqs_.erase(it);
-      continue;
-    }
-
-    reqs.emplace_back(TransferReqInfo{req, client, owner_it->second.user_data});
-    ++it;
-    if (max_count > 0 && reqs.size() >= max_count) {
-      break;
+  }
+  if (!expired_reqs.empty()) {
+    std::unique_lock<std::shared_mutex> lock(req_index_mutex_);
+    for (const TransferReq req : expired_reqs) {
+      const auto it = req_to_client_.find(req);
+      if (it != req_to_client_.end() && it->second.client.expired()) {
+        ordered_reqs_.erase(it->second.order_it);
+        req_to_client_.erase(it);
+      }
     }
   }
   return reqs;
 }
 
 void ClientManager::EraseReqIndexByClient(const ClientPtr &client) {
-  std::lock_guard<std::mutex> lock(req_index_mutex_);
+  std::unique_lock<std::shared_mutex> lock(req_index_mutex_);
   for (auto it = req_to_client_.begin(); it != req_to_client_.end();) {
     ClientPtr owner = it->second.client.lock();
     if (owner == nullptr || owner == client) {
@@ -417,12 +432,11 @@ Status ClientManager::DestroyClient(const std::string &remote_engine) {
   client_lock.owner = GetClientMutex(remote_engine);
   client_lock.guard = std::unique_lock<std::mutex>(*client_lock.owner);
   {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto &it = clients_.find(remote_engine);
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    const auto it = clients_.find(remote_engine);
     if (it != clients_.end()) {
       client = it->second;
       clients_.erase(it);
-      last_access_seq_.erase(remote_engine);
       HIXL_LOGI("Erase client end, remote_engine=%s", remote_engine.c_str());
     }
   }
@@ -454,14 +468,14 @@ std::shared_ptr<std::mutex> ClientManager::GetClientMutex(const std::string &rem
 }
 
 bool ClientManager::IsEmpty() const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return clients_.empty();
 }
 
 Status ClientManager::RegisterMem(const MemHandleInfo &mem_info) {
   std::map<std::string, ClientPtr> clients_copy;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock<std::shared_mutex> lock(mutex_);
     clients_copy = clients_;
   }
   std::vector<std::pair<std::string, ClientPtr>> attempted;
@@ -486,7 +500,7 @@ Status ClientManager::RegisterMem(const MemHandleInfo &mem_info) {
 Status ClientManager::DeregisterMem(MemHandle mem_handle) {
   std::map<std::string, ClientPtr> clients_copy;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock<std::shared_mutex> lock(mutex_);
     clients_copy = clients_;
   }
   HIXL_LOGI("[ClientManager] deregister mem for %zu clients, mem_handle:%p", clients_copy.size(), mem_handle);
@@ -511,10 +525,9 @@ Status ClientManager::ImportRemoteMD(const ClientConfig &config, const EngineMd 
 void ClientManager::SendHeartbeat() {
   std::map<std::string, ClientPtr> clients_copy;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock<std::shared_mutex> lock(mutex_);
     clients_copy = clients_;
   }
-
   for (const auto &[name, client] : clients_copy) {
     // 忙碌链路留给心跳下一轮：与链路池淘汰“占用中的链路留在池里”一致，避免剪断在途传输/重建。
     if (client->IsBusy()) {
@@ -537,7 +550,7 @@ void ClientManager::RecoverClients() {
   }
   std::map<std::string, ClientPtr> clients_copy;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock<std::shared_mutex> lock(mutex_);
     clients_copy = clients_;
   }
   for (const auto &entry : clients_copy) {
@@ -552,11 +565,10 @@ Status ClientManager::Finalize() {
   health_monitor_.Stop();
   std::map<std::string, ClientPtr> clients;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::shared_mutex> lock(mutex_);
     finalized_ = true;
     clients = std::move(clients_);
     clients_.clear();
-    last_access_seq_.clear();
   }
 
   Status ret = SUCCESS;
@@ -571,7 +583,7 @@ Status ClientManager::Finalize() {
     }
   }
   {
-    std::lock_guard<std::mutex> req_lock(req_index_mutex_);
+    std::unique_lock<std::shared_mutex> req_lock(req_index_mutex_);
     ordered_reqs_.clear();
     req_to_client_.clear();
   }

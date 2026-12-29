@@ -13,9 +13,11 @@
 
 #include <cstdint>
 #include <map>
-#include <mutex>
+#include <memory>
+#include <shared_mutex>
 #include <string>
 #include <vector>
+#include "engine/transport/async_request_table.h"
 #include "engine/transport/client_transport.h"
 #include "engine/transport/client_transport_factory.h"
 
@@ -51,9 +53,8 @@ class DirectClientTransport : public IClientTransport {
   bool is_connected_{false};
   std::vector<MemHandle> mem_handles_;
   std::map<MemHandle, MemHandle> handle_to_mem_handle_;
-  std::map<TransferReq, CompleteHandle> complete_handles_;
-  mutable std::mutex mutex_;
-  mutable std::mutex complete_handles_mutex_;
+  AsyncRequestTable<CompleteHandle> complete_handles_;
+  mutable std::shared_mutex mutex_;
 };
 
 }  // namespace hixl

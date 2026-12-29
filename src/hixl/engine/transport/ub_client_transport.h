@@ -11,19 +11,24 @@
 #ifndef CANN_HIXL_SRC_HIXL_ENGINE_TRANSPORT_UB_CLIENT_TRANSPORT_H_
 #define CANN_HIXL_SRC_HIXL_ENGINE_TRANSPORT_UB_CLIENT_TRANSPORT_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <vector>
+#include "engine/transport/async_request_table.h"
 #include "engine/transport/client_transport.h"
 #include "engine/transport/client_transport_factory.h"
 #include "common/segment.h"
 
 namespace hixl {
-// 并发契约：本类不保证 Finalize 与传输/查询的并发互斥，须由上层（HixlClient）串行化
-// 生命周期操作与传输操作；类内锁仅用于共享记账的一致性保护。
+// Concurrency contract: lifecycle ops (Connect/Disconnect/RegisterMem/DeregisterMem/ImportRemoteMem/Finalize)
+// acquire handle_mutex_ exclusively to drain in-flight data-plane ops; TransferAsync/TransferSync/GetTransferStatus
+// acquire handle_mutex_ shared and coordinate per-request state via async_workers_.
 class UbClientTransport : public IClientTransport {
  public:
   static Status Create(const TransportSessionArgs &args, const TransportRouteSpec &spec,
@@ -63,10 +68,10 @@ class UbClientTransport : public IClientTransport {
                                       const TransportSessionArgs &args);
 
   // ---- 传输 ----
-  /** is_async 回填 req，同步阻塞至完成 */
+  /** 须持 handle_mutex_ 共享锁调用；is_async 回填 req，同步阻塞至完成 */
   virtual Status SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &descs, bool is_get,
                                     uint32_t timeout_ms, bool is_async, TransferReq &req);
-  /** 须持 complete_handles_mutex_ 调用 */
+  /** 须持 handle_mutex_ 共享锁调用 */
   virtual Status CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status);
 
   // ---- Finalize（调用方已持锁）----
@@ -83,6 +88,8 @@ class UbClientTransport : public IClientTransport {
   // 重连前用控制连接重拉对端内存映射（remote_segments_ 只在 Create 时建过）
   Status RefreshRemoteState(uint32_t timeout_ms);
   Status EnsureLinksConnected(const std::vector<CommType> &types, uint32_t timeout_ms);
+  std::vector<CommType> CollectMissingTypesLocked(const std::map<CommType, std::vector<TransferOpDesc>> &table) const;
+  Status CheckTypesConnectedLocked(const std::map<CommType, std::vector<TransferOpDesc>> &table, const char *op) const;
   /** 每类型可含多个 worker，并行连接 */
   Status ConnectHandles(const std::map<CommType, std::vector<HixlClientHandle>> &handles, uint32_t timeout_ms);
   Status ClassifyTransfers(const std::vector<TransferOpDesc> &op_descs,
@@ -95,6 +102,7 @@ class UbClientTransport : public IClientTransport {
   void RemoveLocalRange(uintptr_t addr, uint64_t len, MemType type);
   Status RollbackRegisteredHandles(const std::map<HixlClientHandle, MemHandle> &addr_handles, uintptr_t addr);
   Status UnregOneHandle(HixlClientHandle client, MemHandle mh, uintptr_t addr);
+  Status PollSubReqs(SubReqList &sub_reqs, TransferStatus &status);
   void EraseMemHandle(MemHandle mh);
 
   // ==================== 状态 ====================
@@ -113,13 +121,13 @@ class UbClientTransport : public IClientTransport {
   std::map<MemHandle, AddrMemRecord> handle_to_mem_record_;
   std::vector<SegmentPtr> local_segments_;
   std::vector<SegmentPtr> remote_segments_;
-  std::map<TransferReq, SubReqList> async_workers_;
-  mutable std::mutex handle_mutex_;
+  AsyncRequestTable<SubReqList> async_workers_;
+  // Lifecycle mutations (Connect/Disconnect/RegisterMem/DeregisterMem/ImportRemoteMem/Finalize) hold unique_lock;
+  // data-plane TransferAsync/TransferSync/GetTransferStatus hold shared_lock.
+  mutable std::shared_mutex handle_mutex_;
   mutable std::mutex mem_handle_mutex_;
-  mutable std::mutex local_seg_mutex_;
-  mutable std::mutex remote_seg_mutex_;
-  mutable std::mutex complete_handles_mutex_;  // 异步记账：async_workers_ 读写
-  mutable std::mutex sync_submit_mutex_;       // 同步传输独占，与 complete_handles_mutex_ 解耦
+  mutable std::shared_mutex local_seg_mutex_;
+  mutable std::shared_mutex remote_seg_mutex_;
 
   bool lazy_mode_ = false;
   bool connect_triggered_ = false;

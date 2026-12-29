@@ -10,6 +10,8 @@
 
 #include "engine/transport/direct_multi_channel_transport.h"
 #include <algorithm>
+#include <mutex>
+#include <shared_mutex>
 #include "cs/hixl_cs_inner.h"
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
@@ -59,7 +61,7 @@ Status DirectMultiChannelTransport::DisconnectWorkersLocked(const std::vector<Hi
 }
 
 Status DirectMultiChannelTransport::Connect(uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   if (is_connected_) {
     HIXL_LOGW("DirectMultiChannelTransport already connected");
     return ALREADY_CONNECTED;
@@ -80,11 +82,12 @@ Status DirectMultiChannelTransport::Connect(uint32_t timeout_ms) {
 }
 
 bool DirectMultiChannelTransport::IsConnected() const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return is_connected_;
 }
 
 Status DirectMultiChannelTransport::Disconnect() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   // A failed reconnect leaves entries behind as well, so the request table is dropped whether or not the
   // workers are connected.
   dispatcher_.ReleaseInflightRequests();
@@ -102,7 +105,7 @@ Status DirectMultiChannelTransport::RegisterMem(const MemHandleInfo &mem_info) {
   hccl_mem.addr = reinterpret_cast<void *>(mem_info.mem.addr);
   hccl_mem.size = mem_info.mem.len;
 
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   if (handle_to_mem_handles_.find(mem_info.mem_handle) != handle_to_mem_handles_.end()) {
     return SUCCESS;
   }
@@ -143,7 +146,7 @@ void DirectMultiChannelTransport::EraseMemHandle(HixlClientHandle handle, MemHan
 }
 
 Status DirectMultiChannelTransport::DeregisterMem(MemHandle mem_handle) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   auto it = handle_to_mem_handles_.find(mem_handle);
   if (it == handle_to_mem_handles_.end()) {
     return SUCCESS;
@@ -174,7 +177,7 @@ Status DirectMultiChannelTransport::DeregisterMem(MemHandle mem_handle) {
 
 Status DirectMultiChannelTransport::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
   (void)timeout_ms;
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED,
                            "[DirectMultiChannelTransport] ImportRemoteMem: not connected");
   // Each channel keeps only the descriptors of its own peer endpoint; a repeated import is idempotent.
@@ -190,24 +193,24 @@ Status DirectMultiChannelTransport::ImportRemoteMem(const std::string &mem_json,
 
 Status DirectMultiChannelTransport::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                                   TransferReq &req) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return dispatcher_.Submit(op_descs, (operation != WRITE), 0U, MultiChannelDispatcher::SubmitMode::ASYNC, &req);
 }
 
 Status DirectMultiChannelTransport::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                                  uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return dispatcher_.Submit(op_descs, (operation != WRITE), timeout_ms, MultiChannelDispatcher::SubmitMode::SYNC,
                             nullptr);
 }
 
 Status DirectMultiChannelTransport::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return dispatcher_.CheckStatus(req, status);
 }
 
 Status DirectMultiChannelTransport::Finalize() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   dispatcher_.Reset();
   for (auto &[handle, mh] : mem_handles_) {
     if (mh != nullptr) {
@@ -222,7 +225,7 @@ Status DirectMultiChannelTransport::Finalize() {
 }
 
 void DirectMultiChannelTransport::Dump(const char *reason, DumpLogLevel level) const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   const char *comm_type = CommTypeToString(pair_.type);
   const std::string local_endpoint = pair_.local.ToString();
   const std::string remote_endpoint = pair_.remote.ToString();

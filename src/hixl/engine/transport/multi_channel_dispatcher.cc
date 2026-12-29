@@ -9,6 +9,7 @@
  */
 
 #include "engine/transport/multi_channel_dispatcher.h"
+#include <utility>
 #include "common/hixl_checker.h"
 #include "common/hixl_log.h"
 #include "common/hixl_utils.h"
@@ -57,7 +58,7 @@ Status MultiChannelDispatcher::InitPool(uint32_t split_batch_size) {
 
 void MultiChannelDispatcher::Reset() {
   pool_.reset();
-  async_workers_.clear();
+  async_workers_.Clear();
 }
 
 Status MultiChannelDispatcher::Submit(const std::vector<TransferOpDesc> &descs, bool is_get, uint32_t timeout_ms,
@@ -158,37 +159,39 @@ Status MultiChannelDispatcher::RecordAsyncWorkers(TransferReq &req, std::vector<
                            "MultiChannelDispatcher all worker complete handles are null, reject recording");
   HIXL_CHK_BOOL_RET_STATUS(token != nullptr, PARAM_INVALID,
                            "MultiChannelDispatcher preallocated async transfer request token is null");
+  HIXL_CHK_STATUS_RET(async_workers_.Insert(token, std::move(workers)),
+                      "MultiChannelDispatcher failed to record async workers, req:%p", token);
   req = token;
-  async_workers_.emplace(req, std::move(workers));
   return SUCCESS;
 }
 
 Status MultiChannelDispatcher::CheckStatus(const TransferReq &req, TransferStatus &status) {
-  if (async_workers_.empty()) {
-    status = TransferStatus::FAILED;
+  using PollState = AsyncRequestTable<std::vector<WorkerEntry>>::PollState;
+  auto lease = async_workers_.BeginPoll(req);
+  if (lease.State() == PollState::kEmpty) {
     HIXL_LOGE(FAILED, "MultiChannelDispatcher CheckStatus failed, no transfer tasks in progress, req:%p", req);
+    status = TransferStatus::FAILED;
     return FAILED;
   }
-  auto it = async_workers_.find(req);
-  if (it == async_workers_.end()) {
-    status = TransferStatus::FAILED;
+  if (lease.State() == PollState::kNotFound) {
     HIXL_LOGE(PARAM_INVALID, "MultiChannelDispatcher CheckStatus failed, invalid req:%p", req);
+    status = TransferStatus::FAILED;
     return PARAM_INVALID;
   }
-  bool any_waiting = false;
-  bool any_failed = false;
-  QueryWorkersStatus(it->second, any_waiting, any_failed);
-  if (any_failed) {
-    status = TransferStatus::FAILED;
-    async_workers_.erase(it);
-    return SUCCESS;
-  }
-  if (any_waiting) {
+  if (lease.State() == PollState::kAlreadyPolling) {
     status = TransferStatus::WAITING;
     return SUCCESS;
   }
-  status = TransferStatus::COMPLETED;
-  async_workers_.erase(it);
+  bool any_waiting = false;
+  bool any_failed = false;
+  // Exclusive polling ownership allows mutating lease.Value() in place.
+  QueryWorkersStatus(lease.Value(), any_waiting, any_failed);
+  if (any_failed || !any_waiting) {
+    status = any_failed ? TransferStatus::FAILED : TransferStatus::COMPLETED;
+    lease.MarkTerminal();
+    return SUCCESS;
+  }
+  status = TransferStatus::WAITING;
   return SUCCESS;
 }
 

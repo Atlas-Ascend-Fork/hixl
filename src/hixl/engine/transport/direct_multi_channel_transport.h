@@ -11,10 +11,11 @@
 #ifndef CANN_HIXL_SRC_HIXL_ENGINE_TRANSPORT_DIRECT_MULTI_CHANNEL_TRANSPORT_H_
 #define CANN_HIXL_SRC_HIXL_ENGINE_TRANSPORT_DIRECT_MULTI_CHANNEL_TRANSPORT_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,7 +69,7 @@ class DirectMultiChannelTransport final : public IClientTransport {
   std::string remote_engine_;
   EndpointPair pair_{};
   bool is_connected_{false};
-  mutable std::mutex mutex_;
+  mutable std::shared_mutex mutex_;
 };
 
 }  // namespace hixl

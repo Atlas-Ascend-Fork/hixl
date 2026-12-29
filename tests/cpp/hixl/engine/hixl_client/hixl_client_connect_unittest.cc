@@ -19,6 +19,7 @@
 #include <thread>
 #include <chrono>
 #include <string>
+#include <utility>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/timerfd.h>
@@ -206,13 +207,15 @@ class FailClientTransport : public IClientTransport {
 TEST_F(HixlClientUTest, GetTransferStatusFailureDestroysProfRange) {
   llm::AclProfStampEnabled acl_prof_stamp;
   client_->client_transport_ = std::make_unique<FailClientTransport>();
-  auto req = reinterpret_cast<TransferReq>(0xABCD);
+  client_->is_connected_ = true;
   const uint64_t create_count = llm::GetAclProfStampCreateCount();
   const uint64_t destroy_count = llm::GetAclProfStampDestroyCount();
   auto prof_start = GetProfStart(HixlProfType::HixlOpBatchWrite);
   EXPECT_EQ(llm::GetAclProfStampCreateCount(), create_count + 1U);
-  client_->request_manager_.requests_[req] = TransferRequest{req, TransferInfo{prof_start, WRITE, AscendString()}};
-  prof_start.reset();
+  TransferReq req = nullptr;
+  auto reservation = client_->request_manager_.Reserve(req, std::move(prof_start));
+  ASSERT_TRUE(reservation.Valid());
+  reservation.Publish(req);
 
   TransferStatus status = TransferStatus::WAITING;
   EXPECT_EQ(client_->GetTransferStatus(req, status), SUCCESS);

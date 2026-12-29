@@ -12,6 +12,7 @@
 #include "utils/extern_math_util.h"
 #include <algorithm>
 #include <chrono>
+#include <utility>
 #include "securec.h"
 #include "cs/hixl_cs_inner.h"
 #include "common/ctrl_msg.h"
@@ -114,6 +115,15 @@ std::string BuildAvailableCommTypes(const std::map<CommType, std::vector<HixlCli
   return available_types.empty() ? "none" : available_types;
 }
 
+std::string BuildConnectedCommTypes(const std::set<CommType> &types) {
+  std::string connected;
+  for (const auto type : types) {
+    connected += connected.empty() ? "" : ",";
+    connected += CommTypeToString(type);
+  }
+  return connected.empty() ? "none" : connected;
+}
+
 Status FetchRemoteMemInfo(const CtrlMsgPluginPtr &connection, uint32_t timeout_ms, std::vector<MemInfo> &mem_info) {
   CtrlMsgHeader header{};
   header.magic = kMagicNumber;
@@ -183,6 +193,9 @@ Status UbClientTransport::RefreshRemoteState(uint32_t timeout_ms) {
     HIXL_LOGW("[UbClientTransport] remote memory table is not refreshed, control connection is closed");
     return NOT_CONNECTED;
   }
+  // Callers hold handle_mutex_ exclusively (or are in single-threaded Create); at session level, HixlClient::mutex_
+  // (exclusive for control ops) and TransferRouter::failover_mutex_ (when multi-route failover is enabled) ensure
+  // no two threads access ctrl_connection_ concurrently.
   std::vector<MemInfo> remote_mem_info;
   HIXL_CHK_STATUS_RET(FetchRemoteMemInfo(ctrl_connection_, timeout_ms, remote_mem_info),
                       "[UbClientTransport] Failed to fetch remote mem info");
@@ -194,7 +207,7 @@ Status UbClientTransport::RefreshRemoteState(uint32_t timeout_ms) {
 }
 
 Status UbClientTransport::ImportRemoteMem(const std::string &mem_json, uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(handle_mutex_);
+  std::unique_lock<std::shared_mutex> lock(handle_mutex_);
   // Each link keeps only the descriptors of its own peer endpoint; a repeated import is idempotent.
   Status first_error = SUCCESS;
   if (connected_types_.empty()) {
@@ -225,12 +238,15 @@ Status UbClientTransport::ImportRemoteMem(const std::string &mem_json, uint32_t 
 }
 
 bool UbClientTransport::IsConnected() const {
+  std::shared_lock<std::shared_mutex> lock(handle_mutex_);
   return !connected_types_.empty();
 }
 
 Status UbClientTransport::Disconnect() {
-  std::lock_guard<std::mutex> lock(handle_mutex_);
   Status first_error = SUCCESS;
+  // Hold handle_mutex_ exclusively so in-flight Transfer/GetTransferStatus finish before CS handles disconnect
+  // and async_workers_ is cleared.
+  std::unique_lock<std::shared_mutex> lock(handle_mutex_);
   // Every client of this transport is disconnected, including the workers the multi-channel subclass keeps in
   // its dispatchers.
   for (const auto &entry : GetAllLinkHandles()) {
@@ -244,20 +260,17 @@ Status UbClientTransport::Disconnect() {
   connected_types_.clear();
   connect_triggered_ = false;
   remote_mem_changed_ = true;
-  {
-    // The clients released every in-flight completion handle, so the requests tracked for them go too.
-    std::scoped_lock state_lock(complete_handles_mutex_, sync_submit_mutex_);
-    ReleaseInflightRequestsLocked();
-  }
+  // The clients released every in-flight completion handle, so the requests tracked for them go too.
+  ReleaseInflightRequestsLocked();
   return first_error;
 }
 
 void UbClientTransport::ClearTransferStateLocked() {
-  async_workers_.clear();
+  async_workers_.Clear();
 }
 
 void UbClientTransport::ReleaseInflightRequestsLocked() {
-  async_workers_.clear();
+  async_workers_.Clear();
 }
 
 void UbClientTransport::DestroyHandlesLocked() {
@@ -352,7 +365,7 @@ Status UbClientTransport::Create(const TransportSessionArgs &args, const Transpo
 }
 
 Status UbClientTransport::Connect(uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(handle_mutex_);
+  std::unique_lock<std::shared_mutex> lock(handle_mutex_);
   const auto all_handles = GetAllLinkHandles();
   if (all_handles.empty()) {
     return FAILED;
@@ -380,7 +393,13 @@ Status UbClientTransport::Connect(uint32_t timeout_ms) {
 }
 
 Status UbClientTransport::EnsureLinksConnected(const std::vector<CommType> &types, uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(handle_mutex_);
+  {
+    std::shared_lock<std::shared_mutex> lock(handle_mutex_);
+    if (std::all_of(types.begin(), types.end(), [this](CommType type) { return connected_types_.count(type) != 0U; })) {
+      return SUCCESS;
+    }
+  }
+  std::unique_lock<std::shared_mutex> lock(handle_mutex_);
 
   std::map<CommType, std::vector<HixlClientHandle>> pending;
   for (auto type : types) {
@@ -453,7 +472,7 @@ Status UbClientTransport::ConnectHandles(const std::map<CommType, std::vector<Hi
 }
 
 Status UbClientTransport::BuildRemoteSegmentsFromMemInfo(const std::vector<MemInfo> &mem_info_list) {
-  std::lock_guard<std::mutex> seg_lock(remote_seg_mutex_);
+  std::unique_lock<std::shared_mutex> seg_lock(remote_seg_mutex_);
   remote_segments_.clear();
   SegmentPtr device_seg;
   SegmentPtr host_seg;
@@ -618,18 +637,13 @@ Status UbClientTransport::DeregisterMem(MemHandle mem_handle) {
 
 Status UbClientTransport::SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &descs, bool is_get,
                                              uint32_t timeout_ms, bool is_async, TransferReq &req) {
-  HixlClientHandle handle = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(handle_mutex_);
-    auto it = handles_.find(type);
-    HIXL_CHK_BOOL_RET_STATUS(
-        it != handles_.end(), FAILED,
-        "[UbClientTransport] Requested communication type:%s is unavailable, available communication types:%s, "
-        "local_engine:%s, remote_engine:%s",
-        CommTypeToString(type), BuildAvailableCommTypes(handles_).c_str(), local_engine_.c_str(),
-        remote_engine_.c_str());
-    handle = it->second;
-  }
+  auto it = handles_.find(type);
+  HIXL_CHK_BOOL_RET_STATUS(
+      it != handles_.end(), FAILED,
+      "[UbClientTransport] Requested communication type:%s is unavailable, available communication types:%s, "
+      "local_engine:%s, remote_engine:%s",
+      CommTypeToString(type), BuildAvailableCommTypes(handles_).c_str(), local_engine_.c_str(), remote_engine_.c_str());
+  HixlClientHandle handle = it->second;
   const uint32_t list_num = static_cast<uint32_t>(descs.size());
   std::vector<HixlOneSideOpDesc> hixl_descs(list_num);
   for (size_t i = 0; i < list_num; i++) {
@@ -652,20 +666,45 @@ Status UbClientTransport::SubmitDescsForType(CommType type, const std::vector<Tr
 }
 
 Status UbClientTransport::CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status) {
-  HixlClientHandle handle = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(handle_mutex_);
-    auto it = handles_.find(sub.type);
-    HIXL_CHK_BOOL_RET_STATUS(it != handles_.end(), FAILED,
-                             "[UbClientTransport] Requested communication type:%s is unavailable, "
-                             "local_engine:%s, remote_engine:%s",
-                             CommTypeToString(sub.type), local_engine_.c_str(), remote_engine_.c_str());
-    handle = it->second;
-  }
+  auto it = handles_.find(sub.type);
+  HIXL_CHK_BOOL_RET_STATUS(it != handles_.end(), FAILED,
+                           "[UbClientTransport] Requested communication type:%s is unavailable, "
+                           "local_engine:%s, remote_engine:%s",
+                           CommTypeToString(sub.type), local_engine_.c_str(), remote_engine_.c_str());
   HixlCompleteStatus cs = HIXL_COMPLETE_STATUS_WAITING;
-  HIXL_CHK_STATUS_RET(HixlCSClientQueryCompleteStatus(handle, sub.req, &cs),
+  HIXL_CHK_STATUS_RET(HixlCSClientQueryCompleteStatus(it->second, sub.req, &cs),
                       "[UbClientTransport] query complete status failed, handle:%p", sub.req);
   sub_status = ToTransferStatus(cs);
+  return SUCCESS;
+}
+
+std::vector<CommType> UbClientTransport::CollectMissingTypesLocked(
+    const std::map<CommType, std::vector<TransferOpDesc>> &table) const {
+  std::vector<CommType> missing;
+  if (!lazy_mode_) {
+    return missing;
+  }
+  for (const auto &entry : table) {
+    if (connected_types_.count(entry.first) == 0U) {
+      missing.push_back(entry.first);
+    }
+  }
+  return missing;
+}
+
+Status UbClientTransport::CheckTypesConnectedLocked(const std::map<CommType, std::vector<TransferOpDesc>> &table,
+                                                    const char *op) const {
+  if (!lazy_mode_) {
+    return SUCCESS;
+  }
+  for (const auto &entry : table) {
+    HIXL_CHK_BOOL_RET_STATUS(
+        connected_types_.count(entry.first) != 0U, NOT_CONNECTED,
+        "[UbClientTransport] Link disconnected before %s submit, comm_type:%s, connected_types:[%s], "
+        "local_engine:%s, remote_engine:%s",
+        op, CommTypeToString(entry.first), BuildConnectedCommTypes(connected_types_).c_str(), local_engine_.c_str(),
+        remote_engine_.c_str());
+  }
   return SUCCESS;
 }
 
@@ -675,23 +714,28 @@ Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_de
   HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table));
   HIXL_CHK_BOOL_RET_STATUS(!table.empty(), PARAM_INVALID,
                            "[UbClientTransport] SubmitAsync failed, no sub request submitted");
-  if (lazy_mode_) {
-    std::vector<CommType> needed_types;
-    for (const auto &pair : table) {
-      needed_types.push_back(pair.first);
-    }
-    HIXL_CHK_STATUS_RET(EnsureLinksConnected(needed_types, connect_timeout_ms_));
-  }
 
-  // 异步提交+记账与 GetTransferStatus/ClearTransferStateLocked 共用 complete_handles_mutex_
-  std::lock_guard<std::mutex> lock(complete_handles_mutex_);
-  // 提交前预分配 token，避免 ID 耗尽时已提交的底层子请求无法记账而泄漏
+  // Hold handle_mutex_ in shared mode across lazy check, CS submission, and bookkeeping so Disconnect/Finalize
+  // wait for in-flight submissions, while concurrent submits, sync transfers, and polls proceed in parallel.
+  std::shared_lock<std::shared_mutex> handle_lock(handle_mutex_);
+  const std::vector<CommType> missing = CollectMissingTypesLocked(table);
+  if (!missing.empty()) {
+    handle_lock.unlock();
+    HIXL_CHK_STATUS_RET(
+        EnsureLinksConnected(missing, connect_timeout_ms_),
+        "[UbClientTransport] EnsureLinksConnected failed before async submit, local_engine:%s, remote_engine:%s",
+        local_engine_.c_str(), remote_engine_.c_str());
+    handle_lock.lock();
+    const Status conn_ret = CheckTypesConnectedLocked(table, "async");
+    if (conn_ret != SUCCESS) {
+      return conn_ret;
+    }
+  }
   TransferReq token = nullptr;
   HIXL_CHK_STATUS_RET(TransferRequestManager::AllocateId(token),
                       "[UbClientTransport] failed to allocate async transfer request token");
-  // 提交失败即返回错误：传输不重试，调用方按契约 disconnect 重建，
-  // dispatcher 记账由 Finalize/Reset 清理
   SubReqList sub_reqs;
+  sub_reqs.reserve(table.size());
   for (const auto &[type, descs] : table) {
     SubReq sub{};
     sub.type = type;
@@ -699,8 +743,9 @@ Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_de
                         "[UbClientTransport] async submit failed for type:%s", CommTypeToString(type));
     sub_reqs.push_back(sub);
   }
+  HIXL_CHK_STATUS_RET(async_workers_.Insert(token, std::move(sub_reqs)),
+                      "[UbClientTransport] failed to record async sub requests, req:%p", token);
   req = token;
-  async_workers_.emplace(req, std::move(sub_reqs));
   return SUCCESS;
 }
 
@@ -710,18 +755,23 @@ Status UbClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_des
   HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table));
 
   const auto sync_start = std::chrono::steady_clock::now();
-  if (lazy_mode_) {
-    std::vector<CommType> needed_types;
-    for (const auto &pair : table) {
-      needed_types.push_back(pair.first);
-    }
+  // Shared handle_mutex_ serializes only against lifecycle Disconnect/Finalize while allowing concurrent transfers.
+  std::shared_lock<std::shared_mutex> handle_lock(handle_mutex_);
+  const std::vector<CommType> missing = CollectMissingTypesLocked(table);
+  if (!missing.empty()) {
+    handle_lock.unlock();
     uint32_t remaining_ms = 0;
     HIXL_CHK_STATUS_RET(ComputeRemainingMs(sync_start, timeout_ms, remaining_ms));
-    HIXL_CHK_STATUS_RET(EnsureLinksConnected(needed_types, remaining_ms));
+    HIXL_CHK_STATUS_RET(
+        EnsureLinksConnected(missing, remaining_ms),
+        "[UbClientTransport] EnsureLinksConnected failed before sync submit, local_engine:%s, remote_engine:%s",
+        local_engine_.c_str(), remote_engine_.c_str());
+    handle_lock.lock();
+    const Status conn_ret = CheckTypesConnectedLocked(table, "sync");
+    if (conn_ret != SUCCESS) {
+      return conn_ret;
+    }
   }
-
-  // 同步传输独占 sync_submit_mutex_，与异步查询（complete_handles_mutex_）解耦
-  std::lock_guard<std::mutex> lock(sync_submit_mutex_);
   for (const auto &[type, descs] : table) {
     uint32_t remaining_ms = 0;
     HIXL_CHK_STATUS_RET(ComputeRemainingMs(sync_start, timeout_ms, remaining_ms));
@@ -731,23 +781,10 @@ Status UbClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_des
   return SUCCESS;
 }
 
-Status UbClientTransport::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
-  std::lock_guard<std::mutex> ch_lock(complete_handles_mutex_);
-  if (async_workers_.empty()) {
-    HIXL_LOGE(FAILED, "[UbClientTransport] GetTransferStatus failed, no transfer tasks in progress, req:%p", req);
-    status = TransferStatus::FAILED;
-    return FAILED;
-  }
-  auto it = async_workers_.find(req);
-  if (it == async_workers_.end()) {
-    HIXL_LOGE(PARAM_INVALID, "[UbClientTransport] GetTransferStatus failed, invalid req:%p", req);
-    status = TransferStatus::FAILED;
-    return PARAM_INVALID;
-  }
-  // 终态缓存：已终态子请求不再下查（CS 层首查终态即释放句柄，
-  // 重查将触碰已释放内存）
+Status UbClientTransport::PollSubReqs(SubReqList &sub_reqs, TransferStatus &status) {
   bool all_complete = true;
-  for (auto &sub : it->second) {
+  status = TransferStatus::COMPLETED;
+  for (auto &sub : sub_reqs) {
     if (sub.status == TransferStatus::COMPLETED) {
       continue;
     }
@@ -755,7 +792,6 @@ Status UbClientTransport::GetTransferStatus(const TransferReq &req, TransferStat
     const Status ret = CheckSubReqStatus(sub, sub_status);
     if (ret != SUCCESS) {
       status = TransferStatus::FAILED;
-      async_workers_.erase(it);
       return ret;
     }
     if (sub_status == TransferStatus::WAITING) {
@@ -764,46 +800,66 @@ Status UbClientTransport::GetTransferStatus(const TransferReq &req, TransferStat
     }
     if (sub_status != TransferStatus::COMPLETED) {
       status = sub_status;
-      HIXL_LOGE(FAILED, "UbClientTransport GetTransferStatus failed, sub status:%d, req:%p",
-                static_cast<int32_t>(sub_status), req);
-      async_workers_.erase(it);
       return SUCCESS;
     }
     sub.status = TransferStatus::COMPLETED;
   }
-
   status = all_complete ? TransferStatus::COMPLETED : TransferStatus::WAITING;
-  if (all_complete) {
-    HIXL_LOGI("UbClientTransport GetTransferStatus completed, req:%p", req);
-    async_workers_.erase(it);
-  } else {
-    HIXL_LOGI("UbClientTransport GetTransferStatus waiting, req:%p", req);
+  return SUCCESS;
+}
+
+Status UbClientTransport::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
+  std::shared_lock<std::shared_mutex> handle_lock(handle_mutex_);
+  using PollState = AsyncRequestTable<SubReqList>::PollState;
+  auto lease = async_workers_.BeginPoll(req);
+  if (lease.State() == PollState::kEmpty) {
+    HIXL_LOGE(FAILED, "[UbClientTransport] GetTransferStatus failed, no transfer tasks in progress, req:%p", req);
+    status = TransferStatus::FAILED;
+    return FAILED;
   }
+  if (lease.State() == PollState::kNotFound) {
+    HIXL_LOGE(PARAM_INVALID, "[UbClientTransport] GetTransferStatus failed, invalid req:%p", req);
+    status = TransferStatus::FAILED;
+    return PARAM_INVALID;
+  }
+  if (lease.State() == PollState::kAlreadyPolling) {
+    status = TransferStatus::WAITING;
+    return SUCCESS;
+  }
+  // 终态缓存：已终态子请求不再下查（CS 层首查终态即释放句柄，重查将触碰已释放内存）
+  // Exclusive polling ownership allows mutating lease.Value() in place.
+  const Status ret = PollSubReqs(lease.Value(), status);
+  if (ret != SUCCESS || status != TransferStatus::WAITING) {
+    if (ret == SUCCESS && status != TransferStatus::COMPLETED) {
+      HIXL_LOGE(FAILED, "UbClientTransport GetTransferStatus failed, sub-request status:%d, req:%p",
+                static_cast<int32_t>(status), req);
+    } else if (ret == SUCCESS) {
+      HIXL_LOGD("UbClientTransport GetTransferStatus completed, req:%p", req);
+    }
+    lease.MarkTerminal();
+    return ret;
+  }
+  HIXL_LOGD("UbClientTransport GetTransferStatus waiting, req:%p", req);
   return SUCCESS;
 }
 
 Status UbClientTransport::Finalize() {
   {
-    // 传输记账复位与并发 GetTransferStatus/TransferSync 同斥
-    std::scoped_lock lock(complete_handles_mutex_, sync_submit_mutex_);
+    // Hold handle_mutex_ and mem_handle_mutex_ exclusively so all in-flight TransferAsync/TransferSync/
+    // GetTransferStatus finish before clearing state, unregistering mem, and destroying handles.
+    std::scoped_lock lock(handle_mutex_, mem_handle_mutex_);
     ClearTransferStateLocked();
-  }
-  {
-    std::scoped_lock lock(mem_handle_mutex_, handle_mutex_);
     // 须在销毁句柄前逐个注销内存，避免泄漏对端注册
     UnregisterAllMemLocked();
-  }
-  {
-    std::lock_guard<std::mutex> lock(handle_mutex_);
     DestroyHandlesLocked();
     connected_types_.clear();
   }
   {
-    std::lock_guard<std::mutex> lock(local_seg_mutex_);
+    std::unique_lock<std::shared_mutex> lock(local_seg_mutex_);
     local_segments_.clear();
   }
   {
-    std::lock_guard<std::mutex> lock(remote_seg_mutex_);
+    std::unique_lock<std::shared_mutex> lock(remote_seg_mutex_);
     remote_segments_.clear();
   }
   return SUCCESS;
@@ -824,7 +880,7 @@ void UbClientTransport::Dump(const char *reason, DumpLogLevel level) const {
   size_t local_segment_count = 0;
   size_t remote_segment_count = 0;
   {
-    std::lock_guard<std::mutex> lock(handle_mutex_);
+    std::shared_lock<std::shared_mutex> lock(handle_mutex_);
     for (const auto &[type, type_handles] : GetAllLinkHandles()) {
       auto pair_it = link_pairs_.find(type);
       const bool connected = connected_types_.count(type) != 0U;
@@ -837,16 +893,13 @@ void UbClientTransport::Dump(const char *reason, DumpLogLevel level) const {
     }
     connected_type_count = connected_types_.size();
   }
+  complete_req_count = async_workers_.Size();
   {
-    std::lock_guard<std::mutex> lock(complete_handles_mutex_);
-    complete_req_count = async_workers_.size();
-  }
-  {
-    std::lock_guard<std::mutex> lock(local_seg_mutex_);
+    std::shared_lock<std::shared_mutex> lock(local_seg_mutex_);
     local_segment_count = local_segments_.size();
   }
   {
-    std::lock_guard<std::mutex> lock(remote_seg_mutex_);
+    std::shared_lock<std::shared_mutex> lock(remote_seg_mutex_);
     remote_segment_count = remote_segments_.size();
   }
   LogUbDumpSummary(level, reason, local_engine_, remote_engine_, handle_count, connected_type_count, lazy_mode_,
@@ -859,6 +912,8 @@ void UbClientTransport::Dump(const char *reason, DumpLogLevel level) const {
 
 Status UbClientTransport::ClassifyTransfers(const std::vector<TransferOpDesc> &op_descs,
                                             std::map<CommType, std::vector<TransferOpDesc>> &table) const {
+  std::shared_lock<std::shared_mutex> local_lock(local_seg_mutex_);
+  std::shared_lock<std::shared_mutex> remote_lock(remote_seg_mutex_);
   for (const auto &op : op_descs) {
     uint64_t local_end = 0U;
     uint64_t remote_end = 0U;
@@ -866,21 +921,14 @@ Status UbClientTransport::ClassifyTransfers(const std::vector<TransferOpDesc> &o
                              "Local memory range overflow: start:0x%lx, len:0x%lx", op.local_addr, op.len);
     HIXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(op.remote_addr, op.len, remote_end), PARAM_INVALID,
                              "Remote memory range overflow: start:0x%lx, len:0x%lx", op.remote_addr, op.len);
-    MemType local_mem_type;
-    {
-      std::lock_guard<std::mutex> lock(local_seg_mutex_);
-      HIXL_CHK_BOOL_RET_STATUS(
-          GetMemType(local_segments_, op.local_addr, op.len, local_mem_type) == SUCCESS, PARAM_INVALID,
-          "Local memory range is not registered before connection, start:0x%lx, end:0x%lx", op.local_addr, local_end);
-    }
-    MemType remote_mem_type;
-    {
-      std::lock_guard<std::mutex> lock(remote_seg_mutex_);
-      HIXL_CHK_BOOL_RET_STATUS(GetMemType(remote_segments_, op.remote_addr, op.len, remote_mem_type) == SUCCESS,
-                               PARAM_INVALID,
-                               "Remote memory range is not registered before connection, start:0x%lx, end:0x%lx",
-                               op.remote_addr, remote_end);
-    }
+    MemType local_mem_type = MEM_DEVICE;
+    HIXL_CHK_BOOL_RET_STATUS(
+        GetMemType(local_segments_, op.local_addr, op.len, local_mem_type) == SUCCESS, PARAM_INVALID,
+        "Local memory range is not registered before connection, start:0x%lx, end:0x%lx", op.local_addr, local_end);
+    MemType remote_mem_type = MEM_DEVICE;
+    HIXL_CHK_BOOL_RET_STATUS(
+        GetMemType(remote_segments_, op.remote_addr, op.len, remote_mem_type) == SUCCESS, PARAM_INVALID,
+        "Remote memory range is not registered before connection, start:0x%lx, end:0x%lx", op.remote_addr, remote_end);
     CommType ct = (local_mem_type == MEM_DEVICE)
                       ? ((remote_mem_type == MEM_DEVICE) ? CommType::COMM_TYPE_UB_D2D : CommType::COMM_TYPE_UB_D2H)
                       : ((remote_mem_type == MEM_DEVICE) ? CommType::COMM_TYPE_UB_H2D : CommType::COMM_TYPE_UB_H2H);

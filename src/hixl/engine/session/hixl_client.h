@@ -13,8 +13,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 #include "cs/hixl_cs.h"
@@ -118,8 +120,8 @@ class HixlClient {
 
   /**
    * @brief 查询异步传输状态
-   * @param [in] req             请求的handle，用于查询请求状态
-   * @param [out] status         传输状态
+   * @param [in] req      请求的handle，用于查询请求状态
+   * @param [out] status  传输状态
    * @return 操作结果状态码
    */
   Status GetTransferStatus(const TransferReq &req, TransferStatus &status);
@@ -157,6 +159,12 @@ class HixlClient {
   Status ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md, bool link_built_for_md = false);
 
   const std::string &GetRemoteEngine() const;
+  void SetLastAccessSeq(uint64_t seq) {
+    last_access_seq_.store(seq, std::memory_order_relaxed);
+  }
+  uint64_t GetLastAccessSeq() const {
+    return last_access_seq_.load(std::memory_order_relaxed);
+  }
 
  private:
   bool MatchesDialAddr(const std::string &listen_info) const;
@@ -171,10 +179,11 @@ class HixlClient {
   void CloseCtrlSocket();
   Status CheckAliveLocked();
   bool IsCtrlSocketWritable() const;
-  void CheckAliveAndLog(const char *operation);
+  void CheckAliveAndLogLocked(const char *operation);
+  void CheckAliveAndLog(Status transfer_ret, const char *operation);
   void ClearTransferReqs();
-  void RemoveTransferReq(const TransferReq &req);
   void LogLinkPairs(const char *phase) const;
+  TransportSessionArgs BuildSessionArgs(uint32_t timeout_ms, bool is_lazy) const;
 
   std::string server_ip_;
   uint32_t server_port_;
@@ -187,9 +196,13 @@ class HixlClient {
   CtrlMsgPluginPtr connection_;
   std::unique_ptr<IClientTransport> client_transport_;
   std::vector<EndpointPair> link_pairs_;
-  mutable std::mutex mutex_;  // 所有方法串行执行，不支持并发调用
+  // Lifecycle and control-plane mutations (including SendNotify and CheckAlive) hold unique_lock; data-plane
+  // TransferSync/TransferAsync/GetTransferStatus hold shared_lock so polling and multi-thread data operations do
+  // not serialize on a single link mutex.
+  mutable std::shared_mutex mutex_;
   // 链路池开启时，一次传输从取到 client 到调用返回之间的占用。未开启时保持 0，不参与判断。
   std::atomic<uint32_t> use_count_{0};
+  std::atomic<uint64_t> last_access_seq_{0U};
   TransferRequestManager request_manager_;
   GlobalResourceConfig global_config_;
   // The md "mem" text of the last import; no value means never imported. Equal memory sets give equal text.

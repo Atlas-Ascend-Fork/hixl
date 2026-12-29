@@ -80,6 +80,7 @@ set(HIXL_TEST_FILES
         engine/hixl_engine/hixl_engine_ubmem_unittest.cc
         engine/hixl_engine/hixl_engine_transfer_unittest.cc
         engine/hixl_engine/hixl_engine_client_manager_unittest.cc
+        engine/hixl_engine_concurrency_unittest.cc
         engine/hixl_api_unittest.cc
         engine/test_hixl_api.cc
         engine/endpoint_generator_unittest.cc

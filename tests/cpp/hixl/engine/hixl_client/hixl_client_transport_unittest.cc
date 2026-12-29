@@ -46,11 +46,11 @@ TEST_F(HixlClientUTest, DirectClientTransportGetTransferStatusWaiting) {
   complete_handle.flag_index = 0;
   complete_handle.flag_address = &flag;
   auto req = reinterpret_cast<TransferReq>(0x1234);
-  transport.complete_handles_[req] = static_cast<CompleteHandle>(&complete_handle);
+  ASSERT_EQ(transport.complete_handles_.Insert(req, static_cast<CompleteHandle>(&complete_handle)), SUCCESS);
   TransferStatus status = TransferStatus::TIMEOUT;
   EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
-  EXPECT_EQ(transport.complete_handles_.count(req), 1U);
+  EXPECT_EQ(transport.complete_handles_.Size(), 1U);
 }
 
 TEST_F(HixlClientUTest, DirectClientTransportDisconnectDropsInflightRequests) {
@@ -58,11 +58,11 @@ TEST_F(HixlClientUTest, DirectClientTransportDisconnectDropsInflightRequests) {
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   const auto req = reinterpret_cast<TransferReq>(0x1234);
-  transport.complete_handles_[req] = reinterpret_cast<CompleteHandle>(0x5678);
+  ASSERT_EQ(transport.complete_handles_.Insert(req, reinterpret_cast<CompleteHandle>(0x5678)), SUCCESS);
   transport.is_connected_ = true;
   // The channel released the handle on disconnect, so the transport must not hand it out for another poll.
   ASSERT_EQ(transport.Disconnect(), SUCCESS);
-  EXPECT_TRUE(transport.complete_handles_.empty());
+  EXPECT_EQ(transport.complete_handles_.Size(), 0U);
   TransferStatus status = TransferStatus::COMPLETED;
   EXPECT_EQ(transport.GetTransferStatus(req, status), FAILED);
 }
@@ -70,19 +70,19 @@ TEST_F(HixlClientUTest, DirectClientTransportDisconnectDropsInflightRequests) {
 TEST_F(HixlClientUTest, DirectMultiChannelTransportDisconnectDropsInflightRequests) {
   DirectMultiChannelTransport transport("local", "remote", EndpointPair{});
   const auto req = reinterpret_cast<TransferReq>(0x1234);
-  transport.dispatcher_.async_workers_[req] = {};
+  ASSERT_EQ(transport.dispatcher_.async_workers_.Insert(req, {}), SUCCESS);
   transport.is_connected_ = true;
   ASSERT_EQ(transport.Disconnect(), SUCCESS);
-  EXPECT_TRUE(transport.dispatcher_.async_workers_.empty());
+  EXPECT_EQ(transport.dispatcher_.async_workers_.Size(), 0U);
 }
 
 TEST_F(HixlClientUTest, UbTransportDisconnectDropsInflightRequestsOfEveryLink) {
   UbClientTransport transport({}, "local", "remote", {});
   const auto req = reinterpret_cast<TransferReq>(0x1234);
-  transport.async_workers_[req] = {};
+  ASSERT_EQ(transport.async_workers_.Insert(req, {}), SUCCESS);
   transport.connected_types_.insert(CommType::COMM_TYPE_UB_D2D);
   ASSERT_EQ(transport.Disconnect(), SUCCESS);
-  EXPECT_TRUE(transport.async_workers_.empty());
+  EXPECT_EQ(transport.async_workers_.Size(), 0U);
   EXPECT_TRUE(transport.connected_types_.empty());
 }
 
@@ -114,17 +114,17 @@ TEST_F(HixlClientUTest, DirectTransportDropsInflightRequestsEvenWhenTheLinkIsAlr
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   DirectClientTransport transport(static_cast<HixlClientHandle>(&client));
   const auto req = reinterpret_cast<TransferReq>(0x1234);
-  transport.complete_handles_[req] = reinterpret_cast<CompleteHandle>(0x5678);
+  ASSERT_EQ(transport.complete_handles_.Insert(req, reinterpret_cast<CompleteHandle>(0x5678)), SUCCESS);
   // A failed reconnect leaves the transport disconnected with entries still in its table.
   ASSERT_EQ(transport.Disconnect(), SUCCESS);
-  EXPECT_TRUE(transport.complete_handles_.empty());
+  EXPECT_EQ(transport.complete_handles_.Size(), 0U);
 }
 
 TEST_F(HixlClientUTest, DirectMultiChannelTransportDropsInflightRequestsEvenWhenTheLinkIsAlreadyDown) {
   DirectMultiChannelTransport transport("local", "remote", EndpointPair{});
-  transport.dispatcher_.async_workers_[reinterpret_cast<TransferReq>(0x1234)] = {};
+  ASSERT_EQ(transport.dispatcher_.async_workers_.Insert(reinterpret_cast<TransferReq>(0x1234), {}), SUCCESS);
   ASSERT_EQ(transport.Disconnect(), SUCCESS);
-  EXPECT_TRUE(transport.dispatcher_.async_workers_.empty());
+  EXPECT_EQ(transport.dispatcher_.async_workers_.Size(), 0U);
 }
 
 TEST_F(HixlClientUTest, UbTransportImportWithoutALinkToleratesAClosedControlConnection) {
@@ -280,12 +280,12 @@ TEST_F(HixlClientUTest, UbClientTransportTransferLogsNoAvailableTypes) {
 
 TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusInvalidReq) {
   UbClientTransport transport({});
-  transport.async_workers_[reinterpret_cast<TransferReq>(0x1234)] = {};
+  ASSERT_EQ(transport.async_workers_.Insert(reinterpret_cast<TransferReq>(0x1234), {}), SUCCESS);
 
   TransferStatus status = TransferStatus::WAITING;
   EXPECT_EQ(transport.GetTransferStatus(reinterpret_cast<TransferReq>(0x5678), status), PARAM_INVALID);
   EXPECT_EQ(status, TransferStatus::FAILED);
-  EXPECT_EQ(transport.async_workers_.count(reinterpret_cast<TransferReq>(0x1234)), 1U);
+  EXPECT_EQ(transport.async_workers_.Size(), 1U);
 }
 
 TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusWaiting) {
@@ -293,17 +293,19 @@ TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusWaiting) {
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   UbClientTransport transport({{CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&client)}});
   uint64_t flag = 0;
-  auto *complete_handle = MakeHostCompleteHandle(&flag);
+  std::unique_ptr<CompleteHandleInfo> complete_handle(MakeHostCompleteHandle(&flag));
   auto req = reinterpret_cast<TransferReq>(0x1234);
-  transport.async_workers_[req] = {{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(complete_handle)}};
+  ASSERT_EQ(transport.async_workers_.Insert(
+                req, UbClientTransport::SubReqList{{CommType::COMM_TYPE_UB_D2D,
+                                                    reinterpret_cast<TransferReq>(complete_handle.get())}}),
+            SUCCESS);
 
   TransferStatus status = TransferStatus::TIMEOUT;
   EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
-  EXPECT_EQ(transport.async_workers_.count(req), 1U);
+  EXPECT_EQ(transport.async_workers_.Size(), 1U);
 
-  transport.async_workers_.clear();
-  delete complete_handle;
+  transport.async_workers_.Clear();
 }
 
 TEST_F(HixlClientUTest, UbClientTransportTerminalCacheSkipsCompletedSub) {
@@ -316,8 +318,10 @@ TEST_F(HixlClientUTest, UbClientTransportTerminalCacheSkipsCompletedSub) {
   auto *h1 = MakeHostCompleteHandle(&flag1);
   auto *h2 = MakeHostCompleteHandle(&flag2);
   auto req = reinterpret_cast<TransferReq>(0x1234);
-  transport.async_workers_[req] = {{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(h1)},
-                                   {CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(h2)}};
+  ASSERT_EQ(transport.async_workers_.Insert(
+                req, UbClientTransport::SubReqList{{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(h1)},
+                                                   {CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(h2)}}),
+            SUCCESS);
 
   TransferStatus status = TransferStatus::TIMEOUT;
   EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
@@ -328,7 +332,7 @@ TEST_F(HixlClientUTest, UbClientTransportTerminalCacheSkipsCompletedSub) {
   flag2 = 1ULL;
   EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  EXPECT_EQ(transport.async_workers_.count(req), 0U);
+  EXPECT_EQ(transport.async_workers_.Size(), 0U);
 }
 
 TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusCompleted) {
@@ -337,13 +341,15 @@ TEST_F(HixlClientUTest, UbClientTransportGetTransferStatusCompleted) {
   UbClientTransport transport({{CommType::COMM_TYPE_UB_D2D, static_cast<HixlClientHandle>(&client)}});
   uint64_t flag = 1ULL;
   auto req = reinterpret_cast<TransferReq>(0x1234);
-  transport.async_workers_[req] = {
-      {CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(MakeHostCompleteHandle(&flag))}};
+  ASSERT_EQ(transport.async_workers_.Insert(
+                req, UbClientTransport::SubReqList{{CommType::COMM_TYPE_UB_D2D,
+                                                    reinterpret_cast<TransferReq>(MakeHostCompleteHandle(&flag))}}),
+            SUCCESS);
 
   TransferStatus status = TransferStatus::TIMEOUT;
   EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  EXPECT_EQ(transport.async_workers_.count(req), 0U);
+  EXPECT_EQ(transport.async_workers_.Size(), 0U);
 }
 
 TEST_F(HixlClientUTest, UbTransportClassifyD2D) {

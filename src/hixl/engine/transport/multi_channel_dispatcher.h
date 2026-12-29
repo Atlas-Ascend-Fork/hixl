@@ -15,12 +15,12 @@
 #include <cstdint>
 #include <functional>
 #include <future>
-#include <map>
 #include <memory>
 #include <vector>
 #include "common/hixl_inner_types.h"
 #include "common/thread_pool.h"
 #include "cs/hixl_cs.h"
+#include "engine/transport/async_request_table.h"
 #include "engine/transport/client_transport.h"
 #include "hixl/hixl_types.h"
 
@@ -28,8 +28,8 @@ namespace hixl {
 
 // 单链路多 worker 并发传输执行器：handle 生命周期、buffer 拆分、
 // 线程池调度、完成状态收敛。
-// 并发契约：本类无内部锁，调用方须串行化 Submit/CheckStatus/Reset/DestroyHandles
-// （UB 路径由 complete/sync 锁保证，DIRECT 路径由 transport 的 mutex_ 保证）。
+// 并发契约：async_workers_ 由类内短锁保护，支持并发 Submit/CheckStatus；
+// Reset/DestroyHandles 等生命周期操作仍须由上层与传输/查询互斥。
 class MultiChannelDispatcher {
  public:
   MultiChannelDispatcher() = default;
@@ -43,7 +43,7 @@ class MultiChannelDispatcher {
   // Drops the bookkeeping of every asynchronous request. The worker handles themselves were released by the
   // channel disconnect, so the entries must never be queried again; the worker pool stays usable.
   void ReleaseInflightRequests() {
-    async_workers_.clear();
+    async_workers_.Clear();
   }
 
   const std::vector<HixlClientHandle> &Handles() const {
@@ -107,7 +107,7 @@ class MultiChannelDispatcher {
   std::vector<HixlClientHandle> handles_;
   uint32_t split_batch_size_{kDefaultSplitBatchSize};
   std::unique_ptr<ThreadPool> pool_;
-  std::map<TransferReq, std::vector<WorkerEntry>> async_workers_;
+  AsyncRequestTable<std::vector<WorkerEntry>> async_workers_;
 };
 
 }  // namespace hixl

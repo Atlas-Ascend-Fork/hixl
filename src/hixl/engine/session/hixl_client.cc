@@ -56,7 +56,7 @@ bool IsSocketDisconnectedErrno(int32_t err_no) {
 
 Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_list, uint32_t timeout_ms,
                               bool is_lazy) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(!local_endpoint_list.empty(), PARAM_INVALID, "The input local_endpoint_list is empty");
   connection_ = MakeShared<CtrlMsgPlugin>();
   HIXL_CHECK_NOTNULL(connection_);
@@ -83,6 +83,19 @@ Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_
       local_engine_.c_str(), remote_engine_.c_str(), EndpointMatcher::TransportKindToString(plans[0].transport_kind),
       plans[0].pairs.size(), plans.size());
   LogLinkPairs("link");
+  const TransportSessionArgs args = BuildSessionArgs(timeout_ms, is_lazy);
+  HIXL_CHK_STATUS_RET(
+      RoutingClientTransport::Create(args, plans, client_transport_),
+      "RoutingClientTransport create transport failed, local_engine:%s, remote_engine:%s, route_count:%zu",
+      local_engine_.c_str(), remote_engine_.c_str(), plans.size());
+  HIXL_CHECK_NOTNULL(client_transport_,
+                     "RoutingClientTransport create transport failed, local_engine:%s, remote_engine:%s",
+                     local_engine_.c_str(), remote_engine_.c_str());
+  HIXL_DISMISS_GUARD(close_ctrl_socket);
+  return SUCCESS;
+}
+
+TransportSessionArgs HixlClient::BuildSessionArgs(uint32_t timeout_ms, bool is_lazy) const {
   TransportSessionArgs args{};
   args.server_ip = server_ip_;
   args.server_port = server_port_;
@@ -94,15 +107,7 @@ Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_
   args.connection = connection_;
   args.local_engine = local_engine_;
   args.remote_engine = remote_engine_;
-  HIXL_CHK_STATUS_RET(
-      RoutingClientTransport::Create(args, plans, client_transport_),
-      "RoutingClientTransport create transport failed, local_engine:%s, remote_engine:%s, route_count:%zu",
-      local_engine_.c_str(), remote_engine_.c_str(), plans.size());
-  HIXL_CHECK_NOTNULL(client_transport_,
-                     "RoutingClientTransport create transport failed, local_engine:%s, remote_engine:%s",
-                     local_engine_.c_str(), remote_engine_.c_str());
-  HIXL_DISMISS_GUARD(close_ctrl_socket);
-  return SUCCESS;
+  return args;
 }
 
 Status HixlClient::SendEndpointInfoReq(const CtrlMsgPluginPtr &connection, CtrlMsgType msg_type,
@@ -154,7 +159,7 @@ Status HixlClient::RecvEndpointInfoResp(const CtrlMsgPluginPtr &connection,
 }
 
 Status HixlClient::RegisterMem(const std::vector<MemHandleInfo> &mem_info_list) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   for (const auto &mi : mem_info_list) {
     HIXL_CHK_STATUS_RET(client_transport_->RegisterMem(mi));
@@ -167,7 +172,7 @@ Status HixlClient::RegisterMem(const std::vector<MemHandleInfo> &mem_info_list) 
 }
 
 Status HixlClient::DeregisterMem(MemHandle mem_handle) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   if (client_transport_ == nullptr) {
     return SUCCESS;
   }
@@ -186,7 +191,7 @@ bool HixlClient::MatchesDialAddr(const std::string &listen_info) const {
 }
 
 Status HixlClient::Disconnect() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   if (!is_connected_) {
     return SUCCESS;
   }
@@ -209,7 +214,7 @@ Status HixlClient::ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md, bool 
   }
   bool reuse = false;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::shared_mutex> lock(mutex_);
     // Reuse when no local registration is pending and md.mem equals the text of the last import. The CS layer
     // sorts the entries, so the same memory set always gives the same text.
     reuse = link_built_for_md ||
@@ -237,7 +242,7 @@ Status HixlClient::ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md, bool 
                       remote_engine_.c_str());
   HIXL_CHK_STATUS_RET(Connect(timeout_ms), "HixlClient reconnect failed, remote_engine:%s", remote_engine_.c_str());
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::shared_mutex> lock(mutex_);
     local_mem_changed_ = false;
     imported_mem_ = md.mem;
   }
@@ -248,9 +253,9 @@ Status HixlClient::ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const Engi
   // Take the use before reading the link state, so that idle eviction cannot destroy this client in between.
   AcquireUse();
   HIXL_DISMISSABLE_GUARD(use_guard, [this]() { ReleaseUse(); });
-  // mutex_ is held across the transport call, like Connect(): the transport is destroyed by a concurrent Finalize
-  // otherwise, and it exchanges control-plane messages that must not interleave with SendNotify.
-  std::lock_guard<std::mutex> lock(mutex_);
+  // mutex_ is held exclusively across the transport call, like Connect(): the transport is destroyed by a concurrent
+  // Finalize otherwise, and it exchanges control-plane messages that must not interleave with SendNotify.
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   // Recovery is the caller's decision: Disconnect then import again.
   HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED,
@@ -264,7 +269,7 @@ Status HixlClient::ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const Engi
 }
 
 Status HixlClient::Connect(uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   HIXL_EVENT("[HixlClient] connect link start, local_engine:%s, remote_engine:%s, timeout_ms:%u", local_engine_.c_str(),
              remote_engine_.c_str(), timeout_ms);
@@ -274,7 +279,7 @@ Status HixlClient::Connect(uint32_t timeout_ms) {
   if (ret == ALREADY_CONNECTED) {
     HIXL_DISMISS_GUARD(dump_guard);
   } else if (ret != SUCCESS) {
-    CheckAliveAndLog("connect");
+    CheckAliveAndLogLocked("connect");
   }
   HIXL_CHK_STATUS_RET(ret, "HixlClient Connect failed");
   HIXL_DISMISS_GUARD(dump_guard);
@@ -287,20 +292,22 @@ Status HixlClient::Connect(uint32_t timeout_ms) {
 
 Status HixlClient::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                 uint32_t timeout_ms) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "HixlClient TransferSync failed, op_descs is empty");
-  HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
-  HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected");
-  HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient TransferSync rejected, client is finalized");
-  HIXL_DISMISSABLE_GUARD(dump_guard,
-                         [this]() { client_transport_->Dump("transfer sync failed", DumpLogLevel::ERROR); });
-  Status ret = client_transport_->TransferSync(op_descs, operation, timeout_ms);
-  if ((ret == SUCCESS) || IsCallerTransferResult(ret)) {
-    // A full pool or an unsupported direction leaves the link up, so there is nothing to dump.
-    HIXL_DISMISS_GUARD(dump_guard);
-  } else {
-    CheckAliveAndLog("transfer sync");
+  Status ret = SUCCESS;
+  {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "HixlClient TransferSync failed, op_descs is empty");
+    HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
+    HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected");
+    HIXL_DISMISSABLE_GUARD(dump_guard,
+                           [this]() { client_transport_->Dump("transfer sync failed", DumpLogLevel::ERROR); });
+    ret = client_transport_->TransferSync(op_descs, operation, timeout_ms);
+    if ((ret == SUCCESS) || IsCallerTransferResult(ret)) {
+      // A full pool or an unsupported direction leaves the link up, so there is nothing to dump.
+      HIXL_DISMISS_GUARD(dump_guard);
+      return ret;
+    }
   }
+  CheckAliveAndLog(ret, "transfer sync");
   return ret;
 }
 
@@ -308,83 +315,85 @@ Status HixlClient::TransferAsync(const std::vector<TransferOpDesc> &op_descs, Tr
                                  const TransferArgs &optional_args, TransferReq &req) {
   req = nullptr;
   (void)optional_args;
-  std::lock_guard<std::mutex> lock(mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "HixlClient TransferAsync failed, op_descs is empty");
-  HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected");
-  HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
-  HIXL_DISMISSABLE_GUARD(dump_guard,
-                         [this]() { client_transport_->Dump("transfer async failed", DumpLogLevel::ERROR); });
-  HixlProfType prof_type = (operation == READ ? HixlProfType::HixlOpBatchRead : HixlProfType::HixlOpBatchWrite);
-  const TransferRequest request{nullptr, {GetProfStart(prof_type), operation, AscendString()}};
-  TransferReq id = nullptr;
-  HIXL_CHK_STATUS_RET(request_manager_.Add(request, id),
-                      "Failed to reserve transfer request, local_engine:%s, remote_engine:%s", local_engine_.c_str(),
-                      remote_engine_.c_str());
-  auto *record = request_manager_.Get(id);
-  HIXL_CHECK_NOTNULL(record);
-  Status ret = client_transport_->TransferAsync(op_descs, operation, record->backend_req);
-  if (ret != SUCCESS) {
-    request_manager_.Remove(id);
+  Status ret = SUCCESS;
+  {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "HixlClient TransferAsync failed, op_descs is empty");
+    HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected");
+    HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
+    HIXL_DISMISSABLE_GUARD(dump_guard,
+                           [this]() { client_transport_->Dump("transfer async failed", DumpLogLevel::ERROR); });
+    HixlProfType prof_type = (operation == READ ? HixlProfType::HixlOpBatchRead : HixlProfType::HixlOpBatchWrite);
+    TransferReq id = nullptr;
+    auto reservation = request_manager_.Reserve(id, GetProfStart(prof_type));
+    HIXL_CHK_BOOL_RET_STATUS(reservation.Valid(), RESOURCE_EXHAUSTED,
+                             "Failed to reserve transfer request, local_engine:%s, remote_engine:%s",
+                             local_engine_.c_str(), remote_engine_.c_str());
+    TransferReq backend_req = nullptr;
+    ret = client_transport_->TransferAsync(op_descs, operation, backend_req);
+    if (ret == SUCCESS) {
+      reservation.Publish(backend_req);
+      req = id;
+      HIXL_DISMISS_GUARD(dump_guard);
+      return SUCCESS;
+    }
     if (IsCallerTransferResult(ret)) {
       // A full pool or an unsupported direction leaves the link up.
       HIXL_DISMISS_GUARD(dump_guard);
       return ret;
     }
-    CheckAliveAndLog("transfer async");
   }
+  CheckAliveAndLog(ret, "transfer async");
   HIXL_CHK_STATUS_RET(ret, "HixlClient TransferAsync failed");
-  req = id;
-  HIXL_DISMISS_GUARD(dump_guard);
-  return SUCCESS;
+  return ret;
 }
 
 Status HixlClient::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
-  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+  std::shared_lock<std::shared_mutex> lock(mutex_, std::try_to_lock);
   if (!lock.owns_lock()) {
-    // The Engine indexes requests which have not returned a terminal result yet.
     status = TransferStatus::WAITING;
     return SUCCESS;
   }
-  if (client_transport_ == nullptr) {
-    HIXL_LOGE(FAILED, "HixlClient is not initialized");
+  if (is_finalized_ || !is_connected_ || client_transport_ == nullptr) {
     status = TransferStatus::FAILED;
-    return FAILED;
+    const Status err = (!is_finalized_ && client_transport_ == nullptr) ? FAILED : NOT_CONNECTED;
+    HIXL_LOGE(err,
+              "HixlClient GetTransferStatus failed, finalized:%d, connected:%d, transport_null:%d, req:%p, "
+              "local_engine:%s, remote_engine:%s",
+              static_cast<int32_t>(is_finalized_), static_cast<int32_t>(is_connected_),
+              static_cast<int32_t>(client_transport_ == nullptr), req, local_engine_.c_str(), remote_engine_.c_str());
+    return err;
   }
-  TransferInfo transfer_info{};
-  const auto *request = request_manager_.Get(req);
-  if (request == nullptr) {
-    HIXL_LOGE(PARAM_INVALID, "HixlClient GetTransferStatus failed, request not found, req:%p", req);
+  auto poll = request_manager_.TryBeginPoll(req);
+  if (!poll.Found()) {
     status = TransferStatus::FAILED;
+    HIXL_LOGD("HixlClient GetTransferStatus request not found, req:%p, local_engine:%s, remote_engine:%s", req,
+              local_engine_.c_str(), remote_engine_.c_str());
     return PARAM_INVALID;
   }
-  transfer_info = request->info;
-
-  HIXL_DISMISSABLE_GUARD(dump_guard,
-                         [this]() { client_transport_->Dump("get transfer status failed", DumpLogLevel::ERROR); });
-  Status ret = client_transport_->GetTransferStatus(request->backend_req, status);
-  if (ret != SUCCESS) {
-    RemoveTransferReq(req);
-    return ret;
-  }
-  if (status == TransferStatus::COMPLETED) {
-    HIXL_API_PROFILING_WITH_PROF_START(transfer_info.prof_start);
-  }
-  if (status != TransferStatus::WAITING) {
-    RemoveTransferReq(req);
-  }
-  if (status == TransferStatus::FAILED) {
+  if (poll.AlreadyPolling()) {
+    status = TransferStatus::WAITING;
     return SUCCESS;
   }
-  HIXL_DISMISS_GUARD(dump_guard);
-  return SUCCESS;
+  HIXL_DISMISSABLE_GUARD(dump_guard,
+                         [this]() { client_transport_->Dump("get transfer status failed", DumpLogLevel::ERROR); });
+  const Status raw_ret = client_transport_->GetTransferStatus(poll.BackendReq(), status);
+  const Status ret = (raw_ret == PARAM_INVALID) ? FAILED : raw_ret;
+  if (ret != SUCCESS || status != TransferStatus::WAITING) {
+    poll.MarkRemove();
+    status = (ret == SUCCESS) ? status : TransferStatus::FAILED;
+  }
+  if (ret == SUCCESS && status == TransferStatus::COMPLETED) {
+    HIXL_API_PROFILING_WITH_PROF_START(poll.ProfStart());
+  }
+  if (ret == SUCCESS && status != TransferStatus::FAILED) {
+    HIXL_DISMISS_GUARD(dump_guard);
+  }
+  return ret;
 }
 
 void HixlClient::ClearTransferReqs() {
   request_manager_.Clear();
-}
-
-void HixlClient::RemoveTransferReq(const TransferReq &req) {
-  request_manager_.Remove(req);
 }
 
 void HixlClient::AcquireUse() {
@@ -397,11 +406,12 @@ void HixlClient::ReleaseUse() {
 
 bool HixlClient::IsBusy() const {
   // 加一发生在 ClientManager 锁内。这里用 acquire，淘汰线程再次进这把锁后能看见本次传输已占用。
-  if (use_count_.load(std::memory_order_acquire) > 0U) {
+  // 先无独占锁检查 in-flight 异步请求表，避免后台心跳/淘汰检测抢占 mutex_ 独占锁而导致 GetTransferStatus 误返 WAITING。
+  if (use_count_.load(std::memory_order_acquire) > 0U || !request_manager_.Empty()) {
     return true;
   }
-  // A locked mutex_ means another thread is running a transfer on this link, so do not wait for it here.
-  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+  // A locked mutex_ (shared or unique) means another thread is running on this link, so do not wait here.
+  std::unique_lock<std::shared_mutex> lock(mutex_, std::try_to_lock);
   if (!lock.owns_lock()) {
     return true;
   }
@@ -422,7 +432,7 @@ void HixlClient::CloseCtrlSocket() {
 }
 
 Status HixlClient::Finalize() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   if (is_finalized_) {
     return SUCCESS;
   }
@@ -499,14 +509,14 @@ Status HixlClient::RecvNotifyAck(const CtrlMsgPluginPtr &connection, int32_t tim
 }
 
 Status HixlClient::CheckAlive() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   return CheckAliveLocked();
 }
 
 Status HixlClient::Recover() {
   // The recovery loop must never wait behind a long transfer: if this client is in use, its DOWN routes are
   // retried in a later round instead.
-  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+  std::unique_lock<std::shared_mutex> lock(mutex_, std::try_to_lock);
   if (!lock.owns_lock()) {
     return SUCCESS;
   }
@@ -569,7 +579,7 @@ Status HixlClient::CheckAliveLocked() {
   return SUCCESS;
 }
 
-void HixlClient::CheckAliveAndLog(const char *operation) {
+void HixlClient::CheckAliveAndLogLocked(const char *operation) {
   Status alive_ret = CheckAliveLocked();
   if (alive_ret != SUCCESS) {
     HIXL_LOGE(alive_ret,
@@ -580,8 +590,29 @@ void HixlClient::CheckAliveAndLog(const char *operation) {
   }
 }
 
+void HixlClient::CheckAliveAndLog(Status transfer_ret, const char *operation) {
+  std::unique_lock<std::shared_mutex> ctrl_lock(mutex_, std::try_to_lock);
+  if (!ctrl_lock.owns_lock()) {
+    HIXL_LOGW(
+        "HixlClient skipped link alive check after %s failure, link is busy, status:%u, "
+        "local_engine:%s, remote_engine:%s, peer_ip:%s, peer_port:%u",
+        operation, static_cast<uint32_t>(transfer_ret), local_engine_.c_str(), remote_engine_.c_str(),
+        server_ip_.c_str(), server_port_);
+    return;
+  }
+  if (is_finalized_) {
+    HIXL_LOGW(
+        "HixlClient skipped link alive check after %s failure, client is finalized, status:%u, "
+        "local_engine:%s, remote_engine:%s, peer_ip:%s, peer_port:%u",
+        operation, static_cast<uint32_t>(transfer_ret), local_engine_.c_str(), remote_engine_.c_str(),
+        server_ip_.c_str(), server_port_);
+    return;
+  }
+  CheckAliveAndLogLocked(operation);
+}
+
 Status HixlClient::SendNotify(const NotifyDesc &notify, int32_t timeout_ms) const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
   NotifyMsg notify_msg{notify.name.GetString(), notify.notify_msg.GetString()};
 
   HIXL_CHK_BOOL_RET_STATUS(notify_msg.name.size() <= kMaxNotifyNameLen, PARAM_INVALID,

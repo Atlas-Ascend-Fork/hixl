@@ -107,6 +107,6 @@ Status RoutingClientTransport::Finalize() {
 }
 
 void RoutingClientTransport::Dump(const char *reason, DumpLogLevel level) const {
-  group_->DumpAll(reason, level);
+  router_->Dump(reason, level);
 }
 }  // namespace hixl

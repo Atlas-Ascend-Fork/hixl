@@ -86,15 +86,16 @@ TEST_F(UbMultiChannelTransportUTest, AsyncAllCompletedConvergesToCompleted) {
                                          {CommType::COMM_TYPE_UB_H2H, {&h2h_client, &h2h_client}}});
   // 全部子请求终态为 COMPLETED → COMPLETED 并整笔淘汰
   TransferReq fake_req = reinterpret_cast<TransferReq>(0x5000);
+  TransferReq fake_sub_req2 = reinterpret_cast<TransferReq>(0x5001);
   UbMultiChannelTransport::SubReqList sub_reqs;
   sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req, TransferStatus::COMPLETED});
-  sub_reqs.push_back({CommType::COMM_TYPE_UB_H2H, fake_req + 1, TransferStatus::COMPLETED});
-  transport->async_workers_[fake_req] = std::move(sub_reqs);
+  sub_reqs.push_back({CommType::COMM_TYPE_UB_H2H, fake_sub_req2, TransferStatus::COMPLETED});
+  ASSERT_EQ(transport->async_workers_.Insert(fake_req, std::move(sub_reqs)), SUCCESS);
 
   TransferStatus status = TransferStatus::FAILED;
   EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::COMPLETED);
-  EXPECT_EQ(transport->async_workers_.count(fake_req), 0U);
+  EXPECT_EQ(transport->async_workers_.Size(), 0U);
 }
 
 TEST_F(UbMultiChannelTransportUTest, AsyncPartialWaitingReturnsWaiting) {
@@ -111,27 +112,32 @@ TEST_F(UbMultiChannelTransportUTest, AsyncPartialWaitingReturnsWaiting) {
   done_entry.client_idx = 0U;
   done_entry.handle = reinterpret_cast<CompleteHandle>(d2d_sub_req);
   done_entry.state = MultiChannelDispatcher::WorkerState::COMPLETED;
-  transport->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_[d2d_sub_req] = {done_entry};
+  ASSERT_EQ(transport->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_.Insert(
+                d2d_sub_req, std::vector<MultiChannelDispatcher::WorkerEntry>{done_entry}),
+            SUCCESS);
 
-  static uint64_t h2h_flag = 0U;
+  uint64_t h2h_flag = 0U;
+  std::unique_ptr<CompleteHandleInfo> pending_handle(MakeHostCompleteHandle(&h2h_flag));
   TransferReq h2h_sub_req = reinterpret_cast<TransferReq>(0x6600);
   MultiChannelDispatcher::WorkerEntry pending_entry{};
   pending_entry.client_idx = 0U;
-  pending_entry.handle = MakeHostCompleteHandle(&h2h_flag);
+  pending_entry.handle = pending_handle.get();
   pending_entry.state = MultiChannelDispatcher::WorkerState::PENDING;
-  transport->dispatchers_[CommType::COMM_TYPE_UB_H2H].async_workers_[h2h_sub_req] = {pending_entry};
+  ASSERT_EQ(transport->dispatchers_[CommType::COMM_TYPE_UB_H2H].async_workers_.Insert(
+                h2h_sub_req, std::vector<MultiChannelDispatcher::WorkerEntry>{pending_entry}),
+            SUCCESS);
 
   TransferReq fake_req = reinterpret_cast<TransferReq>(0x6500);
   UbMultiChannelTransport::SubReqList sub_reqs;
   sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, d2d_sub_req, TransferStatus::WAITING});
   sub_reqs.push_back({CommType::COMM_TYPE_UB_H2H, h2h_sub_req, TransferStatus::WAITING});
-  transport->async_workers_[fake_req] = std::move(sub_reqs);
+  ASSERT_EQ(transport->async_workers_.Insert(fake_req, std::move(sub_reqs)), SUCCESS);
 
   TransferStatus status = TransferStatus::FAILED;
   EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::WAITING);
-  EXPECT_EQ(transport->async_workers_.count(fake_req), 1U);
-  delete pending_entry.handle;
+  EXPECT_EQ(transport->async_workers_.Size(), 1U);
+  transport->dispatchers_[CommType::COMM_TYPE_UB_H2H].async_workers_.Clear();
 }
 
 TEST_F(UbMultiChannelTransportUTest, AsyncAnyFailureConvergesToFailed) {
@@ -139,20 +145,23 @@ TEST_F(UbMultiChannelTransportUTest, AsyncAnyFailureConvergesToFailed) {
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
   TransferReq fake_req = reinterpret_cast<TransferReq>(0x6000);
+  TransferReq failed_sub_req = reinterpret_cast<TransferReq>(0x6001);
   // sub1 已终态缓存；sub2 走自然失败路径：dispatcher 级收敛返回 SUCCESS + FAILED
   UbMultiChannelTransport::SubReqList sub_reqs;
   sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req, TransferStatus::COMPLETED});
-  sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, fake_req + 1, TransferStatus::WAITING});
-  transport->async_workers_[fake_req] = std::move(sub_reqs);
+  sub_reqs.push_back({CommType::COMM_TYPE_UB_D2D, failed_sub_req, TransferStatus::WAITING});
+  ASSERT_EQ(transport->async_workers_.Insert(fake_req, std::move(sub_reqs)), SUCCESS);
   MultiChannelDispatcher::WorkerEntry failed_entry{};
   failed_entry.client_idx = 0U;
   failed_entry.state = MultiChannelDispatcher::WorkerState::FAILED;
-  transport->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_[fake_req + 1] = {failed_entry};
+  ASSERT_EQ(transport->dispatchers_[CommType::COMM_TYPE_UB_D2D].async_workers_.Insert(
+                failed_sub_req, std::vector<MultiChannelDispatcher::WorkerEntry>{failed_entry}),
+            SUCCESS);
 
   TransferStatus status = TransferStatus::WAITING;
   EXPECT_EQ(transport->GetTransferStatus(fake_req, status), SUCCESS);
   EXPECT_EQ(status, TransferStatus::FAILED);
-  EXPECT_EQ(transport->async_workers_.count(fake_req), 0U);
+  EXPECT_EQ(transport->async_workers_.Size(), 0U);
 }
 
 TEST_F(UbMultiChannelTransportUTest, FinalizeClearsAllState) {
@@ -186,7 +195,7 @@ TEST_F(UbMultiChannelTransportUTest, CheckStatusInvalidReqReturnsParamInvalid) {
   ASSERT_EQ(CreateStatusHostClient(client), SUCCESS);
   auto transport = MakeUbMultiTransport({{CommType::COMM_TYPE_UB_D2D, {&client, &client}}});
   // 先放一条非目标记录，使 async_workers_ 非空，才能走到 find 分支
-  transport->async_workers_[reinterpret_cast<TransferReq>(0x1111)] = {};
+  ASSERT_EQ(transport->async_workers_.Insert(reinterpret_cast<TransferReq>(0x1111), {}), SUCCESS);
   TransferStatus status = TransferStatus::COMPLETED;
   EXPECT_EQ(transport->GetTransferStatus(reinterpret_cast<TransferReq>(0x7777), status), PARAM_INVALID);
 }
@@ -270,7 +279,7 @@ TEST_F(UbMultiChannelTransportUTest, RecordAsyncWorkersAllNullRejected) {
   entries[0].client_idx = 0U;
   entries[1].client_idx = 1U;
   EXPECT_EQ(dispatcher.RecordAsyncWorkers(req, entries, token), PARAM_INVALID);
-  EXPECT_TRUE(dispatcher.async_workers_.empty());
+  EXPECT_EQ(dispatcher.async_workers_.Size(), 0U);
 }
 
 TEST_F(UbMultiChannelTransportUTest, RecordAsyncWorkersReusedHandleDoesNotOverwriteInflightReq) {
@@ -295,11 +304,11 @@ TEST_F(UbMultiChannelTransportUTest, RecordAsyncWorkersReusedHandleDoesNotOverwr
   ASSERT_NE(req2, nullptr);
 
   EXPECT_NE(req1, req2);
-  ASSERT_EQ(dispatcher.async_workers_.size(), 2U);
-  ASSERT_EQ(dispatcher.async_workers_.count(req1), 1U);
-  ASSERT_EQ(dispatcher.async_workers_.count(req2), 1U);
-  EXPECT_EQ(dispatcher.async_workers_.at(req1)[1].handle, req1_worker1);
-  EXPECT_EQ(dispatcher.async_workers_.at(req2)[1].handle, req2_worker1);
+  ASSERT_EQ(dispatcher.async_workers_.Size(), 2U);
+  ASSERT_EQ(dispatcher.async_workers_.entries_.count(req1), 1U);
+  ASSERT_EQ(dispatcher.async_workers_.entries_.count(req2), 1U);
+  EXPECT_EQ(dispatcher.async_workers_.entries_.at(req1).value[1].handle, req1_worker1);
+  EXPECT_EQ(dispatcher.async_workers_.entries_.at(req2).value[1].handle, req2_worker1);
 }
 
 TEST_F(HixlClientUTest, UbClientTransportTransferAsyncReusedSubReqDoesNotOverwriteInflightReq) {
@@ -339,10 +348,11 @@ TEST_F(HixlClientUTest, UbClientTransportTransferAsyncReusedSubReqDoesNotOverwri
   ASSERT_NE(req2, nullptr);
 
   EXPECT_NE(req1, req2);
-  ASSERT_EQ(transport.async_workers_.size(), 2U);
-  EXPECT_EQ(transport.async_workers_.at(req1).size(), 2U);
-  EXPECT_EQ(transport.async_workers_.at(req2).size(), 2U);
-  EXPECT_NE(transport.async_workers_.at(req1)[1].req, transport.async_workers_.at(req2)[1].req);
+  ASSERT_EQ(transport.async_workers_.Size(), 2U);
+  EXPECT_EQ(transport.async_workers_.entries_.at(req1).value.size(), 2U);
+  EXPECT_EQ(transport.async_workers_.entries_.at(req2).value.size(), 2U);
+  EXPECT_NE(transport.async_workers_.entries_.at(req1).value[1].req,
+            transport.async_workers_.entries_.at(req2).value[1].req);
 }
 
 namespace {
@@ -384,7 +394,7 @@ TEST_F(HixlClientUTest, UbClientTransportTransferAsyncAllocatesTokenBeforeSubmit
   EXPECT_EQ(transport.TransferAsync(descs, WRITE, req), RESOURCE_EXHAUSTED);
   EXPECT_EQ(transport.submit_calls, 0U);
   EXPECT_EQ(req, nullptr);
-  EXPECT_TRUE(transport.async_workers_.empty());
+  EXPECT_EQ(transport.async_workers_.Size(), 0U);
 }
 
 TEST_F(UbMultiChannelTransportUTest, MultiChannelDispatcherSubmitAsyncAllocatesTokenBeforeSubmit) {
@@ -396,7 +406,7 @@ TEST_F(UbMultiChannelTransportUTest, MultiChannelDispatcherSubmitAsyncAllocatesT
   EXPECT_EQ(dispatcher.Submit(one_desc, false, 0U, MultiChannelDispatcher::SubmitMode::ASYNC, &req),
             RESOURCE_EXHAUSTED);
   EXPECT_EQ(req, nullptr);
-  EXPECT_TRUE(dispatcher.async_workers_.empty());
+  EXPECT_EQ(dispatcher.async_workers_.Size(), 0U);
 
   dispatcher.handles_ = {nullptr, nullptr};
   dispatcher.split_batch_size_ = 1U;
@@ -404,7 +414,7 @@ TEST_F(UbMultiChannelTransportUTest, MultiChannelDispatcherSubmitAsyncAllocatesT
   EXPECT_EQ(dispatcher.Submit(two_descs, false, 0U, MultiChannelDispatcher::SubmitMode::ASYNC, &req),
             RESOURCE_EXHAUSTED);
   EXPECT_EQ(req, nullptr);
-  EXPECT_TRUE(dispatcher.async_workers_.empty());
+  EXPECT_EQ(dispatcher.async_workers_.Size(), 0U);
 }
 
 TEST_F(UbMultiChannelTransportUTest, FinalizeUnregistersMemBeforeDestroy) {

@@ -119,28 +119,26 @@ class MockClientTransport : public IClientTransport {
   std::vector<MemHandleInfo> registered_mems;
 };
 
-inline ClientPtr CreateMockClient() {
+inline ClientPtr CreateMockClient(std::unique_ptr<MockClientTransport> transport,
+                                  const std::string &remote_engine = "127.0.0.1:26300") {
   ClientConfig config{};
-  config.remote_engine = "127.0.0.1:26300";
+  config.remote_engine = remote_engine;
   auto client = std::make_shared<HixlClient>("127.0.0.1", 26300, config);
-  auto transport = std::make_unique<MockClientTransport>();
   client->client_transport_ = std::move(transport);
   client->is_connected_ = true;
   return client;
 }
 
-inline ClientPtr CreateMockClient(std::unique_ptr<MockClientTransport> transport) {
-  ClientConfig config{};
-  config.remote_engine = "127.0.0.1:26300";
-  auto client = std::make_shared<HixlClient>("127.0.0.1", 26300, config);
-  client->client_transport_ = std::move(transport);
-  client->is_connected_ = true;
-  return client;
+inline ClientPtr CreateMockClient() {
+  return CreateMockClient(std::make_unique<MockClientTransport>());
 }
 
 inline void RegisterMockTransferReq(HixlEngine &engine, const ClientPtr &client, TransferReq req,
                                     const void *user_data) {
-  client->request_manager_.requests_[req] = TransferRequest{req, TransferInfo{nullptr, READ, AscendString()}};
+  auto [it, inserted] = client->request_manager_.requests_.try_emplace(req);
+  (void)inserted;
+  it->second.backend_req = req;
+  it->second.ready.store(true, std::memory_order_release);
   engine.client_manager_.RegisterTransferReq(req, client, user_data);
 }
 
