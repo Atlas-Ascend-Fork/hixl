@@ -55,6 +55,9 @@ class MsgHandlerPlugin {
 
   hixl::CtrlMsgPluginPtr listener_connection_;
   std::atomic<bool> listener_running_{false};
+  // Written by Finalize() and polled by the listener thread without a lock. Closing it in ListenClose() must stay
+  // after listener_.join(), otherwise the listener thread would poll a closed descriptor.
+  int32_t listener_wakeup_fd_{-1};
   std::mutex inflight_mutex_;
   std::condition_variable inflight_cv_;
   std::atomic<uint32_t> inflight_connections_{0U};

@@ -10,6 +10,7 @@
 
 #include "channel_manager.h"
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <netinet/tcp.h>
 #include <unistd.h>
 #include <cerrno>
@@ -119,6 +120,11 @@ ChannelManager::~ChannelManager() noexcept {
 }
 
 void ChannelManager::CloseEpollFd() noexcept {
+  if (epoll_wakeup_fd_ >= 0) {
+    const int32_t wakeup_fd = epoll_wakeup_fd_;
+    epoll_wakeup_fd_ = -1;
+    (void)close(wakeup_fd);
+  }
   if (epoll_fd_ < 0) {
     return;
   }
@@ -158,6 +164,18 @@ Status ChannelManager::Initialize(BufferTransferService *buffer_transfer_service
   ADXL_CHK_BOOL_RET_STATUS(epoll_fd_ != -1, FAILED, "Call api:epoll_create1 failed, errno:%d, error_msg:%s",
                            create_errno, strerror(create_errno));
   LLM_DISMISSABLE_GUARD(init_guard, ([this]() { (void)Finalize(); }));
+  epoll_wakeup_fd_ = eventfd(0U, EFD_NONBLOCK | EFD_CLOEXEC);
+  const int32_t wakeup_errno = errno;
+  ADXL_CHK_BOOL_RET_STATUS(epoll_wakeup_fd_ >= 0, FAILED, "Call api:eventfd failed, errno:%d, error_msg:%s",
+                           wakeup_errno, strerror(wakeup_errno));
+  epoll_event wakeup_event{};
+  wakeup_event.events = EPOLLIN;
+  wakeup_event.data.fd = epoll_wakeup_fd_;
+  const int32_t wakeup_ret = epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, epoll_wakeup_fd_, &wakeup_event);
+  const int32_t wakeup_ctl_errno = errno;
+  ADXL_CHK_BOOL_RET_STATUS(wakeup_ret != -1, FAILED,
+                           "Call api:epoll_ctl failed to add wakeup fd, ret:%d, errno:%d, error_msg:%s", wakeup_ret,
+                           wakeup_ctl_errno, strerror(wakeup_ctl_errno));
   try {
     StartWorkerThreads();
   } catch (const std::exception &e) {
@@ -224,6 +242,16 @@ Status ChannelManager::HandleEpoolEvents() {
     return SUCCESS;
   }
   for (int i = 0; i < nfds; ++i) {
+    if (events[i].data.fd == epoll_wakeup_fd_) {
+      uint64_t drained = 0ULL;
+      const ssize_t nread = read(epoll_wakeup_fd_, &drained, sizeof(drained));
+      if (nread < 0 && errno != EAGAIN && errno != EINTR) {
+        const int32_t drain_errno = errno;
+        LLMLOGW("Failed to drain wakeup fd:%d, errno:%d, error_msg:%s.", epoll_wakeup_fd_, drain_errno,
+                strerror(drain_errno));
+      }
+      continue;
+    }
     (void)HandleSocketEvent(events[i].data.fd);
   }
   return SUCCESS;
@@ -661,6 +689,15 @@ Status ChannelManager::Finalize() {
   stop_signal_.store(true);
   NotifyUnderLock(cv_mutex_, cv_);
   NotifyUnderLock(ack_queue_mutex_, ack_queue_cv_);
+  if (epoll_wakeup_fd_ >= 0) {
+    const uint64_t wake_val = 1ULL;
+    const ssize_t written = write(epoll_wakeup_fd_, &wake_val, sizeof(wake_val));
+    if (written < 0 && errno != EAGAIN && errno != EINTR) {
+      const int32_t wakeup_errno = errno;
+      LLMLOGW("Failed to write wakeup fd:%d, errno:%d, error_msg:%s. Receiver thread will exit after epoll timeout.",
+              epoll_wakeup_fd_, wakeup_errno, strerror(wakeup_errno));
+    }
+  }
 
   if (heartbeat_sender_.joinable()) {
     heartbeat_sender_.join();

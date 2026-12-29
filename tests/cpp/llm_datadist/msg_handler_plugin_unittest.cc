@@ -12,9 +12,12 @@
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -37,12 +40,55 @@
 namespace {
 constexpr int32_t kReadTimeoutMs = 1000;
 int g_accepted_fd = -1;
+std::atomic<int32_t> g_poll_entries{0};
+// Number of poll() calls that returned with the wakeup fd readable; the listener polls it as the second descriptor.
+std::atomic<int32_t> g_poll_wakeup_returns{0};
+// One-shot fault injection for the wakeup eventfd of MsgHandlerPlugin::StartDaemon. Arming makes exactly the next
+// call fail, so an early ASSERT inside a test cannot leave the fault armed for later tests.
+std::atomic<bool> g_fail_next_eventfd{false};
+}  // namespace
 
+// The linker resolves --wrap references from every object file of the test binary, so these definitions must not sit
+// in an anonymous namespace.
 extern "C" int __real_accept(int socket_fd, struct sockaddr *address, socklen_t *address_length);
 
 extern "C" int __wrap_accept(int socket_fd, struct sockaddr *address, socklen_t *address_length) {
   g_accepted_fd = __real_accept(socket_fd, address, address_length);
   return g_accepted_fd;
+}
+
+extern "C" int __real_poll(struct pollfd *fds, nfds_t nfds, int timeout);
+
+extern "C" int __wrap_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
+  g_poll_entries.fetch_add(1, std::memory_order_release);
+  const int ret = __real_poll(fds, nfds, timeout);
+  if (ret > 0 && nfds > 1 && (fds[1].revents & POLLIN) != 0) {
+    g_poll_wakeup_returns.fetch_add(1, std::memory_order_release);
+  }
+  return ret;
+}
+
+extern "C" int __real_eventfd(unsigned int initval, int flags);
+
+extern "C" int __wrap_eventfd(unsigned int initval, int flags) {
+  if (g_fail_next_eventfd.exchange(false, std::memory_order_acq_rel)) {
+    errno = EMFILE;
+    return -1;
+  }
+  return __real_eventfd(initval, flags);
+}
+
+namespace {
+
+bool WaitForPollEntries(int32_t expected) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (g_poll_entries.load(std::memory_order_acquire) < expected) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
 }
 
 int CreateListener(uint16_t &port) {
@@ -933,6 +979,74 @@ TEST_F(MsgHandlerPluginTest, InflightConnectionSlotLimitPausesAcceptWithoutClosi
   EXPECT_TRUE(plugin.TryAcquireInflightSlot());
   EXPECT_FALSE(plugin.TryAcquireInflightSlot());
   plugin.listener_running_.store(false, std::memory_order_release);
+}
+
+TEST_F(MsgHandlerPluginTest, FinalizeWakesListenerBeforePollTimeout) {
+  llm::MsgHandlerPlugin plugin;
+  const int32_t poll_entries = g_poll_entries.load(std::memory_order_acquire);
+  const int32_t wakeup_returns = g_poll_wakeup_returns.load(std::memory_order_acquire);
+  ASSERT_EQ(plugin.StartDaemon("127.0.0.1", 0U), ge::SUCCESS);
+  HIXL_MAKE_GUARD(finalize, ([&plugin]() { plugin.Finalize(); }));
+  ASSERT_TRUE(plugin.listener_.joinable());
+  const int listen_fd = plugin.listener_connection_->Fd();
+  const int wakeup_fd = plugin.listener_wakeup_fd_;
+  ASSERT_GE(listen_fd, 0);
+  ASSERT_GE(wakeup_fd, 0);
+  ASSERT_TRUE(WaitForPollEntries(poll_entries + 1));
+
+  plugin.Finalize();
+
+  EXPECT_GT(g_poll_wakeup_returns.load(std::memory_order_acquire), wakeup_returns)
+      << "the listener thread must be woken up by the wakeup fd instead of waiting for the poll timeout";
+  EXPECT_FALSE(plugin.listener_.joinable());
+  EXPECT_EQ(plugin.listener_wakeup_fd_, -1);
+  EXPECT_FALSE(IsOpen(listen_fd));
+  EXPECT_FALSE(IsOpen(wakeup_fd));
+  EXPECT_NO_THROW(plugin.Finalize());
+}
+
+TEST_F(MsgHandlerPluginTest, FinalizeRejectsNewConnectionsAfterReturn) {
+  llm::MsgHandlerPlugin plugin;
+  ASSERT_EQ(plugin.StartDaemon("127.0.0.1", 0U), ge::SUCCESS);
+  HIXL_MAKE_GUARD(finalize, ([&plugin]() { plugin.Finalize(); }));
+  const auto port = static_cast<uint16_t>(plugin.listener_connection_->GetListenPort());
+  ASSERT_GT(port, 0U);
+  const int32_t poll_entries = g_poll_entries.load(std::memory_order_acquire);
+  ASSERT_TRUE(WaitForPollEntries(poll_entries + 1));
+
+  const int established_fd = ConnectClient(port);
+  ASSERT_GE(established_fd, 0) << "the listener must accept connections before Finalize";
+  close(established_fd);
+
+  // Finalize is idempotent, so the guard may call it a second time when the test ends.
+  plugin.Finalize();
+
+  errno = 0;
+  const int rejected_fd = ConnectClient(port);
+  EXPECT_LT(rejected_fd, 0) << "connections arriving after Finalize must be rejected";
+  EXPECT_EQ(errno, ECONNREFUSED) << "the rejection must come from the kernel, not from a timeout";
+}
+
+TEST_F(MsgHandlerPluginTest, StartDaemonRollsBackListenerWhenWakeupEventfdFails) {
+  llm::MsgHandlerPlugin plugin;
+  HIXL_MAKE_GUARD(finalize, ([&plugin]() { plugin.Finalize(); }));
+  g_fail_next_eventfd.store(true);
+  HIXL_MAKE_GUARD(disarm, ([]() { g_fail_next_eventfd.store(false); }));
+
+  EXPECT_EQ(plugin.StartDaemon("127.0.0.1", 0U), ge::FAILED);
+
+  EXPECT_EQ(plugin.listener_wakeup_fd_, -1) << "no wakeup fd may be kept when it cannot be created";
+  EXPECT_FALSE(plugin.listener_.joinable()) << "no listener thread may start when StartDaemon fails";
+  EXPECT_FALSE(plugin.listener_running_);
+  EXPECT_EQ(plugin.listener_connection_->Fd(), -1) << "the listening socket must be closed by the rollback";
+  // The port must be free again: binding it right away proves the rollback released the listening socket.
+  auto port = static_cast<uint16_t>(plugin.listener_connection_->GetListenPort());
+  ASSERT_GT(port, 0U);
+  const int rebind_fd = CreateListener(port);
+  EXPECT_GE(rebind_fd, 0) << "the listening port must be released when StartDaemon fails";
+  if (rebind_fd >= 0) {
+    close(rebind_fd);
+  }
 }
 
 TEST(LinkMsgHandlerSecurityTest, ValidateConnectRequestOwnerRejectsFsmInitStateAndNegativeTimeout) {

@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <cstring>
 #include <cerrno>
+#include <sys/eventfd.h>
 #include <sys/poll.h>
 #include <sys/socket.h>
 #include <securec.h>
@@ -52,6 +53,11 @@ ge::Status MsgHandlerPlugin::Initialize() {
 void MsgHandlerPlugin::ListenClose() {
   if (listener_connection_ != nullptr) {
     (void)listener_connection_->Close();
+  }
+  if (listener_wakeup_fd_ >= 0) {
+    const int32_t wakeup_fd = listener_wakeup_fd_;
+    listener_wakeup_fd_ = -1;
+    (void)close(wakeup_fd);
   }
 }
 
@@ -160,6 +166,11 @@ ge::Status MsgHandlerPlugin::StartDaemon(const std::string &ip, uint32_t listen_
   LLM_CHK_STATUS_RET(ToGeStatus(listener_connection_->Listen(ip, listen_port, kListenBacklog), ge::FAILED),
                      "Failed to listen on %s:%u", ip.c_str(), listen_port);
   LLM_DISMISSABLE_GUARD(fail_guard, ([this]() { ListenClose(); }));
+  listener_wakeup_fd_ = eventfd(0U, EFD_NONBLOCK | EFD_CLOEXEC);
+  const int32_t wakeup_errno = errno;
+  LLM_CHK_BOOL_RET_STATUS(listener_wakeup_fd_ >= 0, ge::FAILED,
+                          "Failed to create listener wakeup eventfd, errno:%d, msg:%s.", wakeup_errno,
+                          strerror(wakeup_errno));
   constexpr uint32_t kThreadPoolSize = 16U;
   thread_pool_ = MakeUnique<LLMThreadPool>("ge_llm_mhp", kThreadPoolSize);
   LLM_CHECK_NOTNULL(thread_pool_);
@@ -170,11 +181,23 @@ ge::Status MsgHandlerPlugin::StartDaemon(const std::string &ip, uint32_t listen_
       if (!WaitForInflightSlot()) {
         continue;
       }
-      struct pollfd pfd = {};
-      pfd.fd = listener_connection_->Fd();
-      pfd.events = POLLIN;
-      const int pret = poll(&pfd, 1, kAcceptPollTimeoutMs);
+      struct pollfd pfds[2] = {};
+      pfds[0].fd = listener_connection_->Fd();
+      pfds[0].events = POLLIN;
+      pfds[1].fd = listener_wakeup_fd_;
+      pfds[1].events = POLLIN;
+      const int pret = poll(pfds, 2, kAcceptPollTimeoutMs);
       if (pret <= 0) {
+        continue;
+      }
+      if (pfds[1].revents != 0) {
+        uint64_t drained = 0ULL;
+        const ssize_t nread = read(listener_wakeup_fd_, &drained, sizeof(drained));
+        if (nread < 0 && errno != EAGAIN && errno != EINTR) {
+          const int32_t drain_errno = errno;
+          LLMLOGW("Failed to drain listener wakeup fd:%d, errno:%d, msg:%s.", listener_wakeup_fd_, drain_errno,
+                  strerror(drain_errno));
+        }
         continue;
       }
       auto ret = DoAccept();
@@ -304,10 +327,27 @@ void MsgHandlerPlugin::Finalize() {
     listener_running_.store(false, std::memory_order_release);
   }
   inflight_cv_.notify_all();
-  ListenClose();
+  if (listener_wakeup_fd_ >= 0) {
+    const uint64_t wake_val = 1ULL;
+    const ssize_t written = write(listener_wakeup_fd_, &wake_val, sizeof(wake_val));
+    if (written < 0 && errno != EAGAIN && errno != EINTR) {
+      const int32_t wakeup_errno = errno;
+      LLMLOGW("Failed to write listener wakeup fd:%d, errno:%d, msg:%s.", listener_wakeup_fd_, wakeup_errno,
+              strerror(wakeup_errno));
+    }
+  }
+  // Stop accepting new connections right away, as before the wakeup fd was introduced. The listener socket itself
+  // is closed in ListenClose() after the listener thread has exited, so the thread never polls a closed descriptor.
+  if (listener_connection_ != nullptr) {
+    const hixl::Status shutdown_ret = listener_connection_->ShutdownSocket();
+    if (shutdown_ret != hixl::SUCCESS) {
+      LLMLOGW("Failed to shut down listener socket after stop, hixl_status:%u.", shutdown_ret);
+    }
+  }
   if (listener_.joinable()) {
     listener_.join();
   }
+  ListenClose();
   if (thread_pool_ != nullptr) {
     thread_pool_->Destroy();
     thread_pool_.reset();

@@ -10,13 +10,16 @@
 
 #include <gtest/gtest.h>
 #include <arpa/inet.h>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
 #include <netinet/in.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <type_traits>
 #include <unistd.h>
@@ -40,6 +43,78 @@ namespace {
 constexpr char kChannelId[] = "test_channel";
 constexpr uint64_t kMaxControlMsgBodySizeInBytes = 4ULL * 1024ULL * 1024ULL;
 constexpr size_t kMaxNotifyStorageSize = 4096;
+std::atomic<int32_t> g_epoll_wait_entries{0};
+// The wakeup fd the test wants observed, and how many epoll_wait calls returned it as ready.
+std::atomic<int32_t> g_wakeup_event_fd{-1};
+std::atomic<int32_t> g_epoll_wakeup_returns{0};
+
+bool WaitForEpollWaitEntries(int32_t expected) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (g_epoll_wait_entries.load(std::memory_order_acquire) < expected) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+bool IsFdOpen(int fd) {
+  return fd >= 0 && fcntl(fd, F_GETFD) != -1;
+}
+
+// One-shot fault injection for the wakeup fd setup of ChannelManager::Initialize. Arming makes exactly the next
+// call fail, so an early ASSERT inside a test cannot leave the fault armed for later tests.
+std::atomic<bool> g_fail_next_eventfd{false};
+std::atomic<bool> g_fail_next_epoll_ctl{false};
+std::atomic<int32_t> g_last_epoll_create_fd{-1};
+std::atomic<int32_t> g_last_epoll_ctl_fd{-1};
+}  // namespace
+
+// The linker resolves --wrap references from every object file of the test binary, so these definitions must not sit
+// in an anonymous namespace.
+extern "C" int __real_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout);
+
+extern "C" int __wrap_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout) {
+  g_epoll_wait_entries.fetch_add(1, std::memory_order_release);
+  const int ret = __real_epoll_wait(epfd, events, maxevents, timeout);
+  const int32_t wakeup_fd = g_wakeup_event_fd.load(std::memory_order_acquire);
+  for (int i = 0; wakeup_fd >= 0 && i < ret; ++i) {
+    if (events[i].data.fd == wakeup_fd) {
+      g_epoll_wakeup_returns.fetch_add(1, std::memory_order_release);
+    }
+  }
+  return ret;
+}
+
+extern "C" int __real_eventfd(unsigned int initval, int flags);
+extern "C" int __real_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event);
+extern "C" int __real_epoll_create1(int flags);
+
+extern "C" int __wrap_eventfd(unsigned int initval, int flags) {
+  if (g_fail_next_eventfd.exchange(false, std::memory_order_acq_rel)) {
+    errno = EMFILE;
+    return -1;
+  }
+  return __real_eventfd(initval, flags);
+}
+
+extern "C" int __wrap_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event) {
+  g_last_epoll_ctl_fd.store(fd, std::memory_order_release);
+  if (g_fail_next_epoll_ctl.exchange(false, std::memory_order_acq_rel)) {
+    errno = EINVAL;
+    return -1;
+  }
+  return __real_epoll_ctl(epfd, op, fd, event);
+}
+
+extern "C" int __wrap_epoll_create1(int flags) {
+  const int fd = __real_epoll_create1(flags);
+  if (fd >= 0) {
+    g_last_epoll_create_fd.store(fd, std::memory_order_release);
+  }
+  return fd;
+}
 
 class ChannelManagerUnitTest : public ::testing::Test {
  protected:
@@ -581,11 +656,18 @@ TEST_F(ChannelManagerUnitTest, HandleControlMessageRejectsBodySmallerThanMsgType
 TEST_F(ChannelManagerUnitTest, CloseEpollFdReleasesDescriptor) {
   const int fd = epoll_create1(0);
   ASSERT_GE(fd, 0);
+  const int wakeup_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  ASSERT_GE(wakeup_fd, 0);
   manager_.epoll_fd_ = fd;
+  manager_.epoll_wakeup_fd_ = wakeup_fd;
   manager_.CloseEpollFd();
   EXPECT_EQ(manager_.epoll_fd_, -1);
+  EXPECT_EQ(manager_.epoll_wakeup_fd_, -1);
   errno = 0;
   EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+  EXPECT_EQ(errno, EBADF);
+  errno = 0;
+  EXPECT_EQ(fcntl(wakeup_fd, F_GETFD), -1);
   EXPECT_EQ(errno, EBADF);
 }
 
@@ -606,16 +688,63 @@ TEST_F(ChannelManagerUnitTest, FinalizeClosesEpollFd) {
   EXPECT_EQ(errno, EBADF);
 }
 
+TEST_F(ChannelManagerUnitTest, InitializeRollsBackEpollFdWhenWakeupEventfdFails) {
+  g_last_epoll_create_fd.store(-1);
+  g_fail_next_eventfd.store(true);
+  HIXL_MAKE_GUARD(disarm, ([]() {
+                    g_fail_next_eventfd.store(false);
+                    g_fail_next_epoll_ctl.store(false);
+                  }));
+
+  EXPECT_EQ(manager_.Initialize(nullptr), FAILED);
+
+  const int32_t epoll_fd = g_last_epoll_create_fd.load(std::memory_order_acquire);
+  EXPECT_GE(epoll_fd, 0) << "the epoll fd created before the failure must have been observed";
+  EXPECT_FALSE(IsFdOpen(epoll_fd)) << "the epoll fd must be closed when the wakeup eventfd cannot be created";
+  EXPECT_EQ(manager_.epoll_fd_, -1);
+  EXPECT_EQ(manager_.epoll_wakeup_fd_, -1);
+  EXPECT_FALSE(manager_.msg_receiver_.joinable()) << "no worker thread may start when Initialize fails";
+}
+
+TEST_F(ChannelManagerUnitTest, InitializeRollsBackWakeupFdWhenEpollCtlFails) {
+  g_last_epoll_create_fd.store(-1);
+  g_last_epoll_ctl_fd.store(-1);
+  g_fail_next_epoll_ctl.store(true);
+  HIXL_MAKE_GUARD(disarm, ([]() {
+                    g_fail_next_eventfd.store(false);
+                    g_fail_next_epoll_ctl.store(false);
+                  }));
+
+  EXPECT_EQ(manager_.Initialize(nullptr), FAILED);
+
+  const int32_t epoll_fd = g_last_epoll_create_fd.load(std::memory_order_acquire);
+  const int32_t wakeup_fd = g_last_epoll_ctl_fd.load(std::memory_order_acquire);
+  EXPECT_GE(epoll_fd, 0);
+  EXPECT_GE(wakeup_fd, 0) << "the wakeup eventfd must have been created before epoll_ctl was called";
+  EXPECT_FALSE(IsFdOpen(wakeup_fd)) << "the wakeup eventfd must be closed when it cannot be added to epoll";
+  EXPECT_FALSE(IsFdOpen(epoll_fd)) << "the epoll fd must be closed as well";
+  EXPECT_EQ(manager_.epoll_fd_, -1);
+  EXPECT_EQ(manager_.epoll_wakeup_fd_, -1);
+  EXPECT_FALSE(manager_.msg_receiver_.joinable()) << "no worker thread may start when Initialize fails";
+}
+
 TEST_F(ChannelManagerUnitTest, DestructorClosesEpollFd) {
   int fd = -1;
+  int wakeup_fd = -1;
   {
     ChannelManager mgr;
     fd = epoll_create1(0);
     ASSERT_GE(fd, 0);
+    wakeup_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    ASSERT_GE(wakeup_fd, 0);
     mgr.epoll_fd_ = fd;
+    mgr.epoll_wakeup_fd_ = wakeup_fd;
   }
   errno = 0;
   EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+  EXPECT_EQ(errno, EBADF);
+  errno = 0;
+  EXPECT_EQ(fcntl(wakeup_fd, F_GETFD), -1);
   EXPECT_EQ(errno, EBADF);
 }
 
@@ -642,6 +771,60 @@ TEST_F(ChannelManagerUnitTest, DestructorExceptionsStillCloseEpollFd) {
   EXPECT_EQ(errno, EBADF);
   // Finalize() 已关闭 fd 时 catch 仍可能再调一次，重复调用必须安全。
   manager_.CloseEpollFd();
+  EXPECT_EQ(manager_.epoll_fd_, -1);
+}
+
+TEST_F(ChannelManagerUnitTest, HandleEpollEventsDrainsWakeupFd) {
+  manager_.epoll_fd_ = epoll_create1(0);
+  ASSERT_GE(manager_.epoll_fd_, 0);
+  manager_.epoll_wakeup_fd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  ASSERT_GE(manager_.epoll_wakeup_fd_, 0);
+  HIXL_MAKE_GUARD(close_fds, ([this]() { manager_.CloseEpollFd(); }));
+  epoll_event event{};
+  event.events = EPOLLIN;
+  event.data.fd = manager_.epoll_wakeup_fd_;
+  ASSERT_EQ(epoll_ctl(manager_.epoll_fd_, EPOLL_CTL_ADD, manager_.epoll_wakeup_fd_, &event), 0);
+  const uint64_t wake_val = 1ULL;
+  ASSERT_EQ(write(manager_.epoll_wakeup_fd_, &wake_val, sizeof(wake_val)), static_cast<ssize_t>(sizeof(wake_val)));
+
+  EXPECT_EQ(manager_.HandleEpoolEvents(), SUCCESS);
+
+  uint64_t counter = 0ULL;
+  errno = 0;
+  EXPECT_EQ(read(manager_.epoll_wakeup_fd_, &counter, sizeof(counter)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+}
+
+TEST_F(ChannelManagerUnitTest, FinalizeWakesReceiverThreadBeforeEpollTimeout) {
+  const int32_t epoll_wait_entries = g_epoll_wait_entries.load(std::memory_order_acquire);
+  const int32_t wakeup_returns = g_epoll_wakeup_returns.load(std::memory_order_acquire);
+  ASSERT_EQ(manager_.Initialize(nullptr), SUCCESS);
+  ASSERT_GE(manager_.epoll_wakeup_fd_, 0);
+  const int epoll_fd = manager_.epoll_fd_;
+  const int wakeup_fd = manager_.epoll_wakeup_fd_;
+  g_wakeup_event_fd.store(wakeup_fd, std::memory_order_release);
+  HIXL_MAKE_GUARD(clear_wakeup_fd, ([]() { g_wakeup_event_fd.store(-1, std::memory_order_release); }));
+  ASSERT_TRUE(WaitForEpollWaitEntries(epoll_wait_entries + 1));
+
+  EXPECT_EQ(manager_.Finalize(), SUCCESS);
+
+  EXPECT_GT(g_epoll_wakeup_returns.load(std::memory_order_acquire), wakeup_returns)
+      << "the receiver thread must be woken up by the wakeup fd instead of waiting for the epoll timeout";
+  EXPECT_FALSE(manager_.msg_receiver_.joinable());
+  EXPECT_FALSE(manager_.heartbeat_sender_.joinable());
+  EXPECT_FALSE(manager_.ack_processor_.joinable());
+  EXPECT_EQ(manager_.epoll_wakeup_fd_, -1);
+  EXPECT_EQ(manager_.epoll_fd_, -1);
+  EXPECT_FALSE(IsFdOpen(epoll_fd));
+  EXPECT_FALSE(IsFdOpen(wakeup_fd));
+}
+
+TEST_F(ChannelManagerUnitTest, RepeatedFinalizeAfterInitializeIsSafe) {
+  ASSERT_EQ(manager_.Initialize(nullptr), SUCCESS);
+  ASSERT_EQ(manager_.Finalize(), SUCCESS);
+
+  EXPECT_EQ(manager_.Finalize(), SUCCESS);
+  EXPECT_EQ(manager_.epoll_wakeup_fd_, -1);
   EXPECT_EQ(manager_.epoll_fd_, -1);
 }
 
@@ -970,5 +1153,4 @@ TEST_F(ChannelManagerUnitTest, HandleReadEventLogsErrorOnNonResetRecvFailure) {
   EXPECT_TRUE(channel->IsPeerDisconnected());
   EXPECT_TRUE(log_capture.Contains("[ERROR]", "Call api:recv failed"));
 }
-}  // namespace
 }  // namespace adxl

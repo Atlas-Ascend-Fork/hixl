@@ -152,6 +152,7 @@ function(add_adxl_family_test target_name test_files)
 endfunction()
 
 add_adxl_family_test(adxl_test "${ADXL_CORE_TEST_FILES}")
+target_link_options(adxl_test PRIVATE -Wl,--wrap=epoll_wait -Wl,--wrap=eventfd -Wl,--wrap=epoll_ctl -Wl,--wrap=epoll_create1)
 add_adxl_family_test(channel_pool_test "${CHANNEL_POOL_TEST_FILES}")
 
 include(CTest)

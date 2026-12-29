@@ -124,6 +124,9 @@ class ChannelManager {
   std::map<std::pair<ChannelType, std::string>, ChannelPtr> channels_;
 
   int epoll_fd_ = -1;
+  // Written by Finalize() and read by the receiver thread without a lock. Closing it in CloseEpollFd() must stay
+  // after the receiver thread has been joined, otherwise the thread would poll a closed descriptor.
+  int32_t epoll_wakeup_fd_ = -1;
   static int64_t wait_time_in_millis_;
   BufferTransferService *buffer_transfer_service_ = nullptr;
   std::mutex fd_mutex_;
