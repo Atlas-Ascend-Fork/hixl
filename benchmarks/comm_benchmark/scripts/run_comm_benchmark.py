@@ -456,7 +456,7 @@ def find_bench_bin() -> str:
         Path('./hixl_comm_bench'),
     ]
     for p in candidates:
-        if p.exists():
+        if p.is_file():
             return str(p)
     return './hixl_comm_bench'
 
@@ -1599,7 +1599,7 @@ def launch(args):
     if plan_error is not None:
         return plan_error
     bench_bin = args.bench_bin or find_bench_bin()
-    if not Path(bench_bin).exists():
+    if not Path(bench_bin).is_file():
         log.error(f'[ERROR] bench binary not found: {bench_bin}')
         log.error('[ERROR] Build with: bash build.sh --examples')
         return -1

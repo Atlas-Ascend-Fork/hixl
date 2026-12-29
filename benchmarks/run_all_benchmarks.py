@@ -105,7 +105,7 @@ class KvSuiteSpec:
 def find_binary(name: str, *rel_paths: str) -> str:
     for rel in rel_paths:
         p = PROJECT_ROOT / 'build' / 'benchmarks' / rel
-        if p.exists():
+        if p.is_file():
             return str(p)
     return f'./{name}'
 
@@ -527,7 +527,7 @@ def main() -> int:
     kv_ok = 0
     if not args.skip_kv:
         kv_bin = find_binary('hixl_kv_bench', 'kv_benchmark/hixl_kv_bench')
-        if not Path(kv_bin).exists():
+        if not Path(kv_bin).is_file():
             log.warning(f'[WARN] KV bench binary not found: {kv_bin}, skipping KV benchmarks')
         else:
             kv_output = BENCHMARKS_DIR / 'kv_benchmark' / 'output'
