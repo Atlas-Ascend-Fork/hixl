@@ -145,12 +145,18 @@ void SharedDevBuffer::Unref() {
   std::lock_guard<std::mutex> lk(mu_);
   if (ref_count_ > 0) {
     if (--ref_count_ == 0) {
-      LLM_CHK_ACL(aclrtFree(buffer_));
       if (mem_register_handle_ != nullptr) {
-        GlobalMemManager::GetInstance().UnregisterMem(mem_register_handle_);
+        const ge::Status ret = GlobalMemManager::GetInstance().UnregisterMem(mem_register_handle_);
+        if (ret != ge::SUCCESS) {
+          LLMLOGE(ret, "Failed to unregister global mem, handle = %p, ret = %u", mem_register_handle_, ret);
+          return;
+        }
         mem_register_handle_ = nullptr;
       }
-      buffer_ = nullptr;
+      if (buffer_ != nullptr) {
+        LLM_CHK_ACL(aclrtFree(buffer_));
+        buffer_ = nullptr;
+      }
     }
   }
 }
@@ -161,16 +167,21 @@ CacheAccessTableUpdater::~CacheAccessTableUpdater() {
 
 ge::Status CacheAccessTableUpdater::Initialize(bool enable) {
   LLM_CHK_BOOL_RET_SPECIAL_STATUS(dev_buffer_ != nullptr, ge::SUCCESS, "Already initialized");
-  if (enable) {
-    buffer_size_ = kCacheAccessTableBufferSize;
-    LLM_CHK_ACL_RET(aclrtMalloc(&dev_buffer_, buffer_size_, kMallocPolicyHbwHugeOnly));
-  } else {
-    buffer_size_ = sizeof(CacheTableHeader);
-    LLM_CHK_ACL_RET(aclrtMalloc(&dev_buffer_, buffer_size_, kMallocPolicyHbwHugeOnly));
+  const size_t alloc_size = enable ? kCacheAccessTableBufferSize : sizeof(CacheTableHeader);
+  void *dev_buffer = nullptr;
+  LLM_CHK_ACL_RET(aclrtMalloc(&dev_buffer, alloc_size, kMallocPolicyHbwHugeOnly));
+  LLM_DISMISSABLE_GUARD(fail_guard, ([&dev_buffer]() {
+                          LLM_CHK_ACL(aclrtFree(dev_buffer));
+                          dev_buffer = nullptr;
+                        }));
+  if (!enable) {
     CacheTableHeader header{};
     header.version_num = UINT64_MAX;
-    LLM_CHK_ACL_RET(aclrtMemcpy(dev_buffer_, buffer_size_, &header, sizeof(header), ACL_MEMCPY_HOST_TO_DEVICE));
+    LLM_CHK_ACL_RET(aclrtMemcpy(dev_buffer, alloc_size, &header, sizeof(header), ACL_MEMCPY_HOST_TO_DEVICE));
   }
+  LLM_DISMISS_GUARD(fail_guard);
+  dev_buffer_ = dev_buffer;
+  buffer_size_ = alloc_size;
   return ge::SUCCESS;
 }
 
@@ -179,6 +190,7 @@ void CacheAccessTableUpdater::Finalize() {
     LLM_CHK_ACL(aclrtFree(dev_buffer_));
     dev_buffer_ = nullptr;
   }
+  buffer_size_ = 0U;
 }
 
 ge::Status CacheAccessTableUpdater::UpdateTableBuffer(

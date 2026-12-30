@@ -22,7 +22,9 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <gtest/gtest.h>
+#include "cache_mgr/comm_mem_manager.h"
 #include "common/transfer_request_validation.h"
+#include "transfer_engine/comm_transfer_engine.h"
 #include "data_transfer/d2h_data_transfer_job.h"
 #include "data_transfer/data_transfer_client.h"
 #include "llm_datadist_v2.h"
@@ -394,4 +396,172 @@ TEST(CacheAccessTableTest, LoadFromBufferValidSnapshotControl) {
   EXPECT_EQ(cache_table.cache_id_to_entry_.count(101), 0U);
 }
 
+namespace {
+struct ScopedAclRuntimeStub {
+  explicit ScopedAclRuntimeStub(AclRuntimeStub *stub) : stub_(stub) {
+    AclRuntimeStub::Install(stub_);
+  }
+  ~ScopedAclRuntimeStub() {
+    AclRuntimeStub::UnInstall(stub_);
+  }
+  AclRuntimeStub *stub_;
+};
+
+class CacheAccessTableAclStub final : public AclRuntimeStub {
+ public:
+  aclError aclrtMalloc(void **devPtr, size_t size, aclrtMemMallocPolicy policy) override {
+    const aclError ret = AclRuntimeStub::aclrtMalloc(devPtr, size, policy);
+    if (ret == ACL_SUCCESS) {
+      ++malloc_count;
+      last_malloc_size = size;
+    }
+    return ret;
+  }
+
+  aclError aclrtFree(void *devPtr) override {
+    ++free_count;
+    if (events != nullptr) {
+      events->emplace_back("aclrtFree");
+    }
+    return AclRuntimeStub::aclrtFree(devPtr);
+  }
+
+  aclError aclrtMemcpy(void *dst, size_t dest_max, const void *src, size_t count, aclrtMemcpyKind kind) override {
+    ++memcpy_count;
+    if (fail_next_memcpy) {
+      fail_next_memcpy = false;
+      return ACL_ERROR_RT_INTERNAL_ERROR;
+    }
+    return AclRuntimeStub::aclrtMemcpy(dst, dest_max, src, count, kind);
+  }
+
+  bool fail_next_memcpy = false;
+  int malloc_count = 0;
+  int free_count = 0;
+  int memcpy_count = 0;
+  size_t last_malloc_size = 0U;
+  std::vector<std::string> *events = nullptr;
+};
+
+class RecordingOrderTransferEngine final : public CommTransferEngine {
+ public:
+  explicit RecordingOrderTransferEngine(std::vector<std::string> &events) : CommTransferEngine(0U), events_(events) {}
+
+  ge::Status RegisterMem(void *addr, uint64_t size, CommMemType type, void *&handle) override {
+    (void)size;
+    (void)type;
+    handle = addr;
+    events_.emplace_back("RegisterMem");
+    return ge::SUCCESS;
+  }
+
+  ge::Status UnregisterMem(void *handle) override {
+    (void)handle;
+    events_.emplace_back("UnregisterMem");
+    if (fail_next_unregister) {
+      fail_next_unregister = false;
+      return ge::FAILED;
+    }
+    return ge::SUCCESS;
+  }
+
+  bool fail_next_unregister = false;
+
+ private:
+  std::vector<std::string> &events_;
+};
+}  // namespace
+
+TEST(CacheAccessTableTest, UpdaterInitializeFreesBufferAndAllowsRetryWhenMemcpyFails) {
+  CacheAccessTableAclStub acl_stub;
+  acl_stub.fail_next_memcpy = true;
+  ScopedAclRuntimeStub stub_guard(&acl_stub);
+
+  CacheAccessTableUpdater updater;
+  EXPECT_NE(updater.Initialize(false), ge::SUCCESS);
+  EXPECT_EQ(acl_stub.malloc_count, 1);
+  EXPECT_EQ(acl_stub.free_count, 1);
+  EXPECT_EQ(updater.GetDevBufferAndSize().first, nullptr);
+  EXPECT_EQ(updater.GetDevBufferAndSize().second, 0U);
+
+  // Retry with enable=true must allocate a full 1 MiB buffer instead of returning early with stale state.
+  ASSERT_EQ(updater.Initialize(true), ge::SUCCESS);
+  EXPECT_EQ(acl_stub.malloc_count, 2);
+  EXPECT_EQ(acl_stub.last_malloc_size, kCacheAccessTableBufferSize);
+  EXPECT_NE(updater.GetDevBufferAndSize().first, nullptr);
+  EXPECT_EQ(updater.GetDevBufferAndSize().second, kCacheAccessTableBufferSize);
+
+  updater.Finalize();
+  EXPECT_EQ(acl_stub.free_count, 2);
+  EXPECT_EQ(updater.GetDevBufferAndSize().first, nullptr);
+  EXPECT_EQ(updater.GetDevBufferAndSize().second, 0U);
+}
+
+TEST(CacheAccessTableTest, UpdaterInitializeDisabledRetryWritesSentinelAfterMemcpyFailure) {
+  CacheAccessTableAclStub acl_stub;
+  acl_stub.fail_next_memcpy = true;
+  ScopedAclRuntimeStub stub_guard(&acl_stub);
+
+  CacheAccessTableUpdater updater;
+  EXPECT_NE(updater.Initialize(false), ge::SUCCESS);
+  ASSERT_EQ(updater.Initialize(false), ge::SUCCESS);
+  EXPECT_EQ(acl_stub.malloc_count, 2);
+  EXPECT_EQ(acl_stub.free_count, 1);
+  EXPECT_EQ(acl_stub.memcpy_count, 2);
+  const auto buf_and_size = updater.GetDevBufferAndSize();
+  ASSERT_NE(buf_and_size.first, nullptr);
+  ASSERT_EQ(buf_and_size.second, sizeof(TestCacheTableHeader));
+  const auto *header = reinterpret_cast<const TestCacheTableHeader *>(buf_and_size.first);
+  EXPECT_EQ(header->version_num, UINT64_MAX);
+}
+
+TEST(CacheAccessTableTest, SharedDevBufferUnrefUnregistersMemBeforeFree) {
+  std::vector<std::string> events;
+  CacheAccessTableAclStub acl_stub;
+  acl_stub.events = &events;
+  ScopedAclRuntimeStub stub_guard(&acl_stub);
+  RecordingOrderTransferEngine transfer_engine(events);
+  ASSERT_EQ(GlobalMemManager::GetInstance().Initialize(&transfer_engine), ge::SUCCESS);
+
+  SharedDevBuffer shared_buffer;
+  void *buf = shared_buffer.GetOrCreateBuffer(64U, &transfer_engine);
+  ASSERT_NE(buf, nullptr);
+  shared_buffer.Unref();
+  GlobalMemManager::GetInstance().Finalize(&transfer_engine);
+
+  const std::vector<std::string> expected = {"RegisterMem", "UnregisterMem", "aclrtFree"};
+  EXPECT_EQ(events, expected);
+  EXPECT_EQ(shared_buffer.buffer_, nullptr);
+  EXPECT_EQ(shared_buffer.mem_register_handle_, nullptr);
+}
+
+TEST(CacheAccessTableTest, SharedDevBufferUnrefKeepsBufferAndHandleWhenUnregisterFails) {
+  std::vector<std::string> events;
+  CacheAccessTableAclStub acl_stub;
+  acl_stub.events = &events;
+  ScopedAclRuntimeStub stub_guard(&acl_stub);
+  RecordingOrderTransferEngine transfer_engine(events);
+  transfer_engine.fail_next_unregister = true;
+  ASSERT_EQ(GlobalMemManager::GetInstance().Initialize(&transfer_engine), ge::SUCCESS);
+
+  SharedDevBuffer shared_buffer;
+  void *buf = shared_buffer.GetOrCreateBuffer(64U, &transfer_engine);
+  ASSERT_NE(buf, nullptr);
+  shared_buffer.Unref();
+
+  EXPECT_EQ(acl_stub.free_count, 0);
+  EXPECT_EQ(shared_buffer.buffer_, buf);
+  EXPECT_NE(shared_buffer.mem_register_handle_, nullptr);
+
+  // Subsequent acquisition reuses the still-registered buffer and succeeds on Unref retry.
+  EXPECT_EQ(shared_buffer.GetOrCreateBuffer(64U, &transfer_engine), buf);
+  shared_buffer.Unref();
+  GlobalMemManager::GetInstance().Finalize(&transfer_engine);
+
+  const std::vector<std::string> expected = {"RegisterMem", "UnregisterMem", "UnregisterMem", "aclrtFree"};
+  EXPECT_EQ(events, expected);
+  EXPECT_EQ(acl_stub.free_count, 1);
+  EXPECT_EQ(shared_buffer.buffer_, nullptr);
+  EXPECT_EQ(shared_buffer.mem_register_handle_, nullptr);
+}
 }  // namespace llm
