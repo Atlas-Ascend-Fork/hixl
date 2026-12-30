@@ -14,6 +14,7 @@
  */
 
 #include <chrono>
+#include <limits>
 #include <thread>
 #include <vector>
 #include <cstdint>
@@ -804,6 +805,56 @@ TEST_F(DataCacheEngineTest, PullCacheByGetRejectsZeroRemoteStride) {
 
   EXPECT_EQ(client.PullCacheByGet(local_cache, cache_key, pull_cache_param, 1000), ge::LLM_PARAM_INVALID);
   context.Finalize();
+}
+
+TEST_F(DataCacheEngineTest, PullCacheRejectsNonAscendingTensorIndices) {
+  llm::CacheDesc src_cache_desc{};
+  src_cache_desc.num_tensors = 4;
+  src_cache_desc.shape = {128, 128};
+  src_cache_desc.data_type = ge::DT_INT32;
+  src_cache_desc.placement = 1;
+  src_cache_desc.cache_mem_type = CacheMemType::BLOCKS;
+
+  llm::CacheDesc dst_cache_desc = src_cache_desc;
+  dst_cache_desc.placement = 0;
+  dst_cache_desc.num_tensors = 4;
+
+  llm::PullCacheParam pull_cache_param{};
+  pull_cache_param.size = -1;
+  pull_cache_param.prompt_blocks = {0, 1};
+  pull_cache_param.decoder_blocks = {0, 1};
+  pull_cache_param.tensor_num_per_layer = 2U;
+
+  DataCacheEngineTestRunner test_runner;
+  test_runner.Initialize(src_cache_desc, dst_cache_desc, pull_cache_param);
+
+  // Permuted descending dst_tensor_indices would read past cache_addrs in SetDstAddr / GenerateTasks.
+  pull_cache_param.dst_tensor_indices = {3, 2};
+  EXPECT_EQ(test_runner.Run(pull_cache_param), ge::LLM_PARAM_INVALID);
+
+  pull_cache_param.dst_tensor_indices = {1, 0};
+  EXPECT_EQ(test_runner.Run(pull_cache_param), ge::LLM_PARAM_INVALID);
+
+  pull_cache_param.dst_tensor_indices = {2, 3};
+  pull_cache_param.src_tensor_indices = {3, 2};
+  EXPECT_EQ(test_runner.Run(pull_cache_param), ge::LLM_PARAM_INVALID);
+
+  pull_cache_param.src_tensor_indices = {1, 0};
+  EXPECT_EQ(test_runner.Run(pull_cache_param), ge::LLM_PARAM_INVALID);
+
+  // Overflow wraparound: UINT64_MAX + 1 wraps to 0, must be rejected.
+  pull_cache_param.dst_tensor_indices = {std::numeric_limits<uint64_t>::max(), 0U};
+  pull_cache_param.src_tensor_indices = {0, 1};
+  EXPECT_EQ(test_runner.Run(pull_cache_param), ge::LLM_PARAM_INVALID);
+
+  pull_cache_param.dst_tensor_indices = {2, 3};
+  pull_cache_param.src_tensor_indices = {std::numeric_limits<uint64_t>::max(), 0U};
+  EXPECT_EQ(test_runner.Run(pull_cache_param), ge::LLM_PARAM_INVALID);
+
+  // Positive control: strictly ascending contiguous ranges succeed.
+  pull_cache_param.src_tensor_indices = {0, 1};
+  pull_cache_param.dst_tensor_indices = {2, 3};
+  EXPECT_EQ(test_runner.Run(pull_cache_param), ge::SUCCESS);
 }
 
 }  // namespace llm

@@ -10,7 +10,6 @@
 
 #include "data_cache_engine.h"
 #include <limits>
-#include <set>
 #include "llm_datadist/llm_error_codes.h"
 #include "comm_statistic_manager.h"
 #include "common/common.h"
@@ -64,16 +63,14 @@ ge::Status ParseMemoryPoolConfig(const std::string &mem_pool_config, size_t &poo
 }
 
 ge::Status CheckTensorIndicesContinuous(const std::vector<uint64_t> &tensor_indices) {
-  if (tensor_indices.empty()) {
-    return ge::SUCCESS;
+  for (size_t i = 1U; i < tensor_indices.size(); ++i) {
+    LLM_CHK_BOOL_RET_STATUS((tensor_indices[i - 1U] < std::numeric_limits<uint64_t>::max()) &&
+                                (tensor_indices[i] == tensor_indices[i - 1U] + 1U),
+                            ge::LLM_PARAM_INVALID,
+                            "tensor_indices is not continuous and ascending, index=%zu, prev=%lu, curr=%lu, "
+                            "expected curr == prev + 1",
+                            i, tensor_indices[i - 1U], tensor_indices[i]);
   }
-  std::set<uint64_t> unique_elements(tensor_indices.begin(), tensor_indices.end());
-  LLM_CHK_BOOL_RET_STATUS(unique_elements.size() == tensor_indices.size(), ge::LLM_PARAM_INVALID,
-                          "tensor_indices is not continuous");
-  const uint64_t min_element = *std::min_element(unique_elements.begin(), unique_elements.end());
-  const uint64_t max_element = *std::max_element(unique_elements.begin(), unique_elements.end());
-  LLM_CHK_BOOL_RET_STATUS((max_element - min_element + 1) == unique_elements.size(), ge::LLM_PARAM_INVALID,
-                          "tensor_indices is not continuous");
   return ge::SUCCESS;
 }
 
