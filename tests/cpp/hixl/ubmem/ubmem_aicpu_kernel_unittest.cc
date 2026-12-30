@@ -218,6 +218,61 @@ class UbMemAicpuKernelUTest : public ::testing::Test {
     (void)TransferContextManager::Instance().Delete(kTransferCtxKey);
   }
 };
+
+TEST_F(UbMemAicpuKernelUTest, BatchWriteEmitsNotifyRecordWhenOnlyOneSlotRemainsForFailedSdma) {
+  constexpr uint32_t kSmallDepth = 129U;
+  g_rtsq_depth = kSmallDepth;
+  g_consume_on_publish = false;
+  g_advance_head_on_query = false;
+
+  // Occupy 127 of the 128 usable ring slots, leaving exactly 1 slot free.
+  std::vector<UbMemAicpuTransferDesc> fill_descs(127U, UbMemAicpuTransferDesc{0x1000U, 0x2000U, 1U});
+  auto fill_param =
+      MakeParam(fill_descs.data(), static_cast<uint32_t>(fill_descs.size()), UbMemAicpuTransferDirection::kWrite);
+  fill_param.timeout_ms = 1000U;
+  ASSERT_EQ(HixlUbMemBatchWrite(&fill_param), 0U);
+  ASSERT_EQ(g_rtsq_tail, 127U);
+
+  g_sdma_tasks.clear();
+  g_notify_tasks.clear();
+  std::vector<UbMemAicpuTransferDesc> fail_descs(2U, UbMemAicpuTransferDesc{0x3000U, 0x4000U, 1U});
+  auto fail_param =
+      MakeParam(fail_descs.data(), static_cast<uint32_t>(fail_descs.size()), UbMemAicpuTransferDirection::kWrite);
+  fail_param.emit_notify_record = 1U;
+  fail_param.notify_id = kNotifyId;
+  fail_param.timeout_ms = 1000U;
+  fail_param.rtsq_task_id = kInitialTaskId + 127U;
+
+  // SDMA batch needs 2 slots and fails, but the 1 remaining slot must still publish NotifyRecord.
+  EXPECT_EQ(HixlUbMemBatchWrite(&fail_param), 1U);
+  EXPECT_TRUE(g_sdma_tasks.empty());
+  ASSERT_EQ(g_notify_tasks.size(), 1U);
+  EXPECT_EQ(g_notify_tasks[0U].notify_id, kNotifyId);
+}
+
+TEST_F(UbMemAicpuKernelUTest, BatchWriteDropsUnpublishedSdmaAfterCapacityRefreshCqeError) {
+  constexpr uint64_t kMaxSdmaLength = std::numeric_limits<uint32_t>::max();
+  g_rtsq_depth = 129U;
+  g_consume_on_publish = false;
+  g_advance_head_on_query = true;
+  g_cq_inject_error_at_recv = 1U;
+  g_cq_error_type = 0x1U;
+
+  // 128 max-size chunks fill the first publish batch; the trailing 16-byte chunk stays in the
+  // second batch and fails to publish when capacity refresh observes an abnormal logic CQE.
+  UbMemAicpuTransferDesc desc{0x1000U, 0x2000U, kMaxSdmaLength * 128U + 16U};
+  auto param = MakeParam(&desc, 1U, UbMemAicpuTransferDirection::kWrite);
+  param.emit_notify_record = 1U;
+  param.notify_id = kNotifyId;
+  param.timeout_ms = 1000U;
+
+  EXPECT_EQ(HixlUbMemBatchWrite(&param), 1U);
+  // Only the initial 128 SDMA SQEs were published; the aborted 129th chunk must not piggyback on NotifyRecord.
+  ASSERT_EQ(g_sdma_tasks.size(), 128U);
+  ASSERT_EQ(g_notify_tasks.size(), 1U);
+  EXPECT_EQ(g_notify_tasks[0U].notify_id, kNotifyId);
+  EXPECT_EQ(g_config_count, 2U);
+}
 }  // namespace
 }  // namespace hixl
 

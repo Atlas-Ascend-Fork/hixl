@@ -98,6 +98,9 @@ uint32_t UbMemStarsSdma::Submit(const UbMemAicpuKernelParam &param, const UbMemA
   // control-stream WaitAndResetNotify is not stuck until its default timeout.
   bool notify_ok = true;
   if (param.emit_notify_record != 0U) {
+    if (!sdma_ok) {
+      batch.count = 0U;
+    }
     notify_ok = EmitNotifyRecord(param.notify_id, state, batch, deadline);
   }
   return (sdma_ok && notify_ok) ? kSuccess : kFailed;
