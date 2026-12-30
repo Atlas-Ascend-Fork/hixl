@@ -38,6 +38,9 @@ set(HIXL_TEST_FILES
         cs/host_roce/host_roce_flush_unittest.cc
         cs/host_roce/host_roce_qos_unittest.cc
         cs/test_hixl_cs_server.cc
+        cs/test_hixl_cs_server_mem.cc
+        cs/test_hixl_cs_server_connect.cc
+        cs/test_hixl_cs_server_config.cc
         cs/test_hixl_cs_server_tls.cc
         cs/hixl_cs_server_handshake_unittest.cc
         cs/hixl_cs_cleanup_unittest.cc
@@ -56,6 +59,9 @@ set(HIXL_TEST_FILES
         cs/hixl_cs_client/hixl_cs_client_ub_protocol_unittest.cc
         cs/hixl_cs_client/hixl_cs_client_ub_failure_unittest.cc
         cs/transfer_pool_unittest.cc
+        cs/transfer_pool_exception_unittest.cc
+        cs/transfer_pool_kernel_args_unittest.cc
+        cs/transfer_pool_concurrency_unittest.cc
         cs/host_register_proxy_unittest.cc
         cs/msg_receiver_unittest.cc
         engine/hixl_server_unittest.cc
@@ -68,6 +74,10 @@ set(HIXL_TEST_FILES
         engine/hixl_utils_unittest.cc
         engine/hixl_named_engine_unittest.cc
         engine/hixl_options_unittest.cc
+        engine/hixl_options_ubmem_unittest.cc
+        engine/hixl_options_comm_resource_unittest.cc
+        engine/hixl_options_validation_unittest.cc
+        engine/hixl_options_tls_connect_unittest.cc
         engine/client_transport_config_helper_unittest.cc
         engine/client_transport_factory_unittest.cc
         engine/endpoint_matcher_route_plans_unittest.cc
