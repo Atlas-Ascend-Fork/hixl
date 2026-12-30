@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include "common/scope_guard.h"
 #include "depends/ctrl_msg_test_helper.h"
@@ -219,5 +220,96 @@ TEST_F(CommChannelFinalizeUnitTest, StopHeartbeatSerializesWithInFlightSendHeart
   EXPECT_EQ(late_calls, 0);
 }
 
+class PrepareFailureHcclApiStub final : public llm::HcclApiStub {
+ public:
+  HcclResult HcclCommInitClusterInfoMem(const char *cluster, uint32_t rank, HcclCommConfig *config,
+                                        HcclComm *comm) override {
+    (void)cluster;
+    (void)rank;
+    (void)config;
+    *comm = reinterpret_cast<HcclComm>(0x1);
+    return HCCL_SUCCESS;
+  }
+
+  HcclResult HcclCommBindMem(HcclComm comm, void *mem_handle) override {
+    (void)comm;
+    bound_handles.push_back(mem_handle);
+    return HCCL_SUCCESS;
+  }
+
+  HcclResult HcclCommPrepare(HcclComm comm, HcclPrepareConfig *prepare_config, int32_t timeout) override {
+    (void)comm;
+    (void)prepare_config;
+    (void)timeout;
+    return HCCL_E_TIMEOUT;
+  }
+
+  HcclResult HcclCommUnbindMem(HcclComm comm, void *mem_handle) override {
+    unbind_comms.push_back(comm);
+    unbound_handles.push_back(mem_handle);
+    return comm == nullptr ? HCCL_E_PARA : HCCL_SUCCESS;
+  }
+
+  HcclResult HcclCommDestroy(HcclComm comm) override {
+    destroy_comms.push_back(comm);
+    return comm == nullptr ? HCCL_E_PARA : HCCL_SUCCESS;
+  }
+
+  std::vector<void *> bound_handles;
+  std::vector<HcclComm> unbind_comms;
+  std::vector<void *> unbound_handles;
+  std::vector<HcclComm> destroy_comms;
+};
+
+TEST_F(CommChannelFinalizeUnitTest, InitializeFailureClearsCommAndSubsequentFinalizeSkipsHcclTeardown) {
+  ChannelInfo channel_info{};
+  channel_info.channel_type = ChannelType::kClient;
+  channel_info.channel_id = "comm_channel_init_fail_test";
+  channel_info.rank_table = "{}";
+  channel_info.timeout_sec = 1;
+  auto channel = std::make_shared<CommChannel>(channel_info);
+  const auto handle1 = reinterpret_cast<MemHandle>(0x10);
+  const auto handle2 = reinterpret_cast<MemHandle>(0x20);
+  channel->channel_info_.registered_mems.emplace(handle1, nullptr);
+  channel->channel_info_.registered_mems.emplace(handle2, nullptr);
+
+  auto hccl_stub = std::make_unique<PrepareFailureHcclApiStub>();
+  auto *hccl_stub_ptr = hccl_stub.get();
+  llm::HcclApiStub::SetStub(std::move(hccl_stub));
+
+  EXPECT_EQ(channel->Initialize(), TIMEOUT);
+  EXPECT_EQ(channel->channel_info_.comm, nullptr);
+  EXPECT_EQ(hccl_stub_ptr->bound_handles.size(), 2U);
+  EXPECT_EQ(hccl_stub_ptr->unbound_handles.size(), 2U);
+  EXPECT_EQ(hccl_stub_ptr->destroy_comms.size(), 1U);
+
+  // Finalize after a failed Initialize must not unbind or destroy the already-destroyed comm.
+  EXPECT_EQ(channel->Finalize(), SUCCESS);
+  EXPECT_EQ(hccl_stub_ptr->unbound_handles.size(), 2U);
+  EXPECT_EQ(hccl_stub_ptr->destroy_comms.size(), 1U);
+}
+
+TEST_F(CommChannelFinalizeUnitTest, FinalizeSkipsUnbindWhenCommIsAlreadyNull) {
+  ChannelInfo channel_info{};
+  channel_info.channel_type = ChannelType::kClient;
+  channel_info.channel_id = "comm_channel_repeat_finalize_test";
+  auto channel = std::make_shared<CommChannel>(channel_info);
+  channel->channel_info_.comm = reinterpret_cast<HcclComm>(0x1);
+  channel->channel_info_.registered_mems.emplace(reinterpret_cast<MemHandle>(0x2), nullptr);
+
+  auto hccl_stub = std::make_unique<PrepareFailureHcclApiStub>();
+  auto *hccl_stub_ptr = hccl_stub.get();
+  llm::HcclApiStub::SetStub(std::move(hccl_stub));
+
+  EXPECT_EQ(channel->Finalize(), SUCCESS);
+  EXPECT_EQ(hccl_stub_ptr->unbind_comms.size(), 1U);
+  EXPECT_EQ(hccl_stub_ptr->destroy_comms.size(), 1U);
+  EXPECT_EQ(channel->channel_info_.comm, nullptr);
+
+  // Second Finalize must skip HCCL teardown instead of calling DlHcclCommUnbindMem(nullptr, handle).
+  EXPECT_EQ(channel->Finalize(), SUCCESS);
+  EXPECT_EQ(hccl_stub_ptr->unbind_comms.size(), 1U);
+  EXPECT_EQ(hccl_stub_ptr->destroy_comms.size(), 1U);
+}
 }  // namespace
 }  // namespace adxl

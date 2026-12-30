@@ -56,6 +56,7 @@ Status CommChannel::Initialize() {
                             (void)llm::CommAdapter::GetInstance().DlHcclCommUnbindMem(channel_info_.comm, bind_handle);
                           }
                           (void)llm::CommAdapter::GetInstance().DlHcclCommDestroy(channel_info_.comm);
+                          channel_info_.comm = nullptr;
                         }));
   ADXL_CHK_STATUS_RET(BindRegisteredMemory(bind_handles), "Failed to bind registered memory");
   ADXL_CHK_STATUS_RET(PrepareHcclComm(hccl_start), "Failed to prepare hccl comm");
@@ -190,17 +191,18 @@ void CommChannel::AbortActiveSlotStreamForDisconnect() const {
 }
 
 Status CommChannel::TeardownHcclComm() {
+  if (channel_info_.comm == nullptr) {
+    return SUCCESS;
+  }
   auto ret = SUCCESS;
   for (const auto &reg_handle_it : channel_info_.registered_mems) {
     auto reg_handle = reg_handle_it.first;
     auto hccl_ret = llm::CommAdapter::GetInstance().DlHcclCommUnbindMem(channel_info_.comm, reg_handle);
     ret = hccl_ret != HcclResult::HCCL_SUCCESS ? FAILED : ret;
   }
-  if (channel_info_.comm != nullptr) {
-    auto hccl_ret = llm::CommAdapter::GetInstance().DlHcclCommDestroy(channel_info_.comm);
-    channel_info_.comm = nullptr;
-    ret = hccl_ret != HcclResult::HCCL_SUCCESS ? FAILED : ret;
-  }
+  auto hccl_ret = llm::CommAdapter::GetInstance().DlHcclCommDestroy(channel_info_.comm);
+  channel_info_.comm = nullptr;
+  ret = hccl_ret != HcclResult::HCCL_SUCCESS ? FAILED : ret;
   return ret;
 }
 
