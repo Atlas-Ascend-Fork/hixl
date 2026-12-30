@@ -8,10 +8,14 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <memory>
 
+#include "acl/acl.h"
 #include "adxl/transfer_slot_pool.h"
+#include "depends/ascendcl/src/ascendcl_stub.h"
 #include "depends/llm_datadist/src/data_cache_engine_test_helper.h"
 
 namespace adxl {
@@ -45,6 +49,32 @@ class TransferSlotInitFailMock : public llm::AutoCommResRuntimeMock {
   int destroy_context_count_ = 0;
   uint32_t init_slot_attempt_count_ = 0U;
   uint32_t fail_set_stream_failure_mode_on_attempt = 0U;
+};
+
+class DevConstOneMemcpyFailMock : public llm::AutoCommResRuntimeMock {
+ public:
+  aclError aclrtMalloc(void **devPtr, size_t size, aclrtMemMallocPolicy policy) override {
+    ++malloc_count_;
+    return llm::AclRuntimeStub::aclrtMalloc(devPtr, size, policy);
+  }
+
+  aclError aclrtFree(void *devPtr) override {
+    ++free_count_;
+    return llm::AclRuntimeStub::aclrtFree(devPtr);
+  }
+
+  aclError aclrtMemcpy(void *dst, size_t dest_max, const void *src, size_t count, aclrtMemcpyKind kind) override {
+    ++memcpy_attempt_count_;
+    if (fail_memcpy_on_attempt != 0U && memcpy_attempt_count_ == fail_memcpy_on_attempt) {
+      return ACL_ERROR_RT_INTERNAL_ERROR;
+    }
+    return llm::AclRuntimeStub::aclrtMemcpy(dst, dest_max, src, count, kind);
+  }
+
+  int malloc_count_ = 0;
+  int free_count_ = 0;
+  uint32_t memcpy_attempt_count_ = 0U;
+  uint32_t fail_memcpy_on_attempt = 0U;
 };
 }  // namespace
 
@@ -157,6 +187,29 @@ TEST_F(TransferSlotPoolUTest, AbortReinitFailureReturnsSlotToPool) {
   EXPECT_EQ(handle.slot_index, again.slot_index);
   pool.Release(again);
   pool.Finalize();
+}
+
+TEST_F(TransferSlotPoolUTest, InitializeMemcpyFailureFreesDevConstOneAndAllowsCleanRetry) {
+  auto mock = std::make_shared<DevConstOneMemcpyFailMock>();
+  mock->fail_memcpy_on_attempt = 1U;
+  llm::AclRuntimeStub::SetInstance(mock);
+
+  TransferSlotPool pool(kUtDeviceId, kMaxSlots);
+  EXPECT_NE(pool.Initialize(), SUCCESS);
+  EXPECT_EQ(mock->malloc_count_, 1);
+  EXPECT_EQ(mock->free_count_, 1);
+
+  mock->fail_memcpy_on_attempt = 0U;
+  ASSERT_EQ(pool.Initialize(), SUCCESS);
+  EXPECT_EQ(mock->malloc_count_, 2);
+
+  SlotHandle handle{};
+  ASSERT_EQ(pool.Acquire(&handle), SUCCESS);
+  ASSERT_NE(handle.dev_const_one, nullptr);
+  EXPECT_EQ(*static_cast<const uint64_t *>(handle.dev_const_one), 1ULL);
+  pool.Release(handle);
+  pool.Finalize();
+  EXPECT_EQ(mock->free_count_, 2);
 }
 
 }  // namespace adxl

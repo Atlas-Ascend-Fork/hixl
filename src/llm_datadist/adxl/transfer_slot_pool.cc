@@ -13,6 +13,7 @@
 #include "acl/acl.h"
 #include "adxl_checker.h"
 #include "common/hixl_utils.h"
+#include "common/llm_scope_guard.h"
 
 namespace adxl {
 namespace {
@@ -217,10 +218,19 @@ Status TransferSlotPool::EnsureDevConstOneLocked() {
   if (dev_const_one_ != nullptr) {
     return SUCCESS;
   }
-  ADXL_CHK_ACL_RET(aclrtMalloc(&dev_const_one_, sizeof(uint64_t), ACL_MEM_MALLOC_NORMAL_ONLY));
+  void *dev_mem = nullptr;
+  ADXL_CHK_ACL_RET(aclrtMalloc(&dev_mem, sizeof(uint64_t), ACL_MEM_MALLOC_NORMAL_ONLY));
+  LLM_DISMISSABLE_GUARD(free_dev_mem, ([this, dev_mem]() {
+                          const aclError free_ret = aclrtFree(dev_mem);
+                          if (free_ret != ACL_SUCCESS) {
+                            LLMLOGE(FAILED, "Failed to free dev_const_one %p on device %d, ret:%d.", dev_mem,
+                                    device_id_, free_ret);
+                          }
+                        }));
   constexpr uint64_t host_one = kDevConstOneValue;
-  ADXL_CHK_ACL_RET(
-      aclrtMemcpy(dev_const_one_, sizeof(uint64_t), &host_one, sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE));
+  ADXL_CHK_ACL_RET(aclrtMemcpy(dev_mem, sizeof(uint64_t), &host_one, sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE));
+  LLM_DISMISS_GUARD(free_dev_mem);
+  dev_const_one_ = dev_mem;
   LLMLOGI("Transfer slot pool dev_const_one initialized at %p on device %d.", dev_const_one_, device_id_);
   return SUCCESS;
 }
