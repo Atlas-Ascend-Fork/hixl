@@ -20,13 +20,16 @@
 #include <cstdint>
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <utility>
 #include <numeric>
 #include <cstring>
 #include <iostream>
 #include <gtest/gtest.h>
+#include "acl/acl.h"
 #include "data_transfer/d2h_data_transfer_job.h"
 #include "llm_datadist_v2.h"
+#include "transfer_engine/comm_transfer_engine.h"
 #define private public
 #undef private
 #include "utils/task_batcher.h"
@@ -569,6 +572,56 @@ TEST_F(DataCacheEngineTest, LoadFromBufferOverflowNumCacheIndices) {
   header->num_caches = 0;
   header->num_cache_indices = UINT64_MAX;
   EXPECT_EQ(cache_table.LoadFromBuffer(buffer.data(), buffer.size()), ge::LLM_PARAM_INVALID);
+}
+
+TEST_F(DataCacheEngineTest, InitFailureFinalizesManagersBeforeDestroyingAclContext) {
+  class InitRollbackOrderMock : public DataCacheEngineRuntimeMock {
+   public:
+    aclError aclrtCreateStreamWithConfig(aclrtStream *, uint32_t, uint32_t) override {
+      return ACL_ERROR_RT_INTERNAL_ERROR;
+    }
+    aclError aclrtFree(void *devPtr) override {
+      ++free_calls;
+      if (destroy_context_called || reset_device_called) {
+        free_after_destroy_or_reset = true;
+      }
+      return DataCacheEngineRuntimeMock::aclrtFree(devPtr);
+    }
+    aclError aclrtDestroyContext(aclrtContext context) override {
+      destroy_context_called = true;
+      return DataCacheEngineRuntimeMock::aclrtDestroyContext(context);
+    }
+    aclError aclrtResetDevice(int32_t deviceId) override {
+      reset_device_called = true;
+      return DataCacheEngineRuntimeMock::aclrtResetDevice(deviceId);
+    }
+
+    size_t free_calls{0U};
+    bool destroy_context_called{false};
+    bool reset_device_called{false};
+    bool free_after_destroy_or_reset{false};
+  };
+
+  auto mock = std::make_shared<InitRollbackOrderMock>();
+  llm::AclRuntimeStub::SetInstance(mock);
+  llm::CommAdapter::GetInstance().Finalize();
+
+  llm::LLMDataDistV2 llm_data_dist(1);
+  std::map<ge::AscendString, ge::AscendString> options{{llm::LLM_OPTION_ROLE, llm::kDecoder},
+                                                       {ge::OPTION_EXEC_DEVICE_ID, "0"},
+                                                       {llm::LLM_OPTION_SYNC_KV_CACHE_WAIT_TIME, "600000"},
+                                                       {llm::LLM_OPTION_MEM_POOL_CONFIG, "{\"memory_size\": 262144}"}};
+  EXPECT_NE(llm_data_dist.LLMDataDistInitialize(options), ge::SUCCESS);
+  EXPECT_GT(mock->free_calls, 0U);
+  EXPECT_TRUE(mock->destroy_context_called);
+  EXPECT_TRUE(mock->reset_device_called);
+  EXPECT_FALSE(mock->free_after_destroy_or_reset);
+  EXPECT_EQ(llm_data_dist.device_id_, -1);
+  EXPECT_EQ(llm_data_dist.aclrt_context_, nullptr);
+  auto *comm_engine = dynamic_cast<llm::CommTransferEngine *>(llm_data_dist.transfer_engine_.get());
+  ASSERT_NE(comm_engine, nullptr);
+  ASSERT_NE(comm_engine->llm_link_mgr_, nullptr);
+  EXPECT_FALSE(comm_engine->llm_link_mgr_->running_.load());
 }
 
 }  // namespace llm

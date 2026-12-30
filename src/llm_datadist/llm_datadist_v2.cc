@@ -34,16 +34,23 @@ ge::Status LLMDataDistV2::DoInnerInitialize(int32_t device_id, bool remote_cache
   LLM_CHK_ACL_RET(aclrtSetDevice(device_id));
   hixl::TemporaryRtContext with_context(nullptr);
   device_id_ = device_id;
-  LLM_DISMISSABLE_GUARD(fail_guard, ([this]() {
-                          if (aclrt_context_ != nullptr) {
-                            (void)aclrtDestroyContext(aclrt_context_);
-                            aclrt_context_ = nullptr;
-                          }
-                          (void)aclrtResetDevice(device_id_);
+  bool transfer_engine_inited = false;
+  LLM_DISMISSABLE_GUARD(fail_guard, ([this, &transfer_engine_inited]() {
                           comm_entity_manager_->Finalize();
                           comm_mem_manager_->Finalize();
                           data_cache_engine_->Finalize();
                           GlobalMemManager::GetInstance().Finalize(transfer_engine_.get());
+                          if (transfer_engine_inited) {
+                            transfer_engine_->Finalize();
+                          }
+                          if (aclrt_context_ != nullptr) {
+                            (void)aclrtDestroyContext(aclrt_context_);
+                            aclrt_context_ = nullptr;
+                          }
+                          if (device_id_ != -1) {
+                            (void)aclrtResetDevice(device_id_);
+                            device_id_ = -1;
+                          }
                         }));
   LLM_CHK_ACL_RET(aclrtCreateContext(&aclrt_context_, device_id));
   LLMEVENT("Switch new aclrt ctx:%p, device_id:%d", aclrt_context_, device_id_);
@@ -51,6 +58,7 @@ ge::Status LLMDataDistV2::DoInnerInitialize(int32_t device_id, bool remote_cache
                      "GlobalMemManager initialize failed.");
   LLM_CHK_STATUS_RET(comm_mem_manager_->Initialize(transfer_engine_.get()), "CommMemManager initialize failed.");
   LLM_CHK_STATUS_RET(transfer_engine_->Initialize(options), "Transfer engine initialize failed.");
+  transfer_engine_inited = true;
   LLM_CHK_STATUS_RET(data_cache_engine_->Initialize(options), "DataCacheEngine initialize failed.");
   LLM_CHK_STATUS_RET(comm_entity_manager_->Initialize(!remote_cache_accessible, transfer_engine_.get()),
                      "CommEntityManager initialize failed.");
