@@ -70,13 +70,20 @@ bool operator<(const ForeignShareHandleKey &lhs, const ForeignShareHandleKey &rh
 std::mutex g_allocation_mutex;
 std::unordered_map<uintptr_t, AllocationRecord> g_allocations;
 
-// Process-wide cache of foreign block share handles. A cached handle is not a keep-alive reference:
-// HIXL never releases an exported share handle explicitly, and the handle stays valid as long as the
-// backing physical memory is alive. Physical memory lifetime is owned by the per-registration PA
-// handle retain/free refcount of every caller. Entries are intentionally not removed when a
-// registration deregisters: the process exported this block once, so later registrations must reuse
-// the same handle instead of exporting again. Guarded by g_allocation_mutex.
-std::map<ForeignShareHandleKey, aclrtMemFabricHandle> g_foreign_share_handles;
+// Process-wide cache of foreign block share handles, keyed by resolved block address/length.
+// Stores the PA handle, exported share handle bytes, and the count of active registrations currently
+// holding this block (active_refs). While active_refs > 0 the physical block is guaranteed live and
+// the cached share handle is reused without re-exporting. When active_refs drops to 0 the entry is
+// retained so a same-PA live re-registration can fall back to the cached handle if ACL rejects a
+// second export, while a freed-and-reused VA attempts a fresh ACL export first. Guarded by
+// g_allocation_mutex.
+struct ForeignShareHandleEntry {
+  aclrtDrvMemHandle pa_handle = nullptr;
+  aclrtMemFabricHandle share_handle{};
+  uint32_t active_refs = 0U;
+};
+
+std::map<ForeignShareHandleKey, ForeignShareHandleEntry> g_foreign_share_handles;
 
 // Exported range identity: the same triple that pairs an import with its unimport.
 struct ExportedRangeKey {
@@ -280,28 +287,38 @@ Status UbMemAllocator::ExportToShareableHandle(uintptr_t va_addr, aclrtMemFabric
   return SUCCESS;
 }
 
-Status UbMemAllocator::GetOrExportForeignShareHandle(uintptr_t block_addr, size_t block_len,
-                                                     aclrtDrvMemHandle pa_handle, aclrtMemFabricHandle &share_handle) {
+Status UbMemAllocator::ExportAndRecordForeignRange(aclrtDrvMemHandle pa_handle, ShareHandleInfo &info) {
   std::lock_guard<std::mutex> lock(g_allocation_mutex);
-  const ForeignShareHandleKey key{block_addr, block_len};
-  bool found = false;
-  if (g_exported_ranges.count(ExportedRangeKey{block_addr, block_len, {}}) == 0U) {
-    const auto cached = g_foreign_share_handles.find(key);
-    if (cached != g_foreign_share_handles.end()) {
-      share_handle = cached->second;
-      found = true;
-    }
-  }
-  if (found) {
+  const ForeignShareHandleKey key{info.va_addr, info.len};
+  const auto it = g_foreign_share_handles.find(key);
+  if (it != g_foreign_share_handles.end() && it->second.active_refs > 0U) {
+    info.share_handle = it->second.share_handle;
+    ++it->second.active_refs;
+    ++g_exported_ranges[MakeExportedRangeKey(info)];
     return SUCCESS;
   }
-  HIXL_CHK_ACL_RET(aclrtMemExportToShareableHandleV2(pa_handle, ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION,
-                                                     ACL_MEM_SHARE_HANDLE_TYPE_FABRIC, &share_handle),
-                   "Export foreign fabric share handle failed, block_addr:%lu, block_len:%zu bytes.", block_addr,
-                   block_len);
-  // Only a successful export is cached. A failed export leaves no entry so a later retry can export
-  // again. The cache stores the handle bytes only and holds no PA reference.
-  g_foreign_share_handles.emplace(key, share_handle);
+  const aclError ret = aclrtMemExportToShareableHandleV2(pa_handle, ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION,
+                                                         ACL_MEM_SHARE_HANDLE_TYPE_FABRIC, &info.share_handle);
+  if (ret != ACL_SUCCESS) {
+    if (it != g_foreign_share_handles.end() && it->second.pa_handle != nullptr && it->second.pa_handle == pa_handle) {
+      HIXL_LOGW(
+          "Re-export foreign fabric share handle failed with ret=%d for same live PA handle; reusing cached share "
+          "handle, block_addr:%lu, block_len:%zu bytes.",
+          static_cast<int32_t>(ret), info.va_addr, info.len);
+      info.share_handle = it->second.share_handle;
+      ++it->second.active_refs;
+      ++g_exported_ranges[MakeExportedRangeKey(info)];
+      return SUCCESS;
+    }
+    if (it != g_foreign_share_handles.end()) {
+      g_foreign_share_handles.erase(it);
+    }
+    HIXL_CHK_ACL_RET(ret, "Export foreign fabric share handle failed, block_addr:%lu, block_len:%zu bytes.",
+                     info.va_addr, info.len);
+  }
+  // Only a successful export is cached. The cache stores handle metadata only and holds no PA reference.
+  g_foreign_share_handles[key] = ForeignShareHandleEntry{pa_handle, info.share_handle, 1U};
+  ++g_exported_ranges[MakeExportedRangeKey(info)];
   return SUCCESS;
 }
 
@@ -320,12 +337,13 @@ void UbMemAllocator::ReleaseExportedRange(const ShareHandleInfo &info) {
     --it->second;
   }
   if (it->second == 0U) {
-    // The last registration for this physical block is gone; the backing memory may be freed and
-    // later reused at the same address. Drop the cached share handle so the next registration
-    // exports a fresh handle instead of returning one tied to freed memory.
-    const ForeignShareHandleKey foreign_key{it->first.va_addr, it->first.len};
     g_exported_ranges.erase(it);
-    g_foreign_share_handles.erase(foreign_key);
+  }
+  if (info.is_retained) {
+    const auto foreign_it = g_foreign_share_handles.find(ForeignShareHandleKey{info.va_addr, info.len});
+    if (foreign_it != g_foreign_share_handles.end() && foreign_it->second.active_refs > 0U) {
+      --foreign_it->second.active_refs;
+    }
   }
 }
 

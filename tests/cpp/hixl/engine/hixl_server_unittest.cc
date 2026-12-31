@@ -10,9 +10,15 @@
 
 #include <gtest/gtest.h>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <future>
 #include <limits>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -22,10 +28,13 @@
 
 #define private public
 #include "engine/session/hixl_server.h"
+#include "cs/hixl_cs_server.h"
 #undef private
 #include "hixl/hixl_types.h"
 #include "common/hixl_inner_types.h"
 #include "common/ctrl_msg.h"
+#include "common/ctrl_msg_plugin.h"
+#include "common/scope_guard.h"
 #include "engine/endpoint_test_utils.h"
 #include "proxy/hccp_proxy_test_helpers.h"
 
@@ -357,5 +366,92 @@ TEST_F(HixlServerTest, FinalizeClearsHandleWhenDestroyFails) {
   MemHandle next_handle = nullptr;
   EXPECT_EQ(server_.RegisterMem(mem_, MemType::MEM_DEVICE, next_handle), PARAM_INVALID);
   EXPECT_EQ(server_.DeregisterMem(handle), PARAM_INVALID);
+}
+
+namespace {
+constexpr int32_t kTestGetMemInfoMsgType = 1024;
+
+Status SendTestGetMemInfoReq(CtrlMsgPlugin &conn, uint32_t listen_port) {
+  if (conn.Initialize() != SUCCESS || conn.Connect("127.0.0.1", listen_port, 1000) != SUCCESS) {
+    return FAILED;
+  }
+  CtrlMsgHeader header{kMagicNumber, static_cast<uint64_t>(sizeof(CtrlMsgType))};
+  auto req_type = static_cast<CtrlMsgType>(kTestGetMemInfoMsgType);
+  if (conn.Send(&header, sizeof(header), 1000U) != SUCCESS ||
+      conn.Send(&req_type, sizeof(req_type), 1000U) != SUCCESS) {
+    return FAILED;
+  }
+  return SUCCESS;
+}
+
+bool WaitForServerFinalizing(const HixlCSServer *cs_server) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!cs_server->finalizing_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  return cs_server->finalizing_.load(std::memory_order_acquire);
+}
+
+struct HandlerGate {
+  std::promise<void> entered;
+  std::promise<void> allow;
+  std::shared_future<void> allow_future{allow.get_future().share()};
+  std::atomic<bool> released{false};
+  void Release() {
+    if (!released.exchange(true)) {
+      allow.set_value();
+    }
+  }
+};
+}  // namespace
+
+TEST_F(HixlServerTest, FinalizeDoesNotDeadlockWithConcurrentGetMemInfo) {
+  ASSERT_EQ(server_.Initialize(ip_, 0, default_eps, {}, true), SUCCESS);
+  MemHandle handle = nullptr;
+  ASSERT_EQ(server_.RegisterMem(mem_, MemType::MEM_DEVICE, handle), SUCCESS);
+  uint32_t listen_port = 0U;
+  ASSERT_EQ(server_.GetListenPort(listen_port), SUCCESS);
+  ASSERT_GT(listen_port, 0U);
+  auto *cs_server = static_cast<HixlCSServer *>(server_.server_handle_);
+  ASSERT_NE(cs_server, nullptr);
+
+  HandlerGate gate;
+  auto entered_future = gate.entered.get_future();
+  std::atomic<size_t> observed_mem_count{99U};
+  std::atomic<size_t> observed_cs_reg_count{0U};
+  std::future<Status> finalize_future;
+  HIXL_MAKE_GUARD(cleanup_guard, ([&]() {
+                    gate.Release();
+                    if (finalize_future.valid()) {
+                      (void)finalize_future.get();
+                    } else {
+                      (void)server_.Finalize();
+                    }
+                  }));
+
+  auto cb = [&](const CtrlMsgPluginPtr &, const char *, uint64_t, bool &) {
+    gate.entered.set_value();
+    gate.allow_future.wait();
+    {
+      std::lock_guard<std::mutex> reg_lk(cs_server->reg_mutex_);
+      observed_cs_reg_count.store(cs_server->reg_mems_.size(), std::memory_order_release);
+    }
+    observed_mem_count.store(server_.GetRegisteredMemInfo().size(), std::memory_order_release);
+    return SUCCESS;
+  };
+  ASSERT_EQ(server_.RegisterCallbackProcessor(kTestGetMemInfoMsgType, cb), SUCCESS);
+
+  CtrlMsgPlugin client_conn;
+  ASSERT_EQ(SendTestGetMemInfoReq(client_conn, listen_port), SUCCESS);
+  ASSERT_EQ(entered_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+  finalize_future = std::async(std::launch::async, [&]() { return server_.Finalize(); });
+  ASSERT_TRUE(WaitForServerFinalizing(cs_server));
+  gate.Release();
+  ASSERT_EQ(finalize_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  EXPECT_EQ(finalize_future.get(), SUCCESS);
+  EXPECT_EQ(observed_cs_reg_count.load(std::memory_order_acquire), 1U);
+  EXPECT_EQ(observed_mem_count.load(std::memory_order_acquire), 0U);
+  (void)client_conn.Close();
 }
 }  // namespace hixl

@@ -278,20 +278,27 @@ Status ClientManager::PublishNewClient(const std::string &remote_engine, const C
   return SUCCESS;
 }
 
-Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::vector<MemHandleInfo> &mem_info_list,
-                                        int32_t timeout_in_millis, ClientPtr &client_ptr, bool *transfer_use) {
+Status ClientManager::GetOrCreateClientLocked(const ClientConfig &config,
+                                              const std::vector<MemHandleInfo> &mem_info_list,
+                                              int32_t timeout_in_millis, ClientLock &client_lock, ClientPtr &client_ptr,
+                                              bool *transfer_use) {
   bool slot_reserved = false;
+  HIXL_DISMISSABLE_GUARD(unlock_guard, ([&client_lock]() {
+                           if (client_lock.guard.owns_lock()) {
+                             client_lock.guard.unlock();
+                           }
+                         }));
   HIXL_DISMISSABLE_GUARD(slot_guard, ([this, &slot_reserved]() {
                            if (slot_reserved) {
                              ReleaseChannelSlot();
                              slot_reserved = false;
                            }
                          }));
-  ClientLock client_lock;
   const Status admit_status =
       ReserveChannelSlot(config.remote_engine, client_lock, client_ptr, slot_reserved, transfer_use);
   if (admit_status == ALREADY_CONNECTED) {
     HIXL_DISMISS_GUARD(slot_guard);
+    HIXL_DISMISS_GUARD(unlock_guard);
     return ALREADY_CONNECTED;
   }
   HIXL_CHK_STATUS_RET(admit_status, "Failed to make room in the channel pool, remote_engine:%s",
@@ -313,7 +320,14 @@ Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::v
   HIXL_DISMISS_GUARD(fail_guard);
   client_ptr = new_client;
   HIXL_DISMISS_GUARD(slot_guard);
+  HIXL_DISMISS_GUARD(unlock_guard);
   return SUCCESS;
+}
+
+Status ClientManager::GetOrCreateClient(const ClientConfig &config, const std::vector<MemHandleInfo> &mem_info_list,
+                                        int32_t timeout_in_millis, ClientPtr &client_ptr, bool *transfer_use) {
+  ClientLock client_lock;
+  return GetOrCreateClientLocked(config, mem_info_list, timeout_in_millis, client_lock, client_ptr, transfer_use);
 }
 
 ClientPtr ClientManager::GetClient(const std::string &remote_engine) {
@@ -429,6 +443,51 @@ void ClientManager::EraseReqIndexByClient(const ClientPtr &client) {
   }
 }
 
+Status ClientManager::DestroyClientIfMatchLocked(const std::string &remote_engine, const ClientPtr &expected_client,
+                                                 bool *destroyed) {
+  if (destroyed != nullptr) {
+    *destroyed = false;
+  }
+  if (expected_client == nullptr) {
+    return SUCCESS;
+  }
+  {
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    const auto it = clients_.find(remote_engine);
+    if (it == clients_.end() || it->second != expected_client) {
+      return SUCCESS;
+    }
+    clients_.erase(it);
+    HIXL_LOGI("Erase matched client end, remote_engine=%s", remote_engine.c_str());
+  }
+  EraseReqIndexByClient(expected_client);
+  const Status ret = expected_client->Finalize();
+  if (destroyed != nullptr) {
+    *destroyed = true;
+  }
+  if (ret != SUCCESS) {
+    HIXL_LOGE(ret, "Destroy matched client finalize failed, remote_engine=%s, client=%p", remote_engine.c_str(),
+              expected_client.get());
+  } else {
+    HIXL_LOGI("Destroy matched client end, remote_engine=%s, client=%p", remote_engine.c_str(), expected_client.get());
+  }
+  return ret;
+}
+
+Status ClientManager::DestroyClientIfMatch(const std::string &remote_engine, const ClientPtr &expected_client,
+                                           bool *destroyed) {
+  if (destroyed != nullptr) {
+    *destroyed = false;
+  }
+  if (expected_client == nullptr) {
+    return SUCCESS;
+  }
+  ClientLock client_lock;
+  client_lock.owner = GetClientMutex(remote_engine);
+  client_lock.guard = std::unique_lock<std::mutex>(*client_lock.owner);
+  return DestroyClientIfMatchLocked(remote_engine, expected_client, destroyed);
+}
+
 Status ClientManager::DestroyClient(const std::string &remote_engine) {
   auto ret = NOT_CONNECTED;
   ClientPtr client = nullptr;
@@ -520,12 +579,35 @@ Status ClientManager::DeregisterMem(MemHandle mem_handle) {
 
 Status ClientManager::ImportRemoteMD(const ClientConfig &config, const EngineMd &md,
                                      const std::vector<MemHandleInfo> &mem_info_list) {
+  ClientLock client_lock;
   ClientPtr client;
-  const Status ret = GetOrCreateClient(config, mem_info_list, static_cast<int32_t>(config.timeout_ms), client);
+  const Status ret =
+      GetOrCreateClientLocked(config, mem_info_list, static_cast<int32_t>(config.timeout_ms), client_lock, client);
   HIXL_CHK_BOOL_RET_STATUS(ret == SUCCESS || ret == ALREADY_CONNECTED, ret,
                            "Failed to get or create link, remote_engine:%s", config.remote_engine.c_str());
+  // client_lock is held continuously from GetOrCreateClientLocked through ImportRemoteMD and eviction;
+  // still check finalized_ in case ClientManager::Finalize() ran concurrently without ClientLock.
+  {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    HIXL_CHK_BOOL_RET_STATUS(!finalized_, FAILED, "ClientManager has been finalized, remote_engine:%s",
+                             config.remote_engine.c_str());
+    const auto it = clients_.find(config.remote_engine);
+    HIXL_CHK_BOOL_RET_STATUS(it != clients_.end() && it->second == client, NOT_CONNECTED,
+                             "Client was concurrently removed before metadata (md) import, remote_engine:%s",
+                             config.remote_engine.c_str());
+  }
   // A link created here connected for this md and synced the peer's memories as it did.
-  return client->ImportRemoteMD(config.timeout_ms, md, ret == SUCCESS);
+  const Status import_ret = client->ImportRemoteMD(config.timeout_ms, md, ret == SUCCESS);
+  if (import_ret != SUCCESS && !client->IsConnected()) {
+    HIXL_LOGW("Evicting disconnected client after failed metadata (md) rebuild, remote_engine:%s, ret:%u",
+              config.remote_engine.c_str(), static_cast<uint32_t>(import_ret));
+    const Status destroy_ret = DestroyClientIfMatchLocked(config.remote_engine, client, nullptr);
+    if (destroy_ret != SUCCESS) {
+      HIXL_LOGW("Failed to finalize evicted client after metadata (md) rebuild failure, remote_engine:%s, ret:%u",
+                config.remote_engine.c_str(), static_cast<uint32_t>(destroy_ret));
+    }
+  }
+  return import_ret;
 }
 
 void ClientManager::SendHeartbeat() {
@@ -542,7 +624,11 @@ void ClientManager::SendHeartbeat() {
     Status ret = client->CheckAlive();
     if (ret != SUCCESS) {
       HIXL_LOGW("CheckAlive failed for remote_engine:%s, ret:%u", name.c_str(), static_cast<uint32_t>(ret));
-      (void)DestroyClient(name);
+      const Status destroy_ret = DestroyClientIfMatch(name, client);
+      if (destroy_ret != SUCCESS) {
+        HIXL_LOGW("Failed to finalize dead client after heartbeat failure, remote_engine:%s, ret:%u", name.c_str(),
+                  static_cast<uint32_t>(destroy_ret));
+      }
     }
   }
 }

@@ -109,21 +109,36 @@ Status Channel::CompleteClientConnect(const ChannelDesc &channel_desc, const Ctr
 }
 
 Status Channel::Connect(const ChannelDesc &channel_desc, uint32_t timeout_ms, const CtrlMsgPluginPtr &connection) {
+  Status ret = FAILED;
   if (connection == nullptr) {
-    return DoConnect(channel_desc, timeout_ms);
+    ret = DoConnect(channel_desc, timeout_ms);
+  } else {
+    HIXL_CHK_STATUS_RET(EnsureInitialized("Connect"), "[Channel] EnsureInitialized failed, connection=%s",
+                        connection->Desc().c_str());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    if (ctx_.local_endpoint->Capabilities().serialize_connect) {
+      ret = ConnectSerialized(channel_desc, timeout_ms, connection, deadline);
+    } else {
+      const CreateChannelReq create_body =
+          BuildCreateChannelReq(ctx_.local_endpoint->GetEndpoint(), channel_desc, timeout_ms);
+      HIXL_CHK_STATUS_RET(ConnMsgHandler::SendCreateChannelRequest(connection, create_body),
+                          "[Channel] SendCreateChannelRequest failed, connection=%s, timeout=%u ms",
+                          connection->Desc().c_str(), timeout_ms);
+      ret = CompleteClientConnect(channel_desc, connection, deadline, timeout_ms, false);
+    }
   }
-  HIXL_CHK_STATUS_RET(EnsureInitialized("Connect"), "[Channel] EnsureInitialized failed, connection=%s",
-                      connection->Desc().c_str());
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  if (ctx_.local_endpoint->Capabilities().serialize_connect) {
-    return ConnectSerialized(channel_desc, timeout_ms, connection, deadline);
+  if (ret == SUCCESS) {
+    ClearTransferFailureLatch();
   }
-  const CreateChannelReq create_body =
-      BuildCreateChannelReq(ctx_.local_endpoint->GetEndpoint(), channel_desc, timeout_ms);
-  HIXL_CHK_STATUS_RET(ConnMsgHandler::SendCreateChannelRequest(connection, create_body),
-                      "[Channel] SendCreateChannelRequest failed, connection=%s, timeout=%u ms",
-                      connection->Desc().c_str(), timeout_ms);
-  return CompleteClientConnect(channel_desc, connection, deadline, timeout_ms, false);
+  return ret;
+}
+
+Status Channel::Disconnect() {
+  const Status ret = DoDisconnect();
+  if (ret == SUCCESS) {
+    ClearTransferFailureLatch();
+  }
+  return ret;
 }
 
 Status Channel::ConnectSerialized(const ChannelDesc &channel_desc, uint32_t timeout_ms,
@@ -305,6 +320,11 @@ void Channel::LatchTransferFailure(Status ret) {
   transfer_failure_latched_ = true;
   transfer_failure_status_ = ret;
   HIXL_LOGE(ret, "[Channel] Transfer failure latched, status=%u, expect SUCCESS", static_cast<uint32_t>(ret));
+}
+
+void Channel::ClearTransferFailureLatch() {
+  transfer_failure_latched_ = false;
+  transfer_failure_status_ = SUCCESS;
 }
 
 Status Channel::LatchTransferFailureIfNeeded(Status ret) {

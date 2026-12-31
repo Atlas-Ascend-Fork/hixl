@@ -99,6 +99,8 @@ class HixlServer {
 
   void *server_handle_ = nullptr;
   std::vector<EndpointConfig> data_endpoint_config_list_;
+  // Serializes concurrent Finalize() callers without being acquired by message callbacks.
+  std::mutex finalize_mtx_;
   mutable std::mutex mtx_;
   std::map<MemHandle, AddrInfo> handle_to_addr_;
   std::vector<NotifyDesc> notify_messages_;

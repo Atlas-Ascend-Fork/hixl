@@ -153,7 +153,16 @@ class HixlClient {
    */
   bool IsBusy() const;
 
-  // Returns the underlying error as-is. The link stays in the pool and may be disconnected after a failed rebuild.
+  /**
+   * @brief 判断链路是否处于已建链且未销毁状态
+   * @return 已建链且未销毁返回 true，否则返回 false
+   */
+  bool IsConnected() const;
+
+  // Returns the underlying error as-is. Busy (in-flight transfers / lock contention) or address-mismatch validation
+  // failures leave an existing connected link intact. Once rebuild tears down the old link, any Disconnect/Connect
+  // failure leaves the link disconnected (IsConnected() == false) so ClientManager evicts and finalizes it rather
+  // than leaving a zombie in the pool.
   // link_built_for_md is true when the caller built the link for this md; that link synced the peer's memories as
   // it connected.
   Status ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md, bool link_built_for_md = false);
@@ -171,6 +180,9 @@ class HixlClient {
 
   // 只拆传输通道；endpoint 与已注册内存保留。
   Status Disconnect();
+  Status DisconnectLocked();
+  Status ConnectLocked(uint32_t timeout_ms);
+  Status RebuildLinkForMD(uint32_t timeout_ms, const EngineMd &md);
 
   Status SendEndpointInfoReq(const CtrlMsgPluginPtr &connection, CtrlMsgType msg_type, uint32_t timeout_ms) const;
   Status RecvEndpointInfoResp(const CtrlMsgPluginPtr &connection, std::vector<EndpointConfig> &remote_endpoint_list,

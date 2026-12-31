@@ -27,7 +27,6 @@ class HcommChannel : public Channel {
   ~HcommChannel() override = default;
 
   Status Initialize(const ChannelContext &ctx) override;
-  Status Disconnect() override;
   Status Destroy() override;
 
   Status RegMem(const char *mem_tag, const CommMem *mem, MemHandle *mem_handle) override;
@@ -36,6 +35,7 @@ class HcommChannel : public Channel {
 
  protected:
   Status DoConnect(const ChannelDesc &channel_desc, uint32_t timeout_ms) override;
+  Status DoDisconnect() override;
   Endpoint &local_endpoint_;
   // Peer-registered builtin completion flag, resolved by the client from the remote endpoint location.
   CommMem remote_trans_flag_{};

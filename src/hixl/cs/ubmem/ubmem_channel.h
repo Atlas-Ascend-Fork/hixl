@@ -28,7 +28,6 @@ class UbMemChannel : public Channel {
   ~UbMemChannel() override;
 
   Status Initialize(const ChannelContext &ctx) override;
-  Status Disconnect() override;
   Status Destroy() override;
   Status QueryCompleteStatus(void *complete_handle, HixlCompleteStatus *status) override;
   Status RegMem(const char *mem_tag, const CommMem *mem, MemHandle *mem_handle) override;
@@ -37,6 +36,7 @@ class UbMemChannel : public Channel {
 
  protected:
   Status DoConnect(const ChannelDesc &channel_desc, uint32_t timeout_ms) override;
+  Status DoDisconnect() override;
   Status DoBatchTransferSync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                              uint32_t timeout_ms) override;
   Status DoBatchTransferAsync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,

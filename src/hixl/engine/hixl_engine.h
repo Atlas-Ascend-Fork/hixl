@@ -184,9 +184,10 @@ class HixlEngine : public hixl::Engine {
   Status InitServer();
   Status CheckInitialized() const;
   Status ValidateInitializeOptions(const HixlOptions &options, bool &enable_ubmem) const;
-  Status AutoDisconnect(const AscendString &remote_engine, int32_t timeout_in_millis);
+  Status AutoDisconnect(const ClientPtr &client, int32_t timeout_in_millis, bool *disconnected = nullptr);
   // failover 关闭：传输失败即断链销毁 client（现状）；开启：client 保留，由路由层标记 DOWN 并恢复。
-  Status HandleTransferFailure(const AscendString &remote_engine, int32_t timeout_in_millis);
+  Status HandleTransferFailure(const ClientPtr &client, int32_t timeout_in_millis);
+  bool TryDisconnectFailedClient(const ClientPtr &client);
   void BuildClientConfig(const AscendString &remote_engine, ClientConfig &config, int32_t timeout_in_millis,
                          bool is_lazy) const;
   void CopyMemInfoListLocked(std::vector<MemHandleInfo> &mem_info_list) const;

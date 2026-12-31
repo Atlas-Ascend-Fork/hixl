@@ -58,6 +58,8 @@ class ClientManager {
   ClientPtr GetClientForUse(const std::string &remote_engine, bool &transfer_use);
   ClientPtr GetClientByReq(const TransferReq &req);
   Status DestroyClient(const std::string &remote_engine);
+  Status DestroyClientIfMatch(const std::string &remote_engine, const ClientPtr &expected_client,
+                              bool *destroyed = nullptr);
   Status ImportRemoteMD(const ClientConfig &config, const EngineMd &md,
                         const std::vector<MemHandleInfo> &mem_info_list);
   void RegisterTransferReq(const TransferReq &req, const ClientPtr &client, const void *user_data);
@@ -93,6 +95,9 @@ class ClientManager {
   // transfer_use 非空时，把即将交给本次传输的链路占用加一。
   Status ReserveChannelSlot(const std::string &remote_engine, ClientLock &client_lock, ClientPtr &client_ptr,
                             bool &reserved, bool *transfer_use = nullptr);
+  Status GetOrCreateClientLocked(const ClientConfig &config, const std::vector<MemHandleInfo> &mem_info_list,
+                                 int32_t timeout_in_millis, ClientLock &client_lock, ClientPtr &client_ptr,
+                                 bool *transfer_use = nullptr);
   void ReleaseChannelSlot();
   void DestroyIdleClients(const std::vector<std::string> &victims, const std::string &new_remote_engine);
   // 淘汰前再确认一次。占用中的链路留在池里，removed 为 false。
@@ -117,6 +122,8 @@ class ClientManager {
   Status ReportPoolExhausted(const std::string &remote_engine, const ChannelAdmit &admit) const;
   Status FinishEvict(const std::string &remote_engine, const std::vector<std::string> &victims);
   std::shared_ptr<std::mutex> GetClientMutex(const std::string &remote_engine);
+  Status DestroyClientIfMatchLocked(const std::string &remote_engine, const ClientPtr &expected_client,
+                                    bool *destroyed);
   void EraseTransferReqLocked(const TransferReq &req);
   void EraseReqIndexByClient(const ClientPtr &client);
 

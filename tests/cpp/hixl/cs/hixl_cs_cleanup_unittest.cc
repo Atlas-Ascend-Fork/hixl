@@ -58,9 +58,6 @@ class BlockingCleanupChannel : public Channel {
   Status Initialize(const ChannelContext &) override {
     return SUCCESS;
   }
-  Status Disconnect() override {
-    return SUCCESS;
-  }
   Status Destroy() override {
     if (gate_->calls.fetch_add(1U) == 0U) {
       gate_->started.set_value();
@@ -83,6 +80,9 @@ class BlockingCleanupChannel : public Channel {
 
  protected:
   Status DoConnect(const ChannelDesc &, uint32_t) override {
+    return SUCCESS;
+  }
+  Status DoDisconnect() override {
     return SUCCESS;
   }
   Status DoBatchTransferSync(bool, const HixlOneSideOpDesc *, uint32_t, uint32_t) override {

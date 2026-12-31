@@ -101,7 +101,7 @@ Status HixlEngine::InitServer() {
 }
 
 Status HixlEngine::ExportLocalMD(std::string &md, const std::vector<MemHandle> &handles) {
-  HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to export md, engine is not initialized");
+  HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to export metadata (md), engine is not initialized");
   HIXL_CHK_BOOL_RET_STATUS(listen_enabled_, UNSUPPORTED,
                            "[HixlEngine] ExportLocalMD requires a listening engine, local_engine:%s.",
                            local_engine_.c_str());
@@ -109,23 +109,27 @@ Status HixlEngine::ExportLocalMD(std::string &md, const std::vector<MemHandle> &
   const std::string listen_info = (is_ipv6 ? "[" + listen_ip_ + "]" : listen_ip_) + ":" + std::to_string(actual_port_);
   EngineMd engine_md{kEngineMdVersion, local_engine_, listen_info, {}};
   {
-    // The engine lock keeps a concurrent Finalize from destroying the server during the export.
+    // The engine lock keeps a concurrent Finalize from destroying the server or ACL context during the export.
     std::shared_lock<std::shared_mutex> lock(mutex_);
+    HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to export metadata (md), engine is not initialized");
+    auto with_context = aclrt_context_.GetContextGuard();
     const size_t mem_count = handles.empty() ? mem_map_.size() : handles.size();
     HIXL_CHK_BOOL_RET_STATUS(mem_count <= kMaxEngineMdMemCount, PARAM_INVALID,
-                             "[HixlEngine] Failed to export md, memory count:%zu exceeds the limit:%zu, "
+                             "[HixlEngine] Failed to export metadata (md), memory count:%zu exceeds the limit:%zu, "
                              "local_engine:%s.",
                              mem_count, kMaxEngineMdMemCount, local_engine_.c_str());
     HIXL_CHK_STATUS_RET(server_.ExportRemoteMem(handles, engine_md.mem),
                         "[HixlEngine] Failed to export remote mem, local_engine:%s", local_engine_.c_str());
   }
-  HIXL_CHK_STATUS_RET(engine_md.Serialize(md), "[HixlEngine] Failed to serialize engine md, local_engine:%s.",
-                      local_engine_.c_str());
+  HIXL_CHK_STATUS_RET(engine_md.Serialize(md),
+                      "[HixlEngine] Failed to serialize engine metadata (md), local_engine:%s.", local_engine_.c_str());
   HIXL_CHK_BOOL_RET_STATUS(md.size() <= kMaxEngineMdSize, PARAM_INVALID,
-                           "[HixlEngine] md is too large, size:%zu bytes, max:%zu bytes, local_engine:%s.", md.size(),
-                           kMaxEngineMdSize, local_engine_.c_str());
-  HIXL_EVENT("[HixlEngine] export md success, local_engine:%s, listen_info:%s, handles:%zu, md_size:%zu bytes",
-             local_engine_.c_str(), engine_md.listen_info.c_str(), handles.size(), md.size());
+                           "[HixlEngine] metadata (md) is too large, size:%zu bytes, max:%zu bytes, local_engine:%s.",
+                           md.size(), kMaxEngineMdSize, local_engine_.c_str());
+  HIXL_EVENT(
+      "[HixlEngine] export metadata (md) success, local_engine:%s, listen_info:%s, handles:%zu, "
+      "md_size:%zu bytes",
+      local_engine_.c_str(), engine_md.listen_info.c_str(), handles.size(), md.size());
   return SUCCESS;
 }
 
@@ -367,7 +371,7 @@ Status HixlEngine::TransferSync(const AscendString &remote_engine, TransferOp op
               "op_descs size:%zu, timeout:%d ms",
               local_engine_.c_str(), remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(),
               timeout_in_millis);
-    HIXL_CHK_STATUS_RET(HandleTransferFailure(remote_engine.GetString(), connect_timeout),
+    HIXL_CHK_STATUS_RET(HandleTransferFailure(client_ptr, connect_timeout),
                         "[HixlEngine] Failed to disconnect on error, local_engine:%s, remote_engine:%s",
                         local_engine_.c_str(), remote_engine.GetString());
     return ret;
@@ -398,7 +402,7 @@ Status HixlEngine::TransferAsync(const AscendString &remote_engine, TransferOp o
               "[HixlEngine] Failed to TransferAsync, local_engine:%s, remote_engine:%s, "
               "operation:%s, op_descs size:%zu",
               local_engine_.c_str(), remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size());
-    HIXL_CHK_STATUS_RET(HandleTransferFailure(remote_engine, GetConnectTimeoutMs()),
+    HIXL_CHK_STATUS_RET(HandleTransferFailure(client_ptr, GetConnectTimeoutMs()),
                         "[HixlEngine] Failed to disconnect on error, local_engine:%s, remote_engine:%s",
                         local_engine_.c_str(), remote_engine.GetString());
     return trans_status;
@@ -430,7 +434,7 @@ Status HixlEngine::GetTransferStatus(const TransferReq &req, TransferStatus &sta
               "status:%d",
               local_engine_.c_str(), client->GetRemoteEngine().c_str(), req, static_cast<int32_t>(status));
     client_manager_.EraseTransferReq(req);
-    HIXL_CHK_STATUS_RET(HandleTransferFailure(AscendString(client->GetRemoteEngine().c_str()), GetConnectTimeoutMs()),
+    HIXL_CHK_STATUS_RET(HandleTransferFailure(client, GetConnectTimeoutMs()),
                         "[HixlEngine] Failed to disconnect on error, local_engine:%s, remote_engine:%s",
                         local_engine_.c_str(), client->GetRemoteEngine().c_str());
     return ret;
@@ -448,7 +452,7 @@ Status HixlEngine::GetTransferStatus(const GetTransferStatusArgs &args, std::vec
   }
   auto reqs = client_manager_.GetOrderedReqs(0);
   results.reserve(reqs.size());
-  std::unordered_set<std::string> disconnected_engines;
+  std::unordered_set<const HixlClient *> disconnected_clients;
   for (const auto &it : reqs) {
     if (results.size() >= static_cast<size_t>(args.max_query_count)) {
       break;
@@ -457,8 +461,7 @@ Status HixlEngine::GetTransferStatus(const GetTransferStatusArgs &args, std::vec
       client_manager_.EraseTransferReq(it.req);
       continue;
     }
-    const std::string remote_engine = it.client->GetRemoteEngine();
-    if (disconnected_engines.count(remote_engine) != 0U) {
+    if (disconnected_clients.count(it.client.get()) != 0U) {
       client_manager_.EraseTransferReq(it.req);
       results.emplace_back(TransferResult{it.req, it.user_data, TransferStatus::FAILED});
       continue;
@@ -474,10 +477,9 @@ Status HixlEngine::GetTransferStatus(const GetTransferStatusArgs &args, std::vec
       HIXL_LOGE(ret,
                 "[HixlEngine] Failed to get status through client, local_engine:%s, remote_engine:%s, req:%p, "
                 "status:%d",
-                local_engine_.c_str(), remote_engine.c_str(), it.req, static_cast<int32_t>(status));
-      // failover keeps the engine's client, so its remaining requests are still polled instead of being failed.
-      if (!failover_enabled_ && disconnected_engines.insert(remote_engine).second) {
-        (void)AutoDisconnect(AscendString(remote_engine.c_str()), GetConnectTimeoutMs());
+                local_engine_.c_str(), it.client->GetRemoteEngine().c_str(), it.req, static_cast<int32_t>(status));
+      if (TryDisconnectFailedClient(it.client)) {
+        disconnected_clients.insert(it.client.get());
       }
     }
     if (status != TransferStatus::WAITING) {
@@ -623,24 +625,36 @@ Status HixlEngine::AutoConnect(const AscendString &remote_engine, int32_t timeou
   return SUCCESS;
 }
 
-Status HixlEngine::AutoDisconnect(const AscendString &remote_engine, int32_t timeout_in_millis) {
-  if (auto_connect_) {
-    if (client_manager_.GetClient(remote_engine.GetString()) == nullptr) {
-      return SUCCESS;
-    }
-    HIXL_CHK_STATUS_RET(Disconnect(remote_engine, timeout_in_millis),
-                        "[HixlEngine] Failed to disconnect on error, remote_engine:%s, timeout:%d ms",
-                        remote_engine.GetString(), timeout_in_millis);
+Status HixlEngine::AutoDisconnect(const ClientPtr &client, int32_t timeout_in_millis, bool *disconnected) {
+  if (disconnected != nullptr) {
+    *disconnected = false;
   }
+  if (!auto_connect_ || client == nullptr) {
+    return SUCCESS;
+  }
+  auto with_context = aclrt_context_.GetContextGuard();
+  const std::string &remote_engine = client->GetRemoteEngine();
+  HIXL_CHK_STATUS_RET(client_manager_.DestroyClientIfMatch(remote_engine, client, disconnected),
+                      "[HixlEngine] Failed to disconnect on error, remote_engine:%s, timeout:%d ms",
+                      remote_engine.c_str(), timeout_in_millis);
   return SUCCESS;
 }
 
-Status HixlEngine::HandleTransferFailure(const AscendString &remote_engine, int32_t timeout_in_millis) {
+Status HixlEngine::HandleTransferFailure(const ClientPtr &client, int32_t timeout_in_millis) {
   if (!failover_enabled_) {
-    return AutoDisconnect(remote_engine, timeout_in_millis);
+    return AutoDisconnect(client, timeout_in_millis);
   }
   // The route layer already marked the failed route DOWN and re-submitted the data on another route;
   // the client stays so its remaining routes and the recovery loop can continue to serve it.
   return SUCCESS;
+}
+
+bool HixlEngine::TryDisconnectFailedClient(const ClientPtr &client) {
+  if (failover_enabled_) {
+    return false;
+  }
+  bool disconnected = false;
+  (void)AutoDisconnect(client, GetConnectTimeoutMs(), &disconnected);
+  return disconnected || !client->IsConnected();
 }
 }  // namespace hixl

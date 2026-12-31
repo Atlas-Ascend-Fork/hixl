@@ -21,6 +21,8 @@
 #include <utility>
 #include <optional>
 #include <gtest/gtest.h>
+#include "acl/acl.h"
+#include "common/ctrl_msg_plugin.h"
 
 #define private public
 #include "engine/transport/direct_client_transport.h"
@@ -343,36 +345,11 @@ TEST_F(HixlEngineTest, ImportRemoteMDExistingLinkAddressRules) {
   ASSERT_TRUE(link->imported_mem_.has_value());
   EXPECT_EQ(*link->imported_mem_, R"([{"addr":"0x1000","size":4096}])");
 
-  // node-D: live link whose registration predates the md (a stale extra entry the snapshot no
-  // longer has) — rebuilt even when the address matches (connect fails fast on the released port,
-  // so the result must not be PARAM_INVALID); the failed link stays in the pool.
-  CtrlMsgPlugin stale_listener;  // its own backlog: the shared listener only fits two injected links
-  ASSERT_TRUE(StartLoopbackListener(stale_listener));
-  const uint16_t stale_port = RequireFreeLoopbackPort();
-  const std::string stale_addr = "127.0.0.1:" + std::to_string(stale_port);
-  const ClientPtr stale_link = InjectClient(engine, "node-D", &stale_listener, stale_port);
-  ASSERT_NE(stale_link, nullptr);
-  stale_link->local_mem_changed_ = true;
-  EXPECT_NE(engine.ImportRemoteMD(MakeMd("node-D", stale_addr), remote_engine), PARAM_INVALID);
-  EXPECT_FALSE(stale_link->is_finalized_);
-  EXPECT_EQ(engine.client_manager_.GetClient("node-D"), stale_link);
-  EXPECT_EQ(GetListenAddr(engine, "node-D"), stale_addr);
-
   // node-C: no link — the create fails fast on the released port and adopts nothing; the address
   // is registered only after a successful import.
   const std::string new_addr = "127.0.0.1:" + std::to_string(RequireFreeLoopbackPort());
   EXPECT_NE(engine.ImportRemoteMD(MakeMd("node-C", new_addr), remote_engine), PARAM_INVALID);
   EXPECT_FALSE(GetListenAddr(engine, "node-C").has_value());
-
-  // node-E: a dead link (never connected) is no longer pruned before the import; it stays in the
-  // pool and the import reports the address mismatch as-is.
-  const uint16_t dead_port = RequireFreeLoopbackPort();
-  const std::string dead_addr = "127.0.0.1:" + std::to_string(dead_port);
-  const ClientPtr dead_link = InjectClient(engine, "node-E");
-  ASSERT_NE(dead_link, nullptr);
-  EXPECT_EQ(engine.ImportRemoteMD(MakeMd("node-E", dead_addr), remote_engine), PARAM_INVALID);
-  EXPECT_FALSE(dead_link->is_finalized_);
-  EXPECT_EQ(engine.client_manager_.GetClient("node-E"), dead_link);
 
   engine.Finalize();
 }
@@ -425,13 +402,92 @@ TEST_F(HixlEngineTest, ImportRemoteMDFailsWhenTeardownFails) {
 
   const std::string md = MakeMd("node-A", addr, R"([{"addr":"0x2000","size":8192}])");
   std::string remote_engine;
-  // A failed teardown is reported as-is; the link stays in the pool for the transfer path or the
-  // heartbeat to deal with, and the address stays resolvable for a retry.
+  // A failed teardown leaves the link disconnected, so ClientManager evicts and finalizes it
+  // instead of keeping a zombie; the address stays resolvable for a subsequent Connect or retry.
   EXPECT_EQ(engine.ImportRemoteMD(md, remote_engine), FAILED);
   EXPECT_EQ(raw_transport->disconnect_calls, 1U);
-  EXPECT_EQ(engine.client_manager_.GetClient("node-A"), client);
+  EXPECT_EQ(raw_transport->finalize_calls, 1U);
+  EXPECT_TRUE(client->is_finalized_);
+  EXPECT_FALSE(client->IsConnected());
+  EXPECT_EQ(engine.client_manager_.GetClient("node-A"), nullptr);
   EXPECT_EQ(GetListenAddr(engine, "node-A"), addr);
 
+  engine.Finalize();
+}
+
+TEST_F(HixlEngineTest, ImportRemoteMDFailedRebuildEvictsZombieAndAllowsConnectRetry) {
+  std::string listen_ip;
+  ASSERT_EQ(EngineMd::GetLocalHostIp(listen_ip), SUCCESS);
+  constexpr uint32_t kPort = 26322U;
+  const std::string listen =
+      (listen_ip.find(':') == std::string::npos ? listen_ip : "[" + listen_ip + "]") + ":" + std::to_string(kPort);
+  HixlEngine exporter(AscendString("node-R"));
+  CreateAndInitEngine(exporter, NamedListenOptions(listen));
+  HixlEngine peer(AscendString("127.0.0.1"));
+  CreateAndInitEngine(peer, options1);
+
+  CtrlMsgPlugin listener;
+  ASSERT_TRUE(StartLoopbackListener(listener));
+  auto broken_transport = std::make_unique<MockClientTransport>();
+  broken_transport->connect_ret = FAILED;
+  MockClientTransport *raw_transport = broken_transport.get();
+  const ClientPtr old_link = InjectClient(peer, "node-R", &listener, kPort, listen_ip.c_str());
+  ASSERT_NE(old_link, nullptr);
+  old_link->client_transport_ = std::move(broken_transport);
+
+  std::string md;
+  ASSERT_EQ(exporter.ExportLocalMD(md), SUCCESS);
+  std::string remote_engine;
+  EXPECT_EQ(peer.ImportRemoteMD(md, remote_engine), FAILED);
+  EXPECT_EQ(raw_transport->disconnect_calls, 1U);
+  EXPECT_EQ(raw_transport->connect_calls, 1U);
+  EXPECT_EQ(raw_transport->finalize_calls, 1U);
+  EXPECT_TRUE(old_link->is_finalized_);
+  EXPECT_EQ(peer.client_manager_.GetClient("node-R"), nullptr);
+
+  // Zombie was evicted, so subsequent Connect succeeds instead of returning ALREADY_CONNECTED.
+  EXPECT_EQ(peer.Connect(AscendString("node-R"), kTimeOut), SUCCESS);
+  const ClientPtr new_link = peer.client_manager_.GetClient("node-R");
+  ASSERT_NE(new_link, nullptr);
+  EXPECT_NE(new_link, old_link);
+  EXPECT_TRUE(new_link->IsConnected());
+
+  peer.Finalize();
+  exporter.Finalize();
+}
+
+TEST_F(HixlEngineTest, ExportLocalMDRestoresAclContextOnContextlessThread) {
+  HixlEngine engine(AscendString("node-ctx"));
+  CreateAndInitEngine(engine, NamedListenOptions(LocalListen(26323)));
+  int32_t data = 42;
+  MemHandle handle = nullptr;
+  Register(engine, &data, handle);
+  const aclrtContext engine_ctx = engine.aclrt_context_.ctx_;
+  ASSERT_NE(engine_ctx, nullptr);
+
+  ASSERT_EQ(aclrtSetCurrentContext(nullptr), ACL_SUCCESS);
+  const int32_t set_calls_before = acl_stub_->set_current_context_calls_;
+  Status export_ret = FAILED;
+  std::string md;
+  aclrtContext after_ctx = nullptr;
+  std::thread caller([&]() {
+    export_ret = engine.ExportLocalMD(md);
+    (void)aclrtGetCurrentContext(&after_ctx);
+  });
+  caller.join();
+  EXPECT_EQ(export_ret, SUCCESS);
+  EXPECT_FALSE(md.empty());
+  EXPECT_GT(acl_stub_->set_current_context_calls_, set_calls_before);
+  EXPECT_EQ(after_ctx, engine_ctx);
+
+  const auto other_ctx = reinterpret_cast<aclrtContext>(0x1234U);
+  ASSERT_EQ(aclrtSetCurrentContext(other_ctx), ACL_SUCCESS);
+  EXPECT_EQ(engine.ExportLocalMD(md), SUCCESS);
+  aclrtContext restored_ctx = nullptr;
+  ASSERT_EQ(aclrtGetCurrentContext(&restored_ctx), ACL_SUCCESS);
+  EXPECT_EQ(restored_ctx, other_ctx);
+
+  EXPECT_EQ(engine.DeregisterMem(handle), SUCCESS);
   engine.Finalize();
 }
 

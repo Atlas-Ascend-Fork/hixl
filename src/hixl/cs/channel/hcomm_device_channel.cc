@@ -144,10 +144,23 @@ Status HcommDeviceChannel::SetRemoteMemInfo(const CommMem &trans_flag) {
   return EnsureDeviceRemoteFlagInited();
 }
 
-Status HcommDeviceChannel::Disconnect() {
+aclrtContext HcommDeviceChannel::GetTransferPoolContext() const {
+  if (ctx_.device_id < 0) {
+    return nullptr;
+  }
+  auto *pool = TransferPool::GetInstance(ctx_.device_id);
+  return (pool != nullptr) ? pool->GetContext() : nullptr;
+}
+
+Status HcommDeviceChannel::DoDisconnect() {
   // The link is going away, so the kernels already issued for it are abandoned together with their handles.
   AbortAllPendingDeviceHandles();
-  return HcommChannel::Disconnect();
+  CleanupActiveSlot();
+  const Status ret = HcommChannel::DoDisconnect();
+  if (ret == SUCCESS) {
+    ReturnQuarantinedKernelArgs(GetTransferPoolContext());
+  }
+  return ret;
 }
 
 Status HcommDeviceChannel::Destroy() {
@@ -155,14 +168,7 @@ Status HcommDeviceChannel::Destroy() {
   ReleaseDeviceResources();
   // The active slot is torn down by now, so no kernel can still read buffers parked by a failed abort. Its
   // context may be gone as well, so the runtime calls run in the context of the TransferPool instead.
-  aclrtContext pool_ctx = nullptr;
-  if (ctx_.device_id >= 0) {
-    auto *pool = TransferPool::GetInstance(ctx_.device_id);
-    if (pool != nullptr) {
-      pool_ctx = pool->GetContext();
-    }
-  }
-  ReturnQuarantinedKernelArgs(pool_ctx);
+  ReturnQuarantinedKernelArgs(GetTransferPoolContext());
   return HcommChannel::Destroy();
 }
 

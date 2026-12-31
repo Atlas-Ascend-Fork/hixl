@@ -78,10 +78,6 @@ class ContextCheckingChannel : public Channel {
     return SUCCESS;
   }
 
-  Status Disconnect() override {
-    return SUCCESS;
-  }
-
   Status Destroy() override {
     aclrtContext current = nullptr;
     EXPECT_EQ(aclrtGetCurrentContext(&current), ACL_SUCCESS);
@@ -108,6 +104,9 @@ class ContextCheckingChannel : public Channel {
 
  protected:
   Status DoConnect(const ChannelDesc &, uint32_t) override {
+    return SUCCESS;
+  }
+  Status DoDisconnect() override {
     return SUCCESS;
   }
   Status DoBatchTransferSync(bool, const HixlOneSideOpDesc *, uint32_t, uint32_t) override {

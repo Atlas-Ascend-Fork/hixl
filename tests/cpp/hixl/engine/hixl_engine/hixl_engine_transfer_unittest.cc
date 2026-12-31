@@ -448,11 +448,11 @@ TEST_F(HixlEngineTest, TransferFailureKeepsClientOnlyWhenFailoverEnabled) {
   engine.client_manager_.clients_["127.0.0.1:26300"] = client;
 
   engine.failover_enabled_ = true;
-  EXPECT_EQ(engine.HandleTransferFailure("127.0.0.1:26300", kTimeOut), SUCCESS);
+  EXPECT_EQ(engine.HandleTransferFailure(client, kTimeOut), SUCCESS);
   EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), client);
 
   engine.failover_enabled_ = false;
-  EXPECT_EQ(engine.HandleTransferFailure("127.0.0.1:26300", kTimeOut), SUCCESS);
+  EXPECT_EQ(engine.HandleTransferFailure(client, kTimeOut), SUCCESS);
   EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), nullptr);
   engine.Finalize();
 }

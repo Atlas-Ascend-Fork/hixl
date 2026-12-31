@@ -101,6 +101,8 @@ class MultiChannelDispatcher {
   Status SubmitWorkersToPool(const SubmitContext &ctx, std::vector<WorkerResult> &worker_results);
   Status CollectAsyncWorkers(Status submit_ret, std::vector<WorkerResult> &worker_results, TransferReq *req,
                              TransferReq token);
+  PartialSubmitDrainResult DrainSubmittedWorkers(std::vector<WorkerEntry> &workers, uint32_t timeout_ms);
+  Status DrainPartialSubmit(Status err, const std::vector<WorkerResult> &worker_results, uint32_t timeout_ms);
   Status RecordAsyncWorkers(TransferReq &req, std::vector<WorkerEntry> workers, TransferReq token);
   void QueryWorkersStatus(std::vector<WorkerEntry> &workers, bool &any_waiting, bool &any_failed);
 

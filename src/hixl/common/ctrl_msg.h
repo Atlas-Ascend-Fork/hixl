@@ -112,9 +112,14 @@ struct HixlMemDesc {
   void *registered_dev_mem = nullptr;  // 记录host内存注册的device内存，当前用于UBoE/UB_RTP等映射协议
 };
 
+struct ExportedMemDesc {
+  HixlMemDesc desc;
+  std::vector<uint8_t> export_bytes;
+};
+
 struct GetRemoteMemResp {
   Status result;
-  std::vector<HixlMemDesc> mem_descs;
+  std::vector<ExportedMemDesc> mem_descs;
 };
 
 struct DestroyChannelReq {

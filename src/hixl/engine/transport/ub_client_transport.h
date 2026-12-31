@@ -55,6 +55,7 @@ class UbClientTransport : public IClientTransport {
     CommType type;
     TransferReq req{nullptr};
     TransferStatus status{TransferStatus::WAITING};
+    Status error{SUCCESS};
   };
   using SubReqList = std::vector<SubReq>;
 
@@ -102,6 +103,10 @@ class UbClientTransport : public IClientTransport {
   void RemoveLocalRange(uintptr_t addr, uint64_t len, MemType type);
   Status RollbackRegisteredHandles(const std::map<HixlClientHandle, MemHandle> &addr_handles, uintptr_t addr);
   Status UnregOneHandle(HixlClientHandle client, MemHandle mh, uintptr_t addr);
+  PartialSubmitDrainResult DrainSubReqSpan(SubReq *subs, size_t count, uint32_t timeout_ms);
+  Status DrainPartialSubReqs(SubReq *subs, size_t count, Status err, uint32_t timeout_ms);
+  Status SubmitAndRecordAsyncTable(const std::map<CommType, std::vector<TransferOpDesc>> &table, TransferOp operation,
+                                   TransferReq token, TransferReq &req);
   Status PollSubReqs(SubReqList &sub_reqs, TransferStatus &status);
   void EraseMemHandle(MemHandle mh);
 

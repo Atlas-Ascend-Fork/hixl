@@ -8,6 +8,10 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 #include "cs/ubmem/ubmem_allocator.h"
@@ -54,6 +58,66 @@ class FailingMallocPhysicalRuntimeStub : public UbMemRuntimeStub {
     }
     return ACL_ERROR_RT_INTERNAL_ERROR;
   }
+};
+
+// Returns a caller-controlled non-heap sentinel PA handle so tests can verify same-PA fallback
+// versus different-PA rejection across deregister/re-register cycles without double-free.
+class FixedPaHandleRuntimeStub : public UbMemRuntimeStub {
+ public:
+  aclError aclrtMemRetainAllocationHandle(void *devPtr, aclrtDrvMemHandle *handle) override {
+    ++retain_count_;
+    retained_addresses_.emplace_back(reinterpret_cast<uintptr_t>(devPtr));
+    *handle = current_pa_handle_;
+    return ACL_SUCCESS;
+  }
+
+  aclError aclrtFreePhysical(aclrtDrvMemHandle handle) override {
+    if (handle == sentinel_pa_a_ || handle == sentinel_pa_b_) {
+      ++free_physical_count_;
+      return ACL_SUCCESS;
+    }
+    return UbMemRuntimeStub::aclrtFreePhysical(handle);
+  }
+
+  aclError aclrtMemExportToShareableHandleV2(aclrtDrvMemHandle handle, uint64_t flags, aclrtMemSharedHandleType type,
+                                             void *shareableHandle) override {
+    if (export_zero_handle_once_) {
+      export_zero_handle_once_ = false;
+      ++mem_export_count_;
+      if (shareableHandle != nullptr) {
+        auto *exported = static_cast<aclrtMemFabricHandle *>(shareableHandle);
+        *exported = aclrtMemFabricHandle{};
+      }
+      return ACL_SUCCESS;
+    }
+    return UbMemRuntimeStub::aclrtMemExportToShareableHandleV2(handle, flags, type, shareableHandle);
+  }
+
+  uint8_t pa_storage_a_[8] = {};
+  uint8_t pa_storage_b_[8] = {};
+  aclrtDrvMemHandle sentinel_pa_a_{reinterpret_cast<aclrtDrvMemHandle>(pa_storage_a_)};
+  aclrtDrvMemHandle sentinel_pa_b_{reinterpret_cast<aclrtDrvMemHandle>(pa_storage_b_)};
+  aclrtDrvMemHandle current_pa_handle_{sentinel_pa_a_};
+  bool export_zero_handle_once_{false};
+};
+
+class UbMemMemoryForeignPaUTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    runtime_ = std::make_shared<FixedPaHandleRuntimeStub>();
+    scoped_runtime_ = std::make_unique<ScopedRuntimeMock>(runtime_);
+    VirtualMemoryManager::GetInstance().Finalize();
+    ASSERT_EQ(VirtualMemoryManager::GetInstance().Initialize(), SUCCESS);
+  }
+
+  void TearDown() override {
+    VirtualMemoryManager::GetInstance().Finalize();
+    scoped_runtime_.reset();
+    runtime_.reset();
+  }
+
+  std::shared_ptr<FixedPaHandleRuntimeStub> runtime_;
+  std::unique_ptr<ScopedRuntimeMock> scoped_runtime_;
 };
 
 void ExpectMallocRollsBackOnAclFailure(MemType type, const char *acl_api,
@@ -539,6 +603,114 @@ TEST_F(UbMemMemoryUTest, ForeignShareHandleExportFailureIsNotCached) {
 
   EXPECT_EQ(memory_.DeregisterMem(handle), SUCCESS);
   EXPECT_EQ(runtime_->free_physical_count_, 2U);
+}
+
+TEST_F(UbMemMemoryForeignPaUTest, LiveVmmReregisterWithSamePaReusesCachedShareHandleOnExportFailure) {
+  constexpr uintptr_t kBase = 0x9100000UL;
+  constexpr size_t kBlock = 0x1000U;
+  runtime_->SetAddressRanges({{kBase, kBlock}});
+
+  UbMemMemory first_instance;
+  MemHandle first_handle = nullptr;
+  ASSERT_EQ(first_instance.RegisterMem({kBase, kBlock}, MEM_DEVICE, first_handle), SUCCESS);
+  std::vector<ShareHandleInfo> first_handles;
+  ASSERT_EQ(first_instance.GetShareHandles(first_handle, first_handles), SUCCESS);
+  ASSERT_EQ(first_instance.DeregisterMem(first_handle), SUCCESS);
+  EXPECT_EQ(runtime_->mem_export_count_, 1U);
+
+  // Same live PA cannot be re-exported by ACL: re-registering must reuse the cached share handle.
+  runtime_->export_fail_once_ = ACL_ERROR_RT_INTERNAL_ERROR;
+  UbMemMemory second_instance;
+  MemHandle second_handle = nullptr;
+  ASSERT_EQ(second_instance.RegisterMem({kBase, kBlock}, MEM_DEVICE, second_handle), SUCCESS);
+  std::vector<ShareHandleInfo> second_handles;
+  ASSERT_EQ(second_instance.GetShareHandles(second_handle, second_handles), SUCCESS);
+  EXPECT_EQ(runtime_->mem_export_count_, 2U);
+  EXPECT_EQ(memcmp(first_handles[0].share_handle.data, second_handles[0].share_handle.data,
+                   sizeof(first_handles[0].share_handle.data)),
+            0);
+
+  // While second_instance is active, a concurrent registration hits active_refs > 0 without export.
+  UbMemMemory third_instance;
+  MemHandle third_handle = nullptr;
+  ASSERT_EQ(third_instance.RegisterMem({kBase, kBlock}, MEM_DEVICE, third_handle), SUCCESS);
+  EXPECT_EQ(runtime_->mem_export_count_, 2U);
+
+  EXPECT_EQ(third_instance.DeregisterMem(third_handle), SUCCESS);
+  EXPECT_EQ(second_instance.DeregisterMem(second_handle), SUCCESS);
+
+  // When active_refs drops to 0 and VA is reused (even with the same PA handle pointer), a fresh
+  // ACL export runs first and overwrites the cached share handle instead of reusing the stale one.
+  UbMemMemory fourth_instance;
+  MemHandle fourth_handle = nullptr;
+  ASSERT_EQ(fourth_instance.RegisterMem({kBase, kBlock}, MEM_DEVICE, fourth_handle), SUCCESS);
+  std::vector<ShareHandleInfo> fourth_handles;
+  ASSERT_EQ(fourth_instance.GetShareHandles(fourth_handle, fourth_handles), SUCCESS);
+  EXPECT_EQ(runtime_->mem_export_count_, 3U);
+  EXPECT_NE(memcmp(first_handles[0].share_handle.data, fourth_handles[0].share_handle.data,
+                   sizeof(first_handles[0].share_handle.data)),
+            0);
+  EXPECT_EQ(fourth_instance.DeregisterMem(fourth_handle), SUCCESS);
+}
+
+TEST_F(UbMemMemoryForeignPaUTest, DifferentPaExportFailureErasesStaleShareHandle) {
+  constexpr uintptr_t kBase = 0x9200000UL;
+  constexpr size_t kBlock = 0x1000U;
+  runtime_->SetAddressRanges({{kBase, kBlock}});
+
+  UbMemMemory first_instance;
+  MemHandle first_handle = nullptr;
+  ASSERT_EQ(first_instance.RegisterMem({kBase, kBlock}, MEM_DEVICE, first_handle), SUCCESS);
+  ASSERT_EQ(first_instance.DeregisterMem(first_handle), SUCCESS);
+  EXPECT_EQ(runtime_->mem_export_count_, 1U);
+  EXPECT_EQ(runtime_->free_physical_count_, 1U);
+
+  // VA reused by a different PA whose export fails: reject and erase the stale 0-ref entry.
+  runtime_->current_pa_handle_ = runtime_->sentinel_pa_b_;
+  runtime_->export_fail_once_ = ACL_ERROR_RT_INTERNAL_ERROR;
+  UbMemMemory second_instance;
+  MemHandle second_handle = nullptr;
+  EXPECT_NE(second_instance.RegisterMem({kBase, kBlock}, MEM_DEVICE, second_handle), SUCCESS);
+  EXPECT_EQ(second_handle, nullptr);
+  EXPECT_EQ(runtime_->mem_export_count_, 2U);
+  EXPECT_EQ(runtime_->free_physical_count_, 2U);
+
+  // The stale 0-ref entry was erased, so a subsequent failing export for sentinel_pa_a_ is not reused.
+  runtime_->current_pa_handle_ = runtime_->sentinel_pa_a_;
+  runtime_->export_fail_once_ = ACL_ERROR_RT_INTERNAL_ERROR;
+  EXPECT_NE(second_instance.RegisterMem({kBase, kBlock}, MEM_DEVICE, second_handle), SUCCESS);
+  EXPECT_EQ(second_handle, nullptr);
+  EXPECT_EQ(runtime_->mem_export_count_, 3U);
+  EXPECT_EQ(runtime_->free_physical_count_, 3U);
+}
+
+TEST_F(UbMemMemoryForeignPaUTest, ExportSegmentFailureDoesNotDecrementActiveExportedRangeRefcount) {
+  void *ptr = nullptr;
+  ASSERT_EQ(UbMemAllocator::MallocMem(MEM_DEVICE, kLen, &ptr), SUCCESS);
+  const auto va = reinterpret_cast<uintptr_t>(ptr);
+
+  runtime_->export_zero_handle_once_ = true;
+  UbMemMemory first_instance;
+  MemHandle first_handle = nullptr;
+  ASSERT_EQ(first_instance.RegisterMem({va, kLen}, MEM_DEVICE, first_handle), SUCCESS);
+  std::vector<ShareHandleInfo> first_handles;
+  ASSERT_EQ(first_instance.GetShareHandles(first_handle, first_handles), SUCCESS);
+  ASSERT_EQ(first_handles.size(), 1U);
+  ASSERT_TRUE(UbMemAllocator::IsRangeExportedHere(first_handles[0]));
+
+  // Remove ptr from own allocations so second_instance enters the foreign ExportSegment path and fails.
+  ASSERT_EQ(UbMemAllocator::FreeMem(ptr), SUCCESS);
+  runtime_->SetAddressRanges({{va, kLen}});
+  runtime_->export_fail_once_ = ACL_ERROR_RT_INTERNAL_ERROR;
+  UbMemMemory second_instance;
+  MemHandle failed_handle = nullptr;
+  EXPECT_NE(second_instance.RegisterMem({va, kLen}, MEM_DEVICE, failed_handle), SUCCESS);
+  EXPECT_EQ(failed_handle, nullptr);
+  EXPECT_EQ(runtime_->free_physical_count_, 2U);
+  EXPECT_TRUE(UbMemAllocator::IsRangeExportedHere(first_handles[0]));
+
+  ASSERT_EQ(first_instance.DeregisterMem(first_handle), SUCCESS);
+  EXPECT_FALSE(UbMemAllocator::IsRangeExportedHere(first_handles[0]));
 }
 
 TEST_F(UbMemMemoryUTest, RegisterForeignRejectsOverlappingUserRanges) {

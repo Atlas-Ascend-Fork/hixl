@@ -580,7 +580,7 @@ Status HostRoceChannel::DisconnectLocked() {
   return teardown_failure_;
 }
 
-Status HostRoceChannel::Disconnect() {
+Status HostRoceChannel::DoDisconnect() {
   std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
   return DisconnectLocked();
 }
@@ -630,6 +630,9 @@ Status HostRoceChannel::ReleaseFlags() {
 Status HostRoceChannel::Destroy() {
   std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
   const auto stopped = DisconnectLocked();
+  if (stopped == SUCCESS) {
+    ClearTransferFailureLatch();
+  }
   const auto released = ReleaseFlags();
   if (released == SUCCESS) {
     std::lock_guard<std::mutex> lock(mutex_);

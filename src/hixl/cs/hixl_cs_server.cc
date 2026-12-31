@@ -278,7 +278,9 @@ Status HixlCSServer::Initialize(const EndpointDesc *endpoint_list, uint32_t list
   const bool ub_ctp_endpoints_all_device = AreUbCtpEndpointsAllDevice(endpoint_list, list_num);
   HIXL_DISMISSABLE_GUARD(init_rollback, ([this]() { (void)Finalize(); }));
   bool all_endpoints_support_configurable_transfer = true;
+  bool has_device_ep = false;
   for (uint32_t i = 0U; i < list_num; ++i) {
+    has_device_ep = has_device_ep || IsDeviceEndpointDesc(endpoint_list[i]);
     EndpointHandle handle = nullptr;
     HIXL_CHK_STATUS_RET(endpoint_store_.CreateEndpoint(
                             endpoint_list[i], handle,
@@ -297,6 +299,12 @@ Status HixlCSServer::Initialize(const EndpointDesc *endpoint_list, uint32_t list
   HIXL_CHK_STATUS_RET(listener_connection_->Initialize(), "Failed to initialize listener TLS");
   HIXL_CHK_STATUS_RET(msg_handler_.Initialize(), "Failed to initialize msg handler");
   HIXL_CHK_STATUS_RET(InitTransFinishedFlag(), "Failed to init trans finished flag");
+  if (has_device_ep && device_id_ < 0 && dev_flag_context_ == nullptr) {
+    const aclError ctx_ret = aclrtGetCurrentContext(&dev_flag_context_);
+    if (ctx_ret != ACL_SUCCESS) {
+      HIXL_LOGW("[HixlServer] aclrtGetCurrentContext for device server failed, ret=%d", static_cast<int32_t>(ctx_ret));
+    }
+  }
   HIXL_DISMISS_GUARD(init_rollback);
   HIXL_EVENT("[HixlServer] init success, endpoint_list_num:%u", list_num);
   return SUCCESS;
@@ -1009,19 +1017,16 @@ HixlCSServer::TrackChannelResult HixlCSServer::TrackChannelIfConnected(const Ctr
   return TrackChannelResult::kTracked;
 }
 
-static inline void to_json(nlohmann::json &j, const HixlMemDesc &m) {
+static inline void to_json(nlohmann::json &j, const ExportedMemDesc &m) {
   j = nlohmann::json{};
-  j["mem"] = m.mem;
-  j["tag"] = m.tag;
+  j["mem"] = m.desc.mem;
+  j["tag"] = m.desc.tag;
   j["export_desc"] = nlohmann::json::array();
-  if (m.export_desc != nullptr && m.export_len > 0) {
-    const uint8_t *data_ptr = static_cast<const uint8_t *>(m.export_desc);
-    for (size_t i = 0; i < m.export_len; ++i) {
-      j["export_desc"].push_back(static_cast<int>(data_ptr[i]));
-    }
+  for (const uint8_t byte : m.export_bytes) {
+    j["export_desc"].push_back(static_cast<int>(byte));
   }
-  if (m.registered_dev_mem != nullptr) {
-    j["registered_dev_mem"] = reinterpret_cast<uintptr_t>(m.registered_dev_mem);
+  if (m.desc.registered_dev_mem != nullptr) {
+    j["registered_dev_mem"] = reinterpret_cast<uintptr_t>(m.desc.registered_dev_mem);
   }
 }
 
@@ -1082,6 +1087,8 @@ Status HixlCSServer::ExportMem(const CtrlMsgPluginPtr &connection, const char *m
   auto ep = endpoint_store_.GetEndpoint(handle);
   HIXL_CHECK_NOTNULL(ep);
   GetRemoteMemResp resp{};
+  auto ctx_guard = GetContextGuard();
+  (void)ctx_guard;
   HIXL_CHK_STATUS_RET(ep->ExportMem(resp.mem_descs), "Failed to export mem, endpoint_handle:%p", handle);
   resp.result = SUCCESS;
   HIXL_DISMISS_GUARD(failed);

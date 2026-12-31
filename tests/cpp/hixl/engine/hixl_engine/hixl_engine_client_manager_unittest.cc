@@ -367,15 +367,16 @@ TEST_F(ClientManagerTest, ImportRemoteMDWhileBusy) {
   EXPECT_EQ(raw->disconnect_calls, 0U);
   EXPECT_EQ(manager.GetClient("127.0.0.1:26300"), client);
 
-  // Rebuild fails when idle: the raw error is returned, the link stays in the pool but is left disconnected.
+  // Rebuild fails when idle: the raw error is returned, and the disconnected client is evicted and finalized.
   client->ReleaseUse();
   raw->connect_ret = FAILED;
   EXPECT_EQ(manager.ImportRemoteMD(config, md, {}), FAILED);
-  EXPECT_EQ(manager.GetClient("127.0.0.1:26300"), client);
+  EXPECT_EQ(manager.GetClient("127.0.0.1:26300"), nullptr);
   EXPECT_EQ(raw->disconnect_calls, 1U);
   EXPECT_EQ(raw->connect_calls, 1U);
-  EXPECT_FALSE(client->is_connected_);
-  EXPECT_EQ(client->imported_mem_, mem_text);
+  EXPECT_EQ(raw->finalize_calls, 1U);
+  EXPECT_TRUE(client->is_finalized_);
+  EXPECT_FALSE(client->IsConnected());
   EXPECT_EQ(manager.Finalize(), SUCCESS);
 }
 
@@ -1015,6 +1016,52 @@ TEST(HixlEngineBatchStatusTest, FailedStatusKeepsEngineWhenFailoverEnabled) {
   EXPECT_EQ(results[0].status, TransferStatus::FAILED);
   EXPECT_EQ(results[1].status, TransferStatus::FAILED);
   EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), ctx.client);
+  EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
+}
+
+TEST(HixlEngineBatchStatusTest, StaleClientGetStatusDoesNotDestroyReplacementClient) {
+  HixlEngine engine("127.0.0.1:26200");
+  engine.is_initialized_ = true;
+  engine.auto_connect_ = true;
+  engine.failover_enabled_ = false;
+  ASSERT_EQ(engine.client_manager_.Initialize(false), SUCCESS);
+
+  auto stale_transport = std::make_unique<MockClientTransport>();
+  stale_transport->default_ret = FAILED;
+  auto stale_client = CreateMockClient(std::move(stale_transport), "127.0.0.1:26300");
+  auto live_transport = std::make_unique<MockClientTransport>();
+  live_transport->default_status = TransferStatus::COMPLETED;
+  auto live_client = CreateMockClient(std::move(live_transport), "127.0.0.1:26300");
+  engine.client_manager_.clients_["127.0.0.1:26300"] = live_client;
+
+  const TransferReq stale_single = reinterpret_cast<TransferReq>(0x3100);
+  RegisterMockTransferReq(engine, stale_client, stale_single, nullptr);
+  TransferStatus single_status = TransferStatus::WAITING;
+  EXPECT_EQ(engine.GetTransferStatus(stale_single, single_status), FAILED);
+  EXPECT_EQ(single_status, TransferStatus::FAILED);
+  EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), live_client);
+  EXPECT_TRUE(live_client->IsConnected());
+
+  ASSERT_EQ(stale_client->Disconnect(), SUCCESS);
+  const TransferReq stale_b1 = reinterpret_cast<TransferReq>(0x3200);
+  const TransferReq stale_b2 = reinterpret_cast<TransferReq>(0x3300);
+  const TransferReq live_b3 = reinterpret_cast<TransferReq>(0x3400);
+  RegisterMockTransferReq(engine, stale_client, stale_b1, nullptr);
+  RegisterMockTransferReq(engine, stale_client, stale_b2, nullptr);
+  RegisterMockTransferReq(engine, live_client, live_b3, nullptr);
+
+  GetTransferStatusArgs args{};
+  std::vector<TransferResult> results;
+  ASSERT_EQ(engine.GetTransferStatus(args, results), SUCCESS);
+  ASSERT_EQ(results.size(), 3U);
+  EXPECT_EQ(results[0].req, stale_b1);
+  EXPECT_EQ(results[0].status, TransferStatus::FAILED);
+  EXPECT_EQ(results[1].req, stale_b2);
+  EXPECT_EQ(results[1].status, TransferStatus::FAILED);
+  EXPECT_EQ(results[2].req, live_b3);
+  EXPECT_EQ(results[2].status, TransferStatus::COMPLETED);
+  EXPECT_EQ(engine.client_manager_.GetClient("127.0.0.1:26300"), live_client);
+  EXPECT_TRUE(live_client->IsConnected());
   EXPECT_EQ(engine.client_manager_.Finalize(), SUCCESS);
 }
 

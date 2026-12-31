@@ -11,14 +11,52 @@
 #ifndef CANN_HIXL_SRC_HIXL_ENGINE_TRANSPORT_CLIENT_TRANSPORT_H_
 #define CANN_HIXL_SRC_HIXL_ENGINE_TRANSPORT_CLIENT_TRANSPORT_H_
 
+#include <chrono>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 #include "cs/hixl_cs.h"
+#include "common/hixl_checker.h"
 #include "common/hixl_inner_types.h"
 
 namespace hixl {
 enum class DumpLogLevel : uint32_t { EVENT = 0U, ERROR = 1U };
+
+constexpr uint32_t kPartialSubmitDrainTimeoutMs = 5000U;
+constexpr uint32_t kPartialSubmitDrainPollUs = 10U;
+
+enum class PartialSubmitDrainResult : uint8_t { kDrained = 0U, kQueryFailed = 1U, kTimedOut = 2U };
+
+template <typename StepFn>
+PartialSubmitDrainResult DrainPartialSubmitLoop(uint32_t timeout_ms, StepFn &&step) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  bool any_query_failed = false;
+  bool timed_out = false;
+  while (!timed_out) {
+    bool any_pending = false;
+    step(any_pending, any_query_failed);
+    if (!any_pending) {
+      return any_query_failed ? PartialSubmitDrainResult::kQueryFailed : PartialSubmitDrainResult::kDrained;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      timed_out = true;
+    } else {
+      std::this_thread::sleep_for(std::chrono::microseconds(kPartialSubmitDrainPollUs));
+    }
+  }
+  return PartialSubmitDrainResult::kTimedOut;
+}
+
+inline Status EscalatePartialSubmitError(Status err, PartialSubmitDrainResult drain_ret) {
+  if (drain_ret == PartialSubmitDrainResult::kDrained) {
+    return err;
+  }
+  if (IsCallerTransferResult(err) || err == PARAM_INVALID) {
+    return (drain_ret == PartialSubmitDrainResult::kTimedOut) ? TIMEOUT : FAILED;
+  }
+  return err;
+}
 
 inline TransferStatus ToTransferStatus(HixlCompleteStatus cs) {
   switch (cs) {

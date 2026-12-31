@@ -866,6 +866,8 @@ void HixlCSClient::AppendImportedMems(ImportCtx &ctx, std::vector<HixlMemDesc> &
 
 Status HixlCSClient::ImportRemoteMem(const std::string &mem_json) {
   std::lock_guard<std::mutex> lock(mutex_);
+  auto ctx_guard = GetContextGuard();
+  (void)ctx_guard;
   std::vector<HixlMemDesc> pending;
   HIXL_DISMISSABLE_GUARD(free_desc, [&pending]() { FreeExportDesc(pending); });
   HIXL_CHK_STATUS_RET(CollectDescsToImport(mem_json, pending),

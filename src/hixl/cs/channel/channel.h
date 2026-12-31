@@ -88,7 +88,7 @@ class Channel {
   // Tears down the transport handle but keeps the channel initialized, so a failed Connect can be retried.
   // Every completion handle handed out before the call is released: those transfers are abandoned and their
   // handles must not be queried afterwards.
-  virtual Status Disconnect() = 0;
+  Status Disconnect();
   // Full teardown: transport handle plus any per-connection resources owned by the channel.
   virtual Status Destroy() = 0;
 
@@ -109,6 +109,7 @@ class Channel {
 
  protected:
   virtual Status DoConnect(const ChannelDesc &channel_desc, uint32_t timeout_ms) = 0;
+  virtual Status DoDisconnect() = 0;
   virtual Status StepClientHandshake(const ChannelDesc &channel_desc, const std::vector<uint8_t> &in_payload,
                                      std::vector<uint8_t> &out_payload, bool &done);
   virtual Status CheckTransferSupported(bool is_get) const {
@@ -125,8 +126,9 @@ class Channel {
   // Rejects entry points on a channel that was never Initialized (transport-only use).
   Status EnsureInitialized(const char *op) const;
   // Latched transfer failure: once a data-plane failure is observed the channel rejects further
-  // transfers until it is destroyed, mirroring the previous client-level behaviour.
+  // transfers until it is successfully disconnected/reconnected or destroyed.
   void LatchTransferFailure(Status ret);
+  void ClearTransferFailureLatch();
 
   ChannelContext ctx_{};
   ChannelHandle channel_handle_{0UL};

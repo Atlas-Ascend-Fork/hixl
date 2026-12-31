@@ -61,6 +61,7 @@ class ScopedRuntimeMock {
   }
 
   ~ScopedRuntimeMock() {
+    UbMemAllocator::ResetForeignShareHandleCacheForTest();
     llm::GetAclStubMock().clear();
     llm::AclRuntimeStub::Reset();
   }

@@ -19,6 +19,7 @@
 #include "nlohmann/json.hpp"
 
 #include "ascendcl_stub.h"
+#include "common/ctrl_msg.h"
 #include "cs/channel/channel.h"
 // The export-descriptor codec and the remote-address rewrite are private members of UbMemEndpoint; the
 // tests below exercise them directly, so the header is included with the test-only visibility switch.
@@ -102,8 +103,8 @@ TEST_F(UbMemEndpointUt, InitializeUsesEndpointItselfAsHandleWithoutHcomm) {
 namespace {
 
 // 模拟另一个进程发来的导出描述：VA 和长度不变，但 share_handle 被改成不是本进程导出的值
-void MakeForeignExportDesc(const HixlMemDesc &desc, std::string &foreign_desc) {
-  const std::string payload(static_cast<const char *>(desc.export_desc), desc.export_len);
+void MakeForeignExportDesc(const ExportedMemDesc &exported, std::string &foreign_desc) {
+  const std::string payload(reinterpret_cast<const char *>(exported.export_bytes.data()), exported.export_bytes.size());
   nlohmann::json items = nlohmann::json::parse(payload);
   ASSERT_TRUE(items.is_array());
   ASSERT_EQ(items.size(), 1U);
@@ -134,11 +135,12 @@ TEST_F(UbMemEndpointUt, RegisterExportThenForeignImportMapsAndRewritesRemoteVa) 
   ASSERT_NE(handle, nullptr);
   EXPECT_EQ(GetMemRegRecordCount(), 0U);
 
-  std::vector<HixlMemDesc> exported;
+  std::vector<ExportedMemDesc> exported;
   ASSERT_EQ(local.ExportMem(exported), SUCCESS);
   ASSERT_EQ(exported.size(), 1U);
-  ASSERT_NE(exported[0].export_desc, nullptr);
-  EXPECT_GT(exported[0].export_len, 0U);
+  EXPECT_EQ(exported[0].desc.export_desc, nullptr);
+  EXPECT_EQ(exported[0].desc.export_len, 0U);
+  EXPECT_FALSE(exported[0].export_bytes.empty());
 
   // What a peer in another process sends: the same VA and length, but a handle this process never made.
   std::string foreign_desc;
@@ -189,12 +191,12 @@ TEST_F(UbMemEndpointUt, PeerImportOfOwnProcessExportBindsLocalVaWithoutMapping) 
   MemHandle handle = nullptr;
   ASSERT_EQ(local.RegisterMem("ubmem_buf", mem, handle), SUCCESS);
 
-  std::vector<HixlMemDesc> exported;
+  std::vector<ExportedMemDesc> exported;
   ASSERT_EQ(local.ExportMem(exported), SUCCESS);
   ASSERT_EQ(exported.size(), 1U);
-  ASSERT_NE(exported[0].export_desc, nullptr);
-  // Deregistering frees the descriptor buffer, so keep a copy for the reimport at the end of the test.
-  const std::string desc_copy(static_cast<const char *>(exported[0].export_desc), exported[0].export_len);
+  ASSERT_FALSE(exported[0].export_bytes.empty());
+  const std::string desc_copy(reinterpret_cast<const char *>(exported[0].export_bytes.data()),
+                              exported[0].export_bytes.size());
   const auto desc_len = static_cast<uint32_t>(desc_copy.size());
 
   // ACL cannot import a handle of this process, so another endpoint here binds the range to its original
@@ -251,15 +253,17 @@ TEST_F(UbMemEndpointUt, ImportingOwnHandlesBindsLocalVaWithoutMapping) {
   MemHandle handle = nullptr;
   ASSERT_EQ(endpoint.RegisterMem("ubmem_buf", mem, handle), SUCCESS);
 
-  std::vector<HixlMemDesc> exported;
+  std::vector<ExportedMemDesc> exported;
   ASSERT_EQ(endpoint.ExportMem(exported), SUCCESS);
   ASSERT_EQ(exported.size(), 1U);
-  ASSERT_NE(exported[0].export_desc, nullptr);
+  ASSERT_FALSE(exported[0].export_bytes.empty());
 
   // Handles this endpoint exported are already addressable here, so they are bound to their original VA
   // instead of being imported and mapped: no ACL import, no VMM reservation.
   CommMem bound{};
-  ASSERT_EQ(endpoint.ImportMem(exported[0].export_desc, exported[0].export_len, bound), SUCCESS);
+  ASSERT_EQ(endpoint.ImportMem(exported[0].export_bytes.data(), static_cast<uint32_t>(exported[0].export_bytes.size()),
+                               bound),
+            SUCCESS);
   EXPECT_EQ(bound.addr, ptr);
 
   HixlOneSideOpDesc src{};
@@ -272,7 +276,9 @@ TEST_F(UbMemEndpointUt, ImportingOwnHandlesBindsLocalVaWithoutMapping) {
   EXPECT_EQ(translated[0].remote_buf, ptr);
 
   // The binding owns nothing, so teardown must not touch ACL or the VMM.
-  EXPECT_EQ(endpoint.UnimportMem(exported[0].export_desc, exported[0].export_len), SUCCESS);
+  EXPECT_EQ(
+      endpoint.UnimportMem(exported[0].export_bytes.data(), static_cast<uint32_t>(exported[0].export_bytes.size())),
+      SUCCESS);
   EXPECT_EQ(endpoint.DeregisterMem(handle), SUCCESS);
   EXPECT_EQ(UbMemAllocator::FreeMem(ptr), SUCCESS);
   EXPECT_EQ(endpoint.Finalize(), SUCCESS);
@@ -294,10 +300,10 @@ TEST_F(UbMemEndpointUt, MemUnimportReleasesImportedMappingAndAllowsReimport) {
   MemHandle handle = nullptr;
   ASSERT_EQ(local.RegisterMem("ubmem_buf", mem, handle), SUCCESS);
 
-  std::vector<HixlMemDesc> exported;
+  std::vector<ExportedMemDesc> exported;
   ASSERT_EQ(local.ExportMem(exported), SUCCESS);
   ASSERT_EQ(exported.size(), 1U);
-  ASSERT_NE(exported[0].export_desc, nullptr);
+  ASSERT_FALSE(exported[0].export_bytes.empty());
 
   // What a real peer sends: the same VA and length, but a handle this process never exported.
   std::string foreign_desc;
@@ -396,11 +402,12 @@ TEST_F(UbMemEndpointUt, DuplicateRegistrationReusesExportDescriptor) {
   EXPECT_EQ(duplicate_handle, first_handle);
   EXPECT_EQ(endpoint.exports_.size(), 1U);
 
-  std::vector<HixlMemDesc> exported;
+  std::vector<ExportedMemDesc> exported;
   ASSERT_EQ(endpoint.ExportMem(exported), SUCCESS);
   ASSERT_EQ(exported.size(), 1U);
-  EXPECT_NE(exported[0].export_desc, nullptr);
-  EXPECT_GT(exported[0].export_len, 0U);
+  EXPECT_EQ(exported[0].desc.export_desc, nullptr);
+  EXPECT_EQ(exported[0].desc.export_len, 0U);
+  EXPECT_FALSE(exported[0].export_bytes.empty());
 
   EXPECT_EQ(endpoint.DeregisterMem(first_handle), SUCCESS);
   EXPECT_EQ(UbMemAllocator::FreeMem(ptr), SUCCESS);
@@ -444,7 +451,7 @@ TEST_F(UbMemEndpointUt, StoreMatchesUbMemByLocationAndDeviceId) {
 TEST_F(UbMemEndpointUt, ExportMemEmptyWhenNothingRegistered) {
   UbMemEndpoint endpoint(MakeUbMemEndpoint(ENDPOINT_LOC_TYPE_HOST));
   ASSERT_EQ(endpoint.Initialize(), SUCCESS);
-  std::vector<HixlMemDesc> mem_descs;
+  std::vector<ExportedMemDesc> mem_descs;
   ASSERT_EQ(endpoint.ExportMem(mem_descs), SUCCESS);
   EXPECT_TRUE(mem_descs.empty());
   EXPECT_EQ(endpoint.Finalize(), SUCCESS);
@@ -602,6 +609,46 @@ TEST_F(UbMemEndpointUt, DestructorFreesExportDescriptorsWithoutExplicitFinalize)
     ASSERT_NE(handle, nullptr);
     EXPECT_EQ(endpoint.exports_.size(), 1U);
   }
+}
+
+TEST_F(UbMemEndpointUt, ExportMemDeepCopiesBytesSurvivingImmediateDeregister) {
+  constexpr size_t kLen = 32U;
+  UbMemEndpoint local(MakeUbMemEndpoint(ENDPOINT_LOC_TYPE_HOST));
+  ASSERT_EQ(local.Initialize(), SUCCESS);
+
+  void *ptr = nullptr;
+  ASSERT_EQ(UbMemAllocator::MallocMem(MEM_HOST, kLen, &ptr), SUCCESS);
+  CommMem mem{COMM_MEM_TYPE_HOST, ptr, kLen};
+  MemHandle handle = nullptr;
+  ASSERT_EQ(local.RegisterMem("uaf_guard", mem, handle), SUCCESS);
+
+  std::vector<ExportedMemDesc> exported;
+  ASSERT_EQ(local.ExportMem(exported), SUCCESS);
+  ASSERT_EQ(exported.size(), 1U);
+  EXPECT_EQ(exported[0].desc.export_desc, nullptr);
+  EXPECT_EQ(exported[0].desc.export_len, 0U);
+  ASSERT_FALSE(exported[0].export_bytes.empty());
+
+  // Deregistering immediately frees UbMemEndpoint::exports_ storage; exported bytes must stay valid.
+  ASSERT_EQ(local.DeregisterMem(handle), SUCCESS);
+  EXPECT_TRUE(local.exports_.empty());
+
+  std::vector<ShareHandleInfo> decoded;
+  const auto len = static_cast<uint32_t>(exported[0].export_bytes.size());
+  ASSERT_EQ(UbMemEndpoint::DecodeShareHandles(exported[0].export_bytes.data(), len, decoded), SUCCESS);
+  ASSERT_EQ(decoded.size(), 1U);
+  EXPECT_EQ(decoded[0].va_addr, reinterpret_cast<uintptr_t>(ptr));
+  EXPECT_EQ(decoded[0].len, kLen);
+
+  UbMemEndpoint peer(MakeUbMemEndpoint(ENDPOINT_LOC_TYPE_HOST));
+  ASSERT_EQ(peer.Initialize(), SUCCESS);
+  CommMem imported{};
+  ASSERT_EQ(peer.ImportMem(exported[0].export_bytes.data(), len, imported), SUCCESS);
+  EXPECT_EQ(imported.addr, ptr);
+  EXPECT_EQ(peer.UnimportMem(exported[0].export_bytes.data(), len), SUCCESS);
+  EXPECT_EQ(peer.Finalize(), SUCCESS);
+  EXPECT_EQ(UbMemAllocator::FreeMem(ptr), SUCCESS);
+  EXPECT_EQ(local.Finalize(), SUCCESS);
 }
 
 }  // namespace hixl

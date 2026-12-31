@@ -11,6 +11,7 @@
 #include "engine/transport/ub_client_transport.h"
 #include "utils/extern_math_util.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <utility>
 #include "securec.h"
@@ -32,6 +33,7 @@ namespace hixl {
 namespace {
 
 constexpr uint64_t kMaxRecvMemInfoBodySize = static_cast<uint64_t>(4ULL * 1024ULL * 1024ULL);  // 4MB
+constexpr size_t kMaxUbCommTypes = 4U;
 
 void LogUbDumpSummary(DumpLogLevel level, const char *reason, const std::string &local_engine,
                       const std::string &remote_engine, size_t handle_count, size_t connected_type_count,
@@ -675,10 +677,10 @@ Status UbClientTransport::SubmitDescsForType(CommType type, const std::vector<Tr
     CompleteHandle complete_handle = nullptr;
     const Status ret = is_get ? HixlCSClientBatchGetAsync(handle, list_num, hixl_descs.data(), &complete_handle)
                               : HixlCSClientBatchPutAsync(handle, list_num, hixl_descs.data(), &complete_handle);
+    req = static_cast<TransferReq>(complete_handle);
     if (ret != SUCCESS) {
       return ret;
     }
-    req = static_cast<TransferReq>(complete_handle);
     return SUCCESS;
   }
   return is_get ? HixlCSClientBatchGetSync(handle, list_num, hixl_descs.data(), timeout_ms)
@@ -728,6 +730,83 @@ Status UbClientTransport::CheckTypesConnectedLocked(const std::map<CommType, std
   return SUCCESS;
 }
 
+PartialSubmitDrainResult UbClientTransport::DrainSubReqSpan(SubReq *subs, size_t count, uint32_t timeout_ms) {
+  const PartialSubmitDrainResult drain_ret =
+      DrainPartialSubmitLoop(timeout_ms, [this, subs, count](bool &any_waiting, bool &any_query_failed) {
+        for (size_t i = 0U; i < count; ++i) {
+          SubReq &sub = subs[i];
+          if (sub.status != TransferStatus::WAITING || sub.req == nullptr) {
+            continue;
+          }
+          TransferStatus sub_status = TransferStatus::FAILED;
+          const Status ret = CheckSubReqStatus(sub, sub_status);
+          if (ret != SUCCESS) {
+            sub.status = TransferStatus::FAILED;
+            sub.error = ret;
+            any_query_failed = true;
+            HIXL_LOGE(ret, "[UbClientTransport] drain sub-req query failed, comm_type:%s, req:%p",
+                      CommTypeToString(sub.type), sub.req);
+          } else if (sub_status == TransferStatus::WAITING) {
+            any_waiting = true;
+          } else {
+            sub.status = sub_status;
+          }
+        }
+      });
+  if (drain_ret == PartialSubmitDrainResult::kTimedOut) {
+    HIXL_LOGE(TIMEOUT, "[UbClientTransport] drain submitted sub-requests timed out, timeout_ms:%u", timeout_ms);
+  }
+  return drain_ret;
+}
+
+Status UbClientTransport::DrainPartialSubReqs(SubReq *subs, size_t count, Status err, uint32_t timeout_ms) {
+  if (count == 0U) {
+    return err;
+  }
+  const PartialSubmitDrainResult drain_ret = DrainSubReqSpan(subs, count, timeout_ms);
+  if (drain_ret != PartialSubmitDrainResult::kDrained) {
+    const Status escalated = EscalatePartialSubmitError(err, drain_ret);
+    HIXL_LOGE(escalated, "[UbClientTransport] failed to drain %zu submitted sub-requests after error:%u, drain_ret:%u",
+              count, static_cast<uint32_t>(err), static_cast<uint32_t>(drain_ret));
+    return escalated;
+  }
+  return err;
+}
+
+Status UbClientTransport::SubmitAndRecordAsyncTable(const std::map<CommType, std::vector<TransferOpDesc>> &table,
+                                                    TransferOp operation, TransferReq token, TransferReq &req) {
+  HIXL_CHK_BOOL_RET_STATUS(table.size() <= kMaxUbCommTypes, PARAM_INVALID,
+                           "[UbClientTransport] async submit table size:%zu exceeds max:%zu", table.size(),
+                           kMaxUbCommTypes);
+  SubReqList sub_reqs;
+  sub_reqs.reserve(table.size());
+  for (const auto &[type, descs] : table) {
+    SubReq sub{};
+    sub.type = type;
+    const Status ret = SubmitDescsForType(type, descs, (operation != WRITE), 0U, true, sub.req);
+    if (ret != SUCCESS) {
+      if (sub.req != nullptr) {
+        sub_reqs.push_back(sub);
+      }
+      HIXL_LOGE(ret, "[UbClientTransport] async submit failed for type:%s", CommTypeToString(type));
+      return DrainPartialSubReqs(sub_reqs.data(), sub_reqs.size(), ret, kPartialSubmitDrainTimeoutMs);
+    }
+    sub_reqs.push_back(sub);
+  }
+  std::array<SubReq, kMaxUbCommTypes> submitted_snapshot{};
+  const size_t snapshot_count = std::min(sub_reqs.size(), kMaxUbCommTypes);
+  for (size_t i = 0U; i < snapshot_count; ++i) {
+    submitted_snapshot[i] = sub_reqs[i];
+  }
+  const Status insert_ret = async_workers_.Insert(token, std::move(sub_reqs));
+  if (insert_ret != SUCCESS) {
+    HIXL_LOGE(insert_ret, "[UbClientTransport] failed to record async sub requests, req:%p", token);
+    return DrainPartialSubReqs(submitted_snapshot.data(), snapshot_count, insert_ret, kPartialSubmitDrainTimeoutMs);
+  }
+  req = token;
+  return SUCCESS;
+}
+
 Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                         TransferReq &req) {
   std::map<CommType, std::vector<TransferOpDesc>> table;
@@ -759,19 +838,7 @@ Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_de
                       "[UbClientTransport] failed to allocate async transfer request token, local_engine:%s, "
                       "remote_engine:%s",
                       local_engine_.c_str(), remote_engine_.c_str());
-  SubReqList sub_reqs;
-  sub_reqs.reserve(table.size());
-  for (const auto &[type, descs] : table) {
-    SubReq sub{};
-    sub.type = type;
-    HIXL_CHK_STATUS_RET(SubmitDescsForType(type, descs, (operation != WRITE), 0U, true, sub.req),
-                        "[UbClientTransport] async submit failed for type:%s", CommTypeToString(type));
-    sub_reqs.push_back(sub);
-  }
-  HIXL_CHK_STATUS_RET(async_workers_.Insert(token, std::move(sub_reqs)),
-                      "[UbClientTransport] failed to record async sub requests, req:%p", token);
-  req = token;
-  return SUCCESS;
+  return SubmitAndRecordAsyncTable(table, operation, token, req);
 }
 
 Status UbClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
@@ -814,29 +881,45 @@ Status UbClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_des
 }
 
 Status UbClientTransport::PollSubReqs(SubReqList &sub_reqs, TransferStatus &status) {
-  bool all_complete = true;
-  status = TransferStatus::COMPLETED;
+  bool any_waiting = false;
   for (auto &sub : sub_reqs) {
-    if (sub.status == TransferStatus::COMPLETED) {
+    if (sub.status != TransferStatus::WAITING) {
       continue;
     }
     TransferStatus sub_status = TransferStatus::FAILED;
     const Status ret = CheckSubReqStatus(sub, sub_status);
     if (ret != SUCCESS) {
-      status = TransferStatus::FAILED;
-      return ret;
-    }
-    if (sub_status == TransferStatus::WAITING) {
-      all_complete = false;
+      sub.status = TransferStatus::FAILED;
+      sub.error = ret;
       continue;
     }
-    if (sub_status != TransferStatus::COMPLETED) {
-      status = sub_status;
-      return SUCCESS;
+    if (sub_status == TransferStatus::WAITING) {
+      any_waiting = true;
+      continue;
     }
-    sub.status = TransferStatus::COMPLETED;
+    sub.status = sub_status;
   }
-  status = all_complete ? TransferStatus::COMPLETED : TransferStatus::WAITING;
+  if (any_waiting) {
+    status = TransferStatus::WAITING;
+    return SUCCESS;
+  }
+  Status first_error = SUCCESS;
+  TransferStatus terminal_status = TransferStatus::COMPLETED;
+  for (const auto &sub : sub_reqs) {
+    if (first_error == SUCCESS && sub.error != SUCCESS) {
+      first_error = sub.error;
+    }
+    if (sub.status == TransferStatus::TIMEOUT) {
+      terminal_status = TransferStatus::TIMEOUT;
+    } else if (sub.status == TransferStatus::FAILED && terminal_status == TransferStatus::COMPLETED) {
+      terminal_status = TransferStatus::FAILED;
+    }
+  }
+  if (first_error != SUCCESS) {
+    status = (terminal_status == TransferStatus::TIMEOUT) ? TransferStatus::TIMEOUT : TransferStatus::FAILED;
+    return first_error;
+  }
+  status = terminal_status;
   return SUCCESS;
 }
 

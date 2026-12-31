@@ -22,12 +22,15 @@
 #include "depends/hccl/src/hccl_host_exception_stub.h"
 #include "depends/sys_api/src/sys_api_wrap.h"
 #include "depends/ascend_hal/src/ascend_hal_stub.h"
+#include "common/scope_guard.h"
 #include "engine/test_mmpa_utils.h"
+#include "hcomm/hcomm_res_defs.h"
 #include "cs/resource/load_kernel.h"
 #include "slog_stub.h"
 #define private public
 #define protected public
 #include "cs/hixl_cs_client.h"
+#include "cs/channel/channel.h"
 #include "cs/channel/hcomm_device_channel.h"
 #undef protected
 #undef private
@@ -816,6 +819,86 @@ TEST_F(HixlCSClientDeviceFixture, DestroyAbortsPendingAsyncTransferAndReleasesRe
   EXPECT_GE(abort_count, 1U);
   EXPECT_TRUE(channel.quarantined_flags_.empty());
   EXPECT_FALSE(pool->flag_bits_.IsTaken(flag_index));
+}
+
+TEST_F(HixlCSClientDeviceFixture, DisconnectClearsTransferFailureLatchAndAllowsReconnect) {
+  const HixlOneSideOpDesc desc = SetupBatchTransfer(false);
+  auto &ch = DevChannel(cli_);
+  ch.LatchTransferFailure(TIMEOUT);
+  ASSERT_TRUE(ch.transfer_failure_latched_);
+  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 100U), FAILED);
+
+  ASSERT_EQ(ch.Disconnect(), SUCCESS);
+  EXPECT_FALSE(ch.transfer_failure_latched_);
+  EXPECT_EQ(ch.transfer_failure_status_, SUCCESS);
+  EXPECT_EQ(ch.GetHandle(), 0UL);
+
+  ChannelDesc ch_desc{};
+  ch_desc.remote_endpoint = MakeRemoteEndpoint();
+  ch_desc.channel_index = 1U;
+  ASSERT_EQ(ch.Connect(ch_desc, 1000U), SUCCESS);
+  EXPECT_NE(ch.GetHandle(), 0UL);
+  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 100U), SUCCESS);
+}
+
+TEST_F(HixlCSClientDeviceFixture, FailedDisconnectKeepsTransferFailureLatchSet) {
+  const HixlOneSideOpDesc desc = SetupBatchTransfer(false);
+  auto &ch = DevChannel(cli_);
+  ch.LatchTransferFailure(TIMEOUT);
+
+  hixl_test::SetChannelDestroyHook([](ChannelHandle, const hixl_test::ChannelEndpointPairInfo *) {
+    return static_cast<HcommResult>(HCCL_E_INTERNAL);
+  });
+  HIXL_MAKE_GUARD(reset_hooks, ([]() { hixl_test::ResetChannelConnectHooks(); }));
+
+  EXPECT_NE(ch.Disconnect(), SUCCESS);
+  EXPECT_TRUE(ch.transfer_failure_latched_);
+  EXPECT_EQ(ch.transfer_failure_status_, TIMEOUT);
+  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 100U), FAILED);
+
+  hixl_test::ResetChannelConnectHooks();
+  ChannelDesc ch_desc{};
+  ch_desc.remote_endpoint = MakeRemoteEndpoint();
+  ch_desc.channel_index = 2U;
+  ASSERT_EQ(ch.Connect(ch_desc, 1000U), SUCCESS);
+  EXPECT_FALSE(ch.transfer_failure_latched_);
+  EXPECT_EQ(ch.transfer_failure_status_, SUCCESS);
+  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 100U), SUCCESS);
+}
+
+TEST_F(HixlCSClientDeviceFixture, DisconnectReturnsQuarantinedKernelArgsAndPooledFlags) {
+  auto *pool = ArgsPoolOf(cli_);
+  ASSERT_NE(pool, nullptr);
+  auto &ch = DevChannel(cli_);
+  const uint32_t borrowed_before = BorrowedSlotCount(*pool);
+  const HixlOneSideOpDesc desc = SetupBatchTransfer(false);
+  DeviceCompleteHandle *first = SubmitAsyncTransfer(cli_, desc);
+  DeviceCompleteHandle *second = SubmitAsyncTransfer(cli_, desc);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_TRUE(first->pooled_flag);
+  ASSERT_TRUE(second->pooled_flag);
+  const uint32_t flag1 = first->flag_index;
+  const uint32_t flag2 = second->flag_index;
+  ch.LatchTransferFailure(FAILED);
+
+  // Both explicit aborts fail so args and flags are quarantined until slot teardown + Disconnect.
+  uint32_t abort_count = 0U;
+  MockAclRuntimeStub mock_acl;
+  llm::AclRuntimeStub::Install(&mock_acl);
+  ExpectStreamAbort(mock_acl, abort_count, 2U);
+  EXPECT_EQ(ch.Disconnect(), SUCCESS);
+  llm::AclRuntimeStub::UnInstall(&mock_acl);
+
+  EXPECT_EQ(abort_count, 3U);
+  EXPECT_TRUE(ch.pending_device_handles_.empty());
+  EXPECT_EQ(ch.active_slot_.get(), nullptr);
+  EXPECT_TRUE(ch.quarantined_kernel_args_.empty());
+  EXPECT_TRUE(ch.quarantined_flags_.empty());
+  EXPECT_EQ(BorrowedSlotCount(*pool), borrowed_before);
+  EXPECT_FALSE(pool->flag_bits_.IsTaken(flag1));
+  EXPECT_FALSE(pool->flag_bits_.IsTaken(flag2));
+  EXPECT_FALSE(ch.transfer_failure_latched_);
 }
 
 }  // namespace hixl

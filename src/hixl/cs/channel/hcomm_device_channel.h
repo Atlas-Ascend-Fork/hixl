@@ -79,7 +79,6 @@ class HcommDeviceChannel : public HcommChannel {
   ~HcommDeviceChannel() override;
 
   Status Initialize(const ChannelContext &ctx) override;
-  Status Disconnect() override;
   Status Destroy() override;
   Status QueryCompleteStatus(void *complete_handle, HixlCompleteStatus *status) override;
   Status SetRemoteMemInfo(const CommMem &trans_flag) override;
@@ -94,6 +93,7 @@ class HcommDeviceChannel : public HcommChannel {
     return false;
   }
 
+  Status DoDisconnect() override;
   Status DoBatchTransferSync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                              uint32_t timeout_ms) override;
   Status DoBatchTransferAsync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
@@ -126,6 +126,7 @@ class HcommDeviceChannel : public HcommChannel {
   void ReleaseKernelArgs(std::vector<TransferKernelArgsBuffer> &kernel_args, int32_t device_id, int32_t slot_index,
                          bool stream_stopped, aclrtContext slot_ctx);
   void ReturnQuarantinedKernelArgs(aclrtContext slot_ctx);
+  aclrtContext GetTransferPoolContext() const;
   void ReleaseBuffers(std::vector<TransferKernelArgsBuffer> &buffers, aclrtContext slot_ctx) const;
   Status AllocateHostFlag(void *&host_flag) const;
   Status PrepareDeviceRemoteFlagAndKernel(void *&remote_flag) const;

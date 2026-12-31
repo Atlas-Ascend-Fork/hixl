@@ -170,6 +170,8 @@ Status HixlClient::RecvEndpointInfoResp(const CtrlMsgPluginPtr &connection,
 
 Status HixlClient::RegisterMem(const std::vector<MemHandleInfo> &mem_info_list) {
   std::unique_lock<std::shared_mutex> lock(mutex_);
+  HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient is already finalized, remote_engine:%s",
+                           remote_engine_.c_str());
   HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   for (const auto &mi : mem_info_list) {
     HIXL_CHK_STATUS_RET(client_transport_->RegisterMem(mi),
@@ -203,9 +205,13 @@ bool HixlClient::MatchesDialAddr(const std::string &listen_info) const {
          port == static_cast<int32_t>(server_port_);
 }
 
-Status HixlClient::Disconnect() {
-  std::unique_lock<std::shared_mutex> lock(mutex_);
-  if (!is_connected_) {
+bool HixlClient::IsConnected() const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  return is_connected_ && !is_finalized_;
+}
+
+Status HixlClient::DisconnectLocked() {
+  if (is_finalized_ || !is_connected_) {
     return SUCCESS;
   }
   ClearTransferReqs();
@@ -214,9 +220,47 @@ Status HixlClient::Disconnect() {
   return ret;
 }
 
+Status HixlClient::Disconnect() {
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  return DisconnectLocked();
+}
+
+Status HixlClient::RebuildLinkForMD(uint32_t timeout_ms, const EngineMd &md) {
+  std::unique_lock<std::shared_mutex> lock(mutex_, std::try_to_lock);
+  HIXL_CHK_BOOL_RET_STATUS(lock.owns_lock(), FAILED,
+                           "[HixlClient] Link mutex is busy with concurrent operation, remote_engine:%s",
+                           remote_engine_.c_str());
+  HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient is already finalized, remote_engine:%s",
+                           remote_engine_.c_str());
+  if (!local_mem_changed_ && is_connected_ && imported_mem_.has_value() && *imported_mem_ == md.mem) {
+    HIXL_EVENT("[HixlClient] metadata (md) import reuses link, mem_bytes:%zu bytes, remote_engine:%s", md.mem.size(),
+               remote_engine_.c_str());
+    return SUCCESS;
+  }
+  const uint32_t active_use_count = use_count_.load(std::memory_order_acquire);
+  const bool requests_empty = request_manager_.Empty();
+  HIXL_CHK_BOOL_RET_STATUS(active_use_count == 0U && requests_empty, FAILED,
+                           "[HixlClient] Link is busy with in-flight transfers, remote_engine:%s, use_count:%u, "
+                           "requests_empty:%d",
+                           remote_engine_.c_str(), active_use_count, static_cast<int32_t>(requests_empty));
+  AcquireUse();
+  HIXL_DISMISSABLE_GUARD(use_guard, [this]() { ReleaseUse(); });
+  HIXL_EVENT("[HixlClient] rebuild link, mem_bytes:%zu bytes, remote_engine:%s", md.mem.size(), remote_engine_.c_str());
+  // Local additions were pushed on register; reconnect pulls the latest table while holding mutex_ continuously.
+  // On failure, is_connected_ stays false so ClientManager evicts and finalizes the broken link.
+  HIXL_CHK_STATUS_RET(DisconnectLocked(), "HixlClient disconnect before rebuild failed, remote_engine:%s",
+                      remote_engine_.c_str());
+  HIXL_CHK_STATUS_RET(ConnectLocked(timeout_ms), "HixlClient reconnect failed, remote_engine:%s",
+                      remote_engine_.c_str());
+  local_mem_changed_ = false;
+  imported_mem_ = md.mem;
+  return SUCCESS;
+}
+
 Status HixlClient::ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md, bool link_built_for_md) {
   if (!MatchesDialAddr(md.listen_info)) {
-    HIXL_LOGE(PARAM_INVALID, "[HixlClient] md listen_info:%s differs from the dialed address %s:%u, remote_engine:%s",
+    HIXL_LOGE(PARAM_INVALID,
+              "[HixlClient] metadata (md) listen_info:%s differs from the dialed address %s:%u, remote_engine:%s",
               md.listen_info.c_str(), server_ip_.c_str(), server_port_, remote_engine_.c_str());
     return PARAM_INVALID;
   }
@@ -225,41 +269,28 @@ Status HixlClient::ImportRemoteMD(uint32_t timeout_ms, const EngineMd &md, bool 
   if (IsHcommDirectMemImportSupported()) {
     return ImportRemoteMemWithoutRebuild(timeout_ms, md);
   }
-  bool reuse = false;
-  {
+  if (link_built_for_md) {
     std::unique_lock<std::shared_mutex> lock(mutex_);
-    // Reuse when no local registration is pending and md.mem equals the text of the last import. The CS layer
-    // sorts the entries, so the same memory set always gives the same text.
-    reuse = link_built_for_md ||
-            (!local_mem_changed_ && is_connected_ && imported_mem_.has_value() && *imported_mem_ == md.mem);
-    if (reuse) {
-      imported_mem_ = md.mem;
-    }
-  }
-  // A link built otherwise, as by Connect or by a transfer, has no record of the memories it synced; its first
-  // import rebuilds it, so memory the peer registered after the link was built becomes reachable.
-  if (reuse) {
-    HIXL_EVENT("[HixlClient] md import reuses link, mem_bytes:%zu bytes, remote_engine:%s", md.mem.size(),
+    HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient is already finalized, remote_engine:%s",
+                             remote_engine_.c_str());
+    imported_mem_ = md.mem;
+    HIXL_EVENT("[HixlClient] metadata (md) import reuses link, mem_bytes:%zu bytes, remote_engine:%s", md.mem.size(),
                remote_engine_.c_str());
     return SUCCESS;
   }
-  // Rebuild tears the link down; reject while transfers are in flight.
-  HIXL_CHK_BOOL_RET_STATUS(!IsBusy(), FAILED, "[HixlClient] Link is busy with in-flight transfers, remote_engine:%s",
-                           remote_engine_.c_str());
-  AcquireUse();
-  HIXL_DISMISSABLE_GUARD(use_guard, [this]() { ReleaseUse(); });
-  HIXL_EVENT("[HixlClient] rebuild link, mem_bytes:%zu bytes, remote_engine:%s", md.mem.size(), remote_engine_.c_str());
-  // Local additions were pushed on register; reconnect pulls the latest table.
-  // Return errors as-is; later transfers or the heartbeat judge link health.
-  HIXL_CHK_STATUS_RET(Disconnect(), "HixlClient disconnect before rebuild failed, remote_engine:%s",
-                      remote_engine_.c_str());
-  HIXL_CHK_STATUS_RET(Connect(timeout_ms), "HixlClient reconnect failed, remote_engine:%s", remote_engine_.c_str());
   {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
-    local_mem_changed_ = false;
-    imported_mem_ = md.mem;
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient is already finalized, remote_engine:%s",
+                             remote_engine_.c_str());
+    // Reuse when no local registration is pending and md.mem equals the text of the last import. The CS layer
+    // sorts the entries, so the same memory set always gives the same text.
+    if (!local_mem_changed_ && is_connected_ && imported_mem_.has_value() && *imported_mem_ == md.mem) {
+      HIXL_EVENT("[HixlClient] metadata (md) import reuses link, mem_bytes:%zu bytes, remote_engine:%s", md.mem.size(),
+                 remote_engine_.c_str());
+      return SUCCESS;
+    }
   }
-  return SUCCESS;
+  return RebuildLinkForMD(timeout_ms, md);
 }
 
 Status HixlClient::ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const EngineMd &md) {
@@ -269,10 +300,12 @@ Status HixlClient::ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const Engi
   // mutex_ is held exclusively across the transport call, like Connect(): the transport is destroyed by a concurrent
   // Finalize otherwise, and it exchanges control-plane messages that must not interleave with SendNotify.
   std::unique_lock<std::shared_mutex> lock(mutex_);
+  HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient is already finalized, remote_engine:%s",
+                           remote_engine_.c_str());
   HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   // Recovery is the caller's decision: Disconnect then import again.
   HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED,
-                           "[HixlClient] md import rejected, link is not connected, remote_engine:%s",
+                           "[HixlClient] metadata (md) import rejected, link is not connected, remote_engine:%s",
                            remote_engine_.c_str());
   HIXL_CHK_STATUS_RET(client_transport_->ImportRemoteMem(md.mem, timeout_ms),
                       "Failed to import remote mem, remote_engine:%s", remote_engine_.c_str());
@@ -281,8 +314,9 @@ Status HixlClient::ImportRemoteMemWithoutRebuild(uint32_t timeout_ms, const Engi
   return SUCCESS;
 }
 
-Status HixlClient::Connect(uint32_t timeout_ms) {
-  std::unique_lock<std::shared_mutex> lock(mutex_);
+Status HixlClient::ConnectLocked(uint32_t timeout_ms) {
+  HIXL_CHK_BOOL_RET_STATUS(!is_finalized_, FAILED, "HixlClient is already finalized, remote_engine:%s",
+                           remote_engine_.c_str());
   HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   HIXL_EVENT("[HixlClient] connect link start, local_engine:%s, remote_engine:%s, timeout_ms:%u", local_engine_.c_str(),
              remote_engine_.c_str(), timeout_ms);
@@ -302,6 +336,11 @@ Status HixlClient::Connect(uint32_t timeout_ms) {
              local_engine_.c_str(), remote_engine_.c_str(), timeout_ms);
   LogLinkPairs("connect link success");
   return SUCCESS;
+}
+
+Status HixlClient::Connect(uint32_t timeout_ms) {
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  return ConnectLocked(timeout_ms);
 }
 
 Status HixlClient::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,

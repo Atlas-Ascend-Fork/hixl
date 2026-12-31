@@ -97,14 +97,10 @@ Status MultiChannelDispatcher::SubmitSingleWorker(bool is_get, const std::vector
   TransferReq token = nullptr;
   HIXL_CHK_STATUS_RET(TransferRequestManager::AllocateId(token),
                       "MultiChannelDispatcher failed to allocate async transfer request token");
-  CompleteHandle ch = nullptr;
-  Status worker_ret = WorkerBatchAsyncCall(is_get, handles_.front(), ConvertDescs(descs), ch);
-  HIXL_CHK_STATUS_RET(worker_ret,
-                      "MultiChannelDispatcher single worker async submit failed, desc_count:%zu, timeout_ms:%u",
-                      descs.size(), timeout_ms);
-  HIXL_CHK_STATUS_RET(RecordAsyncWorkers(*req, {{0U, ch}}, token),
-                      "MultiChannelDispatcher record single worker failed");
-  return SUCCESS;
+  std::vector<WorkerResult> worker_results(1U);
+  const Status worker_ret =
+      WorkerBatchAsyncCall(is_get, handles_.front(), ConvertDescs(descs), worker_results[0].handle);
+  return CollectAsyncWorkers(worker_ret, worker_results, req, token);
 }
 
 Status MultiChannelDispatcher::SubmitWorkersToPool(const SubmitContext &ctx,
@@ -133,18 +129,78 @@ Status MultiChannelDispatcher::SubmitWorkersToPool(const SubmitContext &ctx,
   return CollectFutures(futures);
 }
 
+PartialSubmitDrainResult MultiChannelDispatcher::DrainSubmittedWorkers(std::vector<WorkerEntry> &workers,
+                                                                       uint32_t timeout_ms) {
+  const PartialSubmitDrainResult drain_ret =
+      DrainPartialSubmitLoop(timeout_ms, [this, &workers](bool &any_pending, bool &any_query_failed) {
+        for (auto &entry : workers) {
+          if (entry.handle == nullptr || entry.state != WorkerState::PENDING) {
+            continue;
+          }
+          if (entry.client_idx >= handles_.size() || handles_[entry.client_idx] == nullptr) {
+            entry.state = WorkerState::FAILED;
+            any_query_failed = true;
+            continue;
+          }
+          HixlCompleteStatus cs = HIXL_COMPLETE_STATUS_WAITING;
+          const Status ret =
+              static_cast<Status>(HixlCSClientQueryCompleteStatus(handles_[entry.client_idx], entry.handle, &cs));
+          if (ret != SUCCESS) {
+            entry.state = WorkerState::FAILED;
+            any_query_failed = true;
+            HIXL_LOGE(ret, "MultiChannelDispatcher drain query failed, client_idx:%zu", entry.client_idx);
+          } else if (cs != HIXL_COMPLETE_STATUS_WAITING) {
+            entry.state =
+                (ToTransferStatus(cs) == TransferStatus::COMPLETED) ? WorkerState::COMPLETED : WorkerState::FAILED;
+          } else {
+            any_pending = true;
+          }
+        }
+      });
+  if (drain_ret == PartialSubmitDrainResult::kTimedOut) {
+    HIXL_LOGE(TIMEOUT, "MultiChannelDispatcher drain submitted workers timed out, timeout_ms:%u", timeout_ms);
+  }
+  return drain_ret;
+}
+
+Status MultiChannelDispatcher::DrainPartialSubmit(Status err, const std::vector<WorkerResult> &worker_results,
+                                                  uint32_t timeout_ms) {
+  std::vector<WorkerEntry> submitted;
+  submitted.reserve(worker_results.size());
+  for (size_t i = 0U; i < worker_results.size(); ++i) {
+    if (worker_results[i].handle != nullptr) {
+      submitted.push_back({i, worker_results[i].handle});
+    }
+  }
+  if (submitted.empty()) {
+    return err;
+  }
+  const PartialSubmitDrainResult drain_ret = DrainSubmittedWorkers(submitted, timeout_ms);
+  if (drain_ret != PartialSubmitDrainResult::kDrained) {
+    const Status escalated = EscalatePartialSubmitError(err, drain_ret);
+    HIXL_LOGE(escalated, "MultiChannelDispatcher failed to drain %zu submitted workers after error:%u, drain_ret:%u",
+              submitted.size(), static_cast<uint32_t>(err), static_cast<uint32_t>(drain_ret));
+    return escalated;
+  }
+  return err;
+}
+
 Status MultiChannelDispatcher::CollectAsyncWorkers(Status submit_ret, std::vector<WorkerResult> &worker_results,
                                                    TransferReq *req, TransferReq token) {
-  // 提交失败后在途传输由调用方负责（既有内核约定），此处仅透传错误
-  HIXL_CHK_STATUS_RET(submit_ret, "MultiChannelDispatcher async submit failed, worker_count:%zu",
-                      worker_results.size());
+  if (submit_ret != SUCCESS) {
+    HIXL_LOGE(submit_ret, "MultiChannelDispatcher async submit failed, worker_count:%zu", worker_results.size());
+    return DrainPartialSubmit(submit_ret, worker_results, kPartialSubmitDrainTimeoutMs);
+  }
   std::vector<WorkerEntry> workers;
   workers.reserve(worker_results.size());
   for (size_t i = 0U; i < worker_results.size(); ++i) {
     workers.push_back({i, worker_results[i].handle});
   }
-  HIXL_CHK_STATUS_RET(RecordAsyncWorkers(*req, std::move(workers), token),
-                      "MultiChannelDispatcher record workers failed");
+  const Status record_ret = RecordAsyncWorkers(*req, std::move(workers), token);
+  if (record_ret != SUCCESS) {
+    HIXL_LOGE(record_ret, "MultiChannelDispatcher record workers failed, worker_count:%zu", worker_results.size());
+    return DrainPartialSubmit(record_ret, worker_results, kPartialSubmitDrainTimeoutMs);
+  }
   return SUCCESS;
 }
 
@@ -188,7 +244,7 @@ Status MultiChannelDispatcher::CheckStatus(const TransferReq &req, TransferStatu
   bool any_failed = false;
   // Exclusive polling ownership allows mutating lease.Value() in place.
   QueryWorkersStatus(lease.Value(), any_waiting, any_failed);
-  if (any_failed || !any_waiting) {
+  if (!any_waiting) {
     status = any_failed ? TransferStatus::FAILED : TransferStatus::COMPLETED;
     lease.MarkTerminal();
     return SUCCESS;

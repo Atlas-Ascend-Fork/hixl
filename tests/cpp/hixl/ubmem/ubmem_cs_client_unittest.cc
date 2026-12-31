@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
@@ -21,12 +22,14 @@
 #include "securec.h"
 
 #include "ascendcl_stub.h"
-#include "cs/channel/channel.h"
+#include "common/ctrl_msg.h"
 #include "common/hixl_inner_types.h"
+#include "common/scope_guard.h"
 #include "cs/ubmem/ubmem_aicpu_types.h"
 
 #define private public
 #define protected public
+#include "cs/channel/channel.h"
 #include "cs/ubmem/ubmem_channel.h"
 #include "cs/ubmem/ubmem_engine.h"
 #undef protected
@@ -331,11 +334,13 @@ class UbMemCsClientUt : public ::testing::Test {
     MemHandle mem_handle = nullptr;
     HIXL_CHK_STATUS_RET(cli_.local_endpoint_->RegisterMem(nullptr, mem, mem_handle));
     CommMem imported{};
-    std::vector<HixlMemDesc> descs;
+    std::vector<ExportedMemDesc> descs;
     HIXL_CHK_STATUS_RET(cli_.local_endpoint_->ExportMem(descs), "export own registered memory failed");
     HIXL_CHK_BOOL_RET_STATUS(!descs.empty(), PARAM_INVALID, "own registered memory was not exported");
-    HIXL_CHK_STATUS_RET(cli_.local_endpoint_->ImportMem(descs.back().export_desc, descs.back().export_len, imported),
-                        "import own registered memory failed");
+    HIXL_CHK_STATUS_RET(
+        cli_.local_endpoint_->ImportMem(descs.back().export_bytes.data(),
+                                        static_cast<uint32_t>(descs.back().export_bytes.size()), imported),
+        "import own registered memory failed");
     if (remote_addr != nullptr) {
       *remote_addr = imported.addr;
     }
@@ -943,6 +948,86 @@ TEST_F(UbMemCsClientUt, DeviceDeferredBufferFreeWaitsUntilLastSlotRefAborts) {
   EXPECT_EQ(acl_stub_->stream_abort_count_, 1U);
   EXPECT_TRUE(ubmem_channel->engine_->deferred_buffers_.empty());
   EXPECT_EQ(acl_stub_->live_allocs_.size(), baseline_live);
+}
+
+TEST_F(UbMemCsClientUt, DeviceDisconnectAndReconnectClearsLatchAndFlushesDeferredBuffers) {
+  ASSERT_EQ(CreateClient(ENDPOINT_LOC_TYPE_DEVICE), SUCCESS);
+  void *remote_addr = nullptr;
+  ASSERT_EQ(ImportOwnRemoteMem(dst_, sizeof(dst_), &remote_addr), SUCCESS);
+  HixlOneSideOpDesc desc{remote_addr, src_, sizeof(src_)};
+  ASSERT_EQ(cli_.mem_store_.RecordMemory(true, remote_addr, sizeof(dst_)), SUCCESS);
+  ASSERT_EQ(cli_.mem_store_.RecordMemory(false, src_, sizeof(src_)), SUCCESS);
+
+  const size_t baseline_live = acl_stub_->live_allocs_.size();
+  acl_stub_->block_host_flag_copy_ = true;
+  void *pending_handle = nullptr;
+  ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &pending_handle), SUCCESS);
+  acl_stub_->fail_next_aicpu_sync_ = true;
+  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 1000U), static_cast<Status>(ACL_ERROR_RT_INTERNAL_ERROR));
+  EXPECT_TRUE(cli_.client_channel_->transfer_failure_latched_);
+
+  auto *ubmem_channel = dynamic_cast<UbMemChannel *>(cli_.client_channel_.get());
+  ASSERT_NE(ubmem_channel, nullptr);
+  EXPECT_EQ(ubmem_channel->engine_->deferred_buffers_.size(), 1U);
+
+  ASSERT_EQ(cli_.client_channel_->Disconnect(), SUCCESS);
+  EXPECT_FALSE(cli_.client_channel_->transfer_failure_latched_);
+  EXPECT_EQ(cli_.client_channel_->transfer_failure_status_, SUCCESS);
+  EXPECT_GE(acl_stub_->stream_abort_count_, 1U);
+  EXPECT_TRUE(ubmem_channel->engine_->pending_handles_.empty());
+  EXPECT_EQ(ubmem_channel->engine_->active_slot_, nullptr);
+  EXPECT_TRUE(ubmem_channel->engine_->deferred_buffers_.empty());
+  EXPECT_EQ(acl_stub_->live_allocs_.size(), baseline_live);
+
+  ChannelDesc ch_desc{};
+  ASSERT_EQ(cli_.client_channel_->Connect(ch_desc, 1000U), SUCCESS);
+  acl_stub_->block_host_flag_copy_ = false;
+  EXPECT_EQ(cli_.BatchPutSync(&desc, 1U, 1000U), SUCCESS);
+}
+
+TEST_F(UbMemCsClientUt, DeviceCheckStatusSwitchesToPoolContextFromNullAndRestoresCallerContext) {
+  ASSERT_EQ(CreateClient(ENDPOINT_LOC_TYPE_DEVICE), SUCCESS);
+  HixlOneSideOpDesc desc{};
+  aclrtContext pool_ctx = nullptr;
+  aclrtContext slot_ctx = nullptr;
+  ASSERT_NO_FATAL_FAILURE(PrepareTransferMemory(desc, pool_ctx, slot_ctx));
+
+  aclrtContext saved_ctx = nullptr;
+  ASSERT_EQ(aclrtGetCurrentContext(&saved_ctx), ACL_SUCCESS);
+  HIXL_MAKE_GUARD(restore_ctx, ([saved_ctx]() { (void)aclrtSetCurrentContext(saved_ctx); }));
+
+  acl_stub_->block_host_flag_copy_ = true;
+  void *qh1 = nullptr;
+  ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &qh1), SUCCESS);
+  auto *h1 = static_cast<UbMemEngine::UbMemCompleteHandle *>(qh1);
+  ASSERT_EQ(aclrtSetCurrentContext(nullptr), ACL_SUCCESS);
+  acl_stub_->ClearContextRecords();
+  const int32_t set_before = acl_stub_->set_current_context_calls_;
+
+  HixlCompleteStatus status = HIXL_COMPLETE_STATUS_COMPLETED;
+  ASSERT_EQ(cli_.QueryCompleteStatus(qh1, &status), SUCCESS);
+  EXPECT_EQ(status, HIXL_COMPLETE_STATUS_WAITING);
+  EXPECT_EQ(acl_stub_->set_current_context_calls_, set_before);
+  EXPECT_TRUE(acl_stub_->memcpy_contexts_.empty());
+
+  *static_cast<uint64_t *>(h1->host_flag) = 1ULL;
+  ASSERT_EQ(cli_.QueryCompleteStatus(qh1, &status), SUCCESS);
+  EXPECT_EQ(status, HIXL_COMPLETE_STATUS_COMPLETED);
+  EXPECT_EQ(acl_stub_->memcpy_contexts_, std::vector<aclrtContext>({pool_ctx}));
+
+  void *qh2 = nullptr;
+  ASSERT_EQ(cli_.BatchPutAsync(&desc, 1U, &qh2), SUCCESS);
+  auto *h2 = static_cast<UbMemEngine::UbMemCompleteHandle *>(qh2);
+  const aclrtContext caller_ctx = reinterpret_cast<aclrtContext>(0x1234U);
+  ASSERT_EQ(aclrtSetCurrentContext(caller_ctx), ACL_SUCCESS);
+  acl_stub_->ClearContextRecords();
+  *static_cast<uint64_t *>(h2->host_flag) = 1ULL;
+  ASSERT_EQ(cli_.QueryCompleteStatus(qh2, &status), SUCCESS);
+  EXPECT_EQ(status, HIXL_COMPLETE_STATUS_COMPLETED);
+  EXPECT_EQ(acl_stub_->memcpy_contexts_, std::vector<aclrtContext>({pool_ctx}));
+  aclrtContext current_ctx = nullptr;
+  ASSERT_EQ(aclrtGetCurrentContext(&current_ctx), ACL_SUCCESS);
+  EXPECT_EQ(current_ctx, caller_ctx);
 }
 
 }  // namespace hixl

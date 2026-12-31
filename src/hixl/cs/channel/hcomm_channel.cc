@@ -133,7 +133,7 @@ Status HcommChannel::DoConnect(const ChannelDesc &channel_desc, uint32_t timeout
   return SUCCESS;
 }
 
-Status HcommChannel::Disconnect() {
+Status HcommChannel::DoDisconnect() {
   if (channel_handle_ == 0UL) {
     return SUCCESS;
   }

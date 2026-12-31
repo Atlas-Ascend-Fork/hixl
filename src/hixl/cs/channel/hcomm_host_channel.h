@@ -36,11 +36,11 @@ class HcommHostChannel : public HcommChannel {
   ~HcommHostChannel() override;
 
   Status Initialize(const ChannelContext &ctx) override;
-  Status Disconnect() override;
   Status Destroy() override;
   Status QueryCompleteStatus(void *complete_handle, HixlCompleteStatus *status) override;
 
  protected:
+  Status DoDisconnect() override;
   Status DoBatchTransferSync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                              uint32_t timeout_ms) override;
   Status DoBatchTransferAsync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,

@@ -334,22 +334,21 @@ Status HixlServer::DeregisterMem(MemHandle mem_handle) {
 }
 
 Status HixlServer::Finalize() {
-  std::lock_guard<std::mutex> lk(mtx_);
-  if (server_handle_ == nullptr) {
-    return SUCCESS;
-  }
-  void *const server_handle = server_handle_;
-  // 注销所有注册的内存
-  for (const auto &handle : handle_to_addr_) {
-    if (!handle.second.local_only) {
-      Status ret = HixlCSServerUnregMem(server_handle, handle.first);
-      if (ret != SUCCESS) {
-        HIXL_LOGE(ret, "Failed to deregister mem, handle:%p.", handle.first);
-      }
+  std::lock_guard<std::mutex> finalize_lk(finalize_mtx_);
+  void *server_handle = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (server_handle_ == nullptr) {
+      return SUCCESS;
     }
+    server_handle = server_handle_;
+    server_handle_ = nullptr;
+    handle_to_addr_.clear();
   }
-  handle_to_addr_.clear();
-  server_handle_ = nullptr;
+  // Release mtx_ before destroying the CS server so in-flight kGetMemInfoReq handlers running on
+  // HixlCSServer's thread pool can acquire mtx_ and exit cleanly without AB-BA deadlock.
+  // HixlCSServerDestroy stops the listener and drains msg_handler_ workers first, then tears down
+  // channels and unregisters all registered memory in Endpoint::Finalize() with no concurrent RPCs.
   HIXL_CHK_STATUS_RET(HixlCSServerDestroy(server_handle), "Failed to destroy hixl server, server_handle:%p.",
                       server_handle);
   return SUCCESS;

@@ -38,7 +38,6 @@ class HostRoceChannel final : public Channel {
   Status Initialize(const ChannelContext &ctx) override;
   Status StepServerHandshake(const std::vector<uint8_t> &in_payload, std::vector<uint8_t> &out_payload,
                              bool &done) override;
-  Status Disconnect() override;
   Status Destroy() override;
   Status RegMem(const char *tag, const CommMem *mem, MemHandle *handle) override;
   Status UnregMem(MemHandle handle) override;
@@ -55,6 +54,7 @@ class HostRoceChannel final : public Channel {
 
  protected:
   Status DoConnect(const ChannelDesc &desc, uint32_t timeout_ms) override;
+  Status DoDisconnect() override;
   Status StepClientHandshake(const ChannelDesc &desc, const std::vector<uint8_t> &in_payload,
                              std::vector<uint8_t> &out_payload, bool &done) override;
   Status DoBatchTransferSync(bool read, const HixlOneSideOpDesc *descs, uint32_t count, uint32_t timeout_ms) override;

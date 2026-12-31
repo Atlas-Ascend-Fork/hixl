@@ -190,7 +190,10 @@ inline ClientPtr InjectClient(HixlEngine &engine, const std::string &remote_engi
   // dial address first; keep the injected link consistent with that invariant.
   {
     std::unique_lock<std::shared_mutex> lock(engine.mutex_);
-    engine.remote_listen_addrs_[remote_engine] = std::string(dial_ip) + ":" + std::to_string(dial_port);
+    const std::string host(dial_ip);
+    const bool is_ipv6 = host.find(':') != std::string::npos && (host.empty() || host.front() != '[');
+    const std::string formatted_host = is_ipv6 ? ("[" + host + "]") : host;
+    engine.remote_listen_addrs_[remote_engine] = formatted_host + ":" + std::to_string(dial_port);
   }
   engine.client_manager_.clients_[remote_engine] = client;
   return client;

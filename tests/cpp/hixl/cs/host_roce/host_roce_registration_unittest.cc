@@ -23,6 +23,7 @@
 #include <mutex>
 #include <cstring>
 #include "ascendcl_stub.h"
+#include "common/ctrl_msg.h"
 #include "common/scope_guard.h"
 #include "cs/host_roce/host_roce_test_helpers.h"
 
@@ -54,17 +55,21 @@ TEST_F(HostRoceUt, DuplicateLogicalRegistrationsShareMrAndImportReferenceCounts)
   ASSERT_EQ(ep->RegisterMem("one", mem, first), SUCCESS);
   ASSERT_EQ(ep->RegisterMem("two", mem, second), SUCCESS);
   EXPECT_EQ(verbs->registrations, 1);
-  std::vector<HixlMemDesc> exported;
+  std::vector<ExportedMemDesc> exported;
   ASSERT_EQ(ep->ExportMem(exported), SUCCESS);
   ASSERT_EQ(exported.size(), 2);
   CommMem imported{};
   for (int i = 0; i < 2; ++i)
-    ASSERT_EQ(ep->ImportMem(exported[0].export_desc, exported[0].export_len, imported), SUCCESS);
+    ASSERT_EQ(ep->ImportMem(exported[0].export_bytes.data(), static_cast<uint32_t>(exported[0].export_bytes.size()),
+                            imported),
+              SUCCESS);
   auto *native = dynamic_cast<HostRoceEndpoint *>(ep.get());
   HostRoceMemDesc found;
-  EXPECT_EQ(ep->UnimportMem(exported[0].export_desc, exported[0].export_len), SUCCESS);
+  EXPECT_EQ(ep->UnimportMem(exported[0].export_bytes.data(), static_cast<uint32_t>(exported[0].export_bytes.size())),
+            SUCCESS);
   EXPECT_EQ(native->FindRemote(reinterpret_cast<uint64_t>(local), sizeof(local), found), SUCCESS);
-  EXPECT_EQ(ep->UnimportMem(exported[0].export_desc, exported[0].export_len), SUCCESS);
+  EXPECT_EQ(ep->UnimportMem(exported[0].export_bytes.data(), static_cast<uint32_t>(exported[0].export_bytes.size())),
+            SUCCESS);
   EXPECT_EQ(native->FindRemote(reinterpret_cast<uint64_t>(local), sizeof(local), found), PARAM_INVALID);
   EXPECT_EQ(ep->DeregisterMem(first), SUCCESS);
   std::shared_ptr<HostRoceLocalMemory> remaining;
@@ -247,11 +252,12 @@ TEST_F(HostRoceUt, DeviceRegistrationUsesDeclaredSpanWithoutAddressRange) {
   EXPECT_EQ(found->mr->size, 8U);
   EXPECT_EQ(found->mr->memory_device, 3U);
   EXPECT_EQ(native->FindLocal(reinterpret_cast<uint64_t>(allocation + 12), 1, found), PARAM_INVALID);
-  std::vector<HixlMemDesc> exported;
+  std::vector<ExportedMemDesc> exported;
   ASSERT_EQ(ep->ExportMem(exported), SUCCESS);
   for (const auto &wire : exported) {
     HostRoceMemDesc desc;
-    ASSERT_EQ(DecodeHostRoceMem(wire.export_desc, wire.export_len, desc), SUCCESS);
+    ASSERT_EQ(DecodeHostRoceMem(wire.export_bytes.data(), static_cast<uint32_t>(wire.export_bytes.size()), desc),
+              SUCCESS);
     EXPECT_EQ(desc.size, 8U);
   }
 }
@@ -302,13 +308,14 @@ TEST_F(HostRoceUt, RegistrationRangeSkipsAddressRangeAndUbSegmentForNonDeviceAtt
 }
 // 导出的本地内存描述应当是设备内存类型
 void ExpectLocalExportedAsDeviceMemory(const EndpointPtr &ep) {
-  std::vector<HixlMemDesc> exported;
+  std::vector<ExportedMemDesc> exported;
   ASSERT_EQ(ep->ExportMem(exported), SUCCESS);
   bool saw_local_export = false;
-  for (const auto &desc : exported) {
-    if (desc.tag == "local") {
+  for (const auto &item : exported) {
+    if (item.desc.tag == "local") {
       HostRoceMemDesc wire{};
-      ASSERT_EQ(DecodeHostRoceMem(desc.export_desc, desc.export_len, wire), SUCCESS);
+      ASSERT_EQ(DecodeHostRoceMem(item.export_bytes.data(), static_cast<uint32_t>(item.export_bytes.size()), wire),
+                SUCCESS);
       EXPECT_EQ(wire.type, static_cast<uint32_t>(COMM_MEM_TYPE_DEVICE));
       saw_local_export = true;
     }

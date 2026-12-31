@@ -255,17 +255,25 @@ Status UbMemMemory::Impl::LocalMemory::ExportSegment(const MemDesc &mem, MemType
                                                      bool is_retained, LocalMemSegment &segment) {
   segment.pa_handle = pa_handle;
   segment.info = {mem.addr, mem.len, {}, is_retained, type};
-  HIXL_DISMISSABLE_GUARD(fail_guard, ([&segment]() { ReleaseSegment(segment); }));
+  HIXL_DISMISSABLE_GUARD(fail_guard, ([&segment]() {
+                           if (segment.info.is_retained && segment.pa_handle != nullptr) {
+                             HIXL_CHK_ACL(aclrtFreePhysical(segment.pa_handle),
+                                          "Free retained handle failed, block_addr:%lu, block_len:%zu bytes, "
+                                          "pa_handle:%p.",
+                                          segment.info.va_addr, segment.info.len, segment.pa_handle);
+                             segment.pa_handle = nullptr;
+                           }
+                         }));
   if (is_retained) {
-    HIXL_CHK_STATUS_RET(
-        UbMemAllocator::GetOrExportForeignShareHandle(mem.addr, mem.len, pa_handle, segment.info.share_handle),
-        "Export foreign fabric share handle failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
+    HIXL_CHK_STATUS_RET(UbMemAllocator::ExportAndRecordForeignRange(pa_handle, segment.info),
+                        "Export foreign fabric share handle failed, block_addr:%lu, block_len:%zu bytes.", mem.addr,
+                        mem.len);
   } else {
     HIXL_CHK_STATUS_RET(UbMemAllocator::ExportToShareableHandle(mem.addr, segment.info.share_handle),
                         "Export own fabric share handle failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
+    // The range is exported as of here, so any endpoint of this process may address it at its original VA.
+    UbMemAllocator::RecordExportedRange(segment.info);
   }
-  // The range is exported as of here, so any endpoint of this process may address it at its original VA.
-  UbMemAllocator::RecordExportedRange(segment.info);
   HIXL_DISMISS_GUARD(fail_guard);
   return SUCCESS;
 }

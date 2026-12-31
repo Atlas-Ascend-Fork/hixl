@@ -82,7 +82,7 @@ class Endpoint {
 
   Status RegisterMem(const char *mem_tag, const CommMem &mem, MemHandle &mem_handle);
   Status DeregisterMem(MemHandle mem_handle);
-  Status ExportMem(std::vector<HixlMemDesc> &mem_descs);
+  Status ExportMem(std::vector<ExportedMemDesc> &mem_descs);
   Status CreateChannel(const ChannelDesc &channel_desc, ChannelHandle &channel_handle, uint32_t timeout_ms);
   ChannelPtr GetChannel(ChannelHandle handle) const;
   Status DestroyChannel(ChannelHandle channel_handle);
@@ -145,6 +145,8 @@ class Endpoint {
 
  private:
   std::vector<ChannelPtr> TakeChannels();
+  Status ExportMemDescLocked(std::map<MemHandle, HixlMemDesc>::iterator it, HixlMemDesc &desc,
+                             std::vector<uint8_t> &export_bytes);
   Status UnregisterPendingHostMems();
 
   mutable std::mutex mutex_;

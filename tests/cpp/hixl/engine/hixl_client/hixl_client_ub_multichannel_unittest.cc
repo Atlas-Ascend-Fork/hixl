@@ -20,6 +20,8 @@
 #include <gmock/gmock.h>
 
 #define private public
+#include "cs/channel/hcomm_host_channel.h"
+#include "cs/hixl_cs_client.h"
 #include "engine/session/transfer_request_manager.h"
 #include "engine/transport/ub_multi_channel_transport.h"
 #undef private
@@ -445,6 +447,181 @@ TEST_F(UbMultiChannelTransportUTest, ImportRemoteMemTargetsAllWorkerHandles) {
   // Valid empty JSON succeeds on worker 0; null worker 1 verifies every worker handle is visited.
   transport->dispatchers_[CommType::COMM_TYPE_UB_H2H].handles_[1] = nullptr;
   EXPECT_EQ(transport->ImportRemoteMem("[]", 1000U), PARAM_INVALID);
+}
+
+namespace {
+CompleteHandleInfo *AllocateHostChannelSlot(HcommHostChannel &channel, uint64_t initial_flag, int32_t &out_idx) {
+  constexpr uint32_t kRoceCompleteMagicForTest = 0x524F4345U;
+  out_idx = channel.AcquireFlagIndex();
+  EXPECT_GE(out_idx, 0);
+  if (out_idx < 0) {
+    return nullptr;
+  }
+  auto *handle = new CompleteHandleInfo{};
+  handle->magic = kRoceCompleteMagicForTest;
+  handle->flag_index = out_idx;
+  handle->flag_address = &channel.flag_queue_[static_cast<size_t>(out_idx)];
+  channel.live_handles_[static_cast<size_t>(out_idx)] = handle;
+  channel.flag_queue_[static_cast<size_t>(out_idx)] = initial_flag;
+  return handle;
+}
+
+class ControlledUbTransport : public UbClientTransport {
+ public:
+  ControlledUbTransport() : UbClientTransport({}) {}
+
+  using UbClientTransport::DrainPartialSubReqs;
+  using UbClientTransport::SubmitAndRecordAsyncTable;
+
+  Status h2h_submit_ret{SUCCESS};
+  Status d2d_check_ret{SUCCESS};
+  Status h2h_check_ret{SUCCESS};
+  TransferStatus d2d_status{TransferStatus::COMPLETED};
+  TransferStatus h2h_status{TransferStatus::COMPLETED};
+  uint32_t d2d_waiting_polls{0U};
+  uint32_t h2h_waiting_polls{0U};
+  uint32_t d2d_polls{0U};
+  uint32_t h2h_polls{0U};
+  bool d2d_always_waiting{false};
+
+ protected:
+  Status SubmitDescsForType(CommType type, const std::vector<TransferOpDesc> &, bool, uint32_t, bool,
+                            TransferReq &req) override {
+    if (type == CommType::COMM_TYPE_UB_D2D) {
+      req = reinterpret_cast<TransferReq>(0x6101);
+      return SUCCESS;
+    }
+    if (h2h_submit_ret != SUCCESS) {
+      return h2h_submit_ret;
+    }
+    req = reinterpret_cast<TransferReq>(0x6102);
+    return SUCCESS;
+  }
+
+  Status CheckSubReqStatus(const SubReq &sub, TransferStatus &sub_status) override {
+    if (sub.type == CommType::COMM_TYPE_UB_D2D) {
+      ++d2d_polls;
+      if (d2d_always_waiting || d2d_polls <= d2d_waiting_polls) {
+        sub_status = TransferStatus::WAITING;
+        return SUCCESS;
+      }
+      sub_status = d2d_status;
+      return d2d_check_ret;
+    }
+    ++h2h_polls;
+    if (h2h_polls <= h2h_waiting_polls) {
+      sub_status = TransferStatus::WAITING;
+      return SUCCESS;
+    }
+    sub_status = h2h_status;
+    return h2h_check_ret;
+  }
+};
+}  // namespace
+
+TEST_F(UbMultiChannelTransportUTest, MultiChannelDispatcherPartialSubmitDrainsHandlesAndReclaimsSlots) {
+  HixlCSClient c0;
+  HixlCSClient c1;
+  ASSERT_EQ(CreateStatusHostClient(c0), SUCCESS);
+  ASSERT_EQ(CreateStatusHostClient(c1), SUCCESS);
+  auto *ch0 = dynamic_cast<HcommHostChannel *>(c0.client_channel_.get());
+  ASSERT_NE(ch0, nullptr);
+  MultiChannelDispatcher dispatcher;
+  dispatcher.handles_ = {static_cast<HixlClientHandle>(&c0), static_cast<HixlClientHandle>(&c1)};
+
+  int32_t idx0 = -1;
+  CompleteHandleInfo *h0 = AllocateHostChannelSlot(*ch0, 1ULL, idx0);
+  ASSERT_NE(h0, nullptr);
+  std::vector<MultiChannelDispatcher::WorkerResult> partial_results = {{h0}, {nullptr}};
+  TransferReq req = nullptr;
+  EXPECT_EQ(
+      dispatcher.CollectAsyncWorkers(RESOURCE_EXHAUSTED, partial_results, &req, reinterpret_cast<TransferReq>(0x9001)),
+      RESOURCE_EXHAUSTED);
+  EXPECT_EQ(req, nullptr);
+  EXPECT_EQ(dispatcher.async_workers_.Size(), 0U);
+  EXPECT_EQ(ch0->live_handles_[static_cast<size_t>(idx0)], nullptr);
+  EXPECT_EQ(ch0->flag_queue_[static_cast<size_t>(idx0)], 0ULL);
+  EXPECT_EQ(ch0->top_index_, ch0->live_handles_.size());
+
+  int32_t idx1 = -1;
+  CompleteHandleInfo *h1 = AllocateHostChannelSlot(*ch0, 1ULL, idx1);
+  ASSERT_NE(h1, nullptr);
+  std::vector<MultiChannelDispatcher::WorkerResult> record_fail_results = {{h1}};
+  EXPECT_EQ(dispatcher.CollectAsyncWorkers(SUCCESS, record_fail_results, &req, nullptr), PARAM_INVALID);
+  EXPECT_EQ(ch0->live_handles_[static_cast<size_t>(idx1)], nullptr);
+  EXPECT_EQ(ch0->top_index_, ch0->live_handles_.size());
+}
+
+TEST_F(HixlClientUTest, UbClientTransportPartialAsyncSubmitDrainsEarlierSubReq) {
+  ControlledUbTransport transport;
+  SetupUbTransportWithSegments(transport);
+  transport.h2h_submit_ret = RESOURCE_EXHAUSTED;
+  transport.d2d_waiting_polls = 1U;
+  const std::vector<TransferOpDesc> mixed_descs = {{0x1000, 0x3000, 64U}, {0x5000, 0x7000, 64U}};
+  TransferReq req = nullptr;
+  EXPECT_EQ(transport.TransferAsync(mixed_descs, WRITE, req), RESOURCE_EXHAUSTED);
+  EXPECT_EQ(req, nullptr);
+  EXPECT_EQ(transport.async_workers_.Size(), 0U);
+  EXPECT_EQ(transport.d2d_polls, 2U);
+
+  transport.d2d_always_waiting = true;
+  UbClientTransport::SubReq waiting_sub{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(0x6101)};
+  EXPECT_EQ(transport.DrainPartialSubReqs(&waiting_sub, 1U, RESOURCE_EXHAUSTED, 20U), TIMEOUT);
+  EXPECT_EQ(transport.DrainPartialSubReqs(&waiting_sub, 1U, UNSUPPORTED, 10U), TIMEOUT);
+  EXPECT_EQ(transport.DrainPartialSubReqs(&waiting_sub, 1U, FAILED, 10U), FAILED);
+
+  transport.d2d_always_waiting = false;
+  transport.d2d_waiting_polls = 0U;
+  transport.d2d_check_ret = PARAM_INVALID;
+  UbClientTransport::SubReq err_sub{CommType::COMM_TYPE_UB_D2D, reinterpret_cast<TransferReq>(0x6101)};
+  EXPECT_EQ(transport.DrainPartialSubReqs(&err_sub, 1U, RESOURCE_EXHAUSTED, 10U), FAILED);
+  err_sub.status = TransferStatus::WAITING;
+  EXPECT_EQ(transport.DrainPartialSubReqs(&err_sub, 1U, UNSUPPORTED, 10U), FAILED);
+  transport.d2d_check_ret = SUCCESS;
+
+  transport.h2h_submit_ret = SUCCESS;
+  transport.d2d_polls = 0U;
+  transport.h2h_polls = 0U;
+  const TransferReq dup_token = reinterpret_cast<TransferReq>(0x6200);
+  ASSERT_EQ(transport.async_workers_.Insert(dup_token, {}), SUCCESS);
+  std::map<CommType, std::vector<TransferOpDesc>> table;
+  ASSERT_EQ(transport.ClassifyTransfers(mixed_descs, table), SUCCESS);
+  EXPECT_EQ(transport.SubmitAndRecordAsyncTable(table, WRITE, dup_token, req), FAILED);
+  EXPECT_EQ(transport.d2d_polls, 1U);
+  EXPECT_EQ(transport.h2h_polls, 1U);
+}
+
+TEST_F(HixlClientUTest, UbClientTransportPollSubReqsPreservesTimeoutStatus) {
+  ControlledUbTransport transport;
+  SetupUbTransportWithSegments(transport);
+  const std::vector<TransferOpDesc> mixed_descs = {{0x1000, 0x3000, 64U}, {0x5000, 0x7000, 64U}};
+
+  transport.d2d_status = TransferStatus::TIMEOUT;
+  transport.h2h_waiting_polls = 1U;
+  TransferReq req = nullptr;
+  ASSERT_EQ(transport.TransferAsync(mixed_descs, WRITE, req), SUCCESS);
+  TransferStatus status = TransferStatus::COMPLETED;
+  EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
+  EXPECT_EQ(status, TransferStatus::WAITING);
+  EXPECT_EQ(transport.GetTransferStatus(req, status), SUCCESS);
+  EXPECT_EQ(status, TransferStatus::TIMEOUT);
+  EXPECT_EQ(transport.async_workers_.Size(), 0U);
+
+  // TIMEOUT takes precedence over sibling FAILED and sibling query error.
+  transport.h2h_polls = 0U;
+  transport.h2h_waiting_polls = 0U;
+  transport.h2h_status = TransferStatus::FAILED;
+  TransferReq req_failed = nullptr;
+  ASSERT_EQ(transport.TransferAsync(mixed_descs, WRITE, req_failed), SUCCESS);
+  EXPECT_EQ(transport.GetTransferStatus(req_failed, status), SUCCESS);
+  EXPECT_EQ(status, TransferStatus::TIMEOUT);
+
+  transport.h2h_status = TransferStatus::COMPLETED;
+  transport.h2h_check_ret = FAILED;
+  TransferReq req_err = nullptr;
+  ASSERT_EQ(transport.TransferAsync(mixed_descs, WRITE, req_err), SUCCESS);
+  EXPECT_EQ(transport.GetTransferStatus(req_err, status), FAILED);
+  EXPECT_EQ(status, TransferStatus::TIMEOUT);
 }
 
 }  // namespace hixl

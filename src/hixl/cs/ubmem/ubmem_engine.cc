@@ -124,7 +124,8 @@ bool UbMemEngine::ReleaseUbMemSlot(std::shared_ptr<TransferPool::SlotHandle> &sl
   if (active_slot_.use_count() == 1U) {
     auto *pool = TransferPool::GetInstance(active_slot_->device_id);
     if (pool != nullptr) {
-      if (active_slot_->err_flag_host_addr != nullptr && *active_slot_->err_flag_host_addr != 0U) {
+      if (active_slot_->err_flag_host_addr != nullptr &&
+          __atomic_load_n(active_slot_->err_flag_host_addr, __ATOMIC_ACQUIRE) != 0U) {
         pool->Abort(*active_slot_);
       } else {
         pool->Release(*active_slot_);
@@ -206,8 +207,8 @@ void UbMemEngine::ReleaseUbMemCompleteHandle(UbMemCompleteHandle *handle) {
   }
   (void)pending_handles_.erase(handle);
   std::shared_ptr<TransferPool::SlotHandle> slot_ref = std::move(handle->slot);
-  const bool slot_failed =
-      slot_ref != nullptr && slot_ref->err_flag_host_addr != nullptr && *slot_ref->err_flag_host_addr != 0U;
+  const bool slot_failed = slot_ref != nullptr && slot_ref->err_flag_host_addr != nullptr &&
+                           __atomic_load_n(slot_ref->err_flag_host_addr, __ATOMIC_ACQUIRE) != 0U;
   const DeferredBuffers buffers{handle->host_flag, handle->desc_buf, handle->status_buf};
   handle->host_flag = nullptr;
   handle->desc_buf = nullptr;
@@ -305,7 +306,7 @@ Status UbMemEngine::SubmitMemcpyOnStream(bool is_get, UbMemCompleteHandle &handl
         aclrtMemcpyAsync(dst, op_descs[i].len, src, op_descs[i].len, ACL_MEMCPY_DEVICE_TO_DEVICE, handle.slot->stream);
     if (copy_ret != ACL_SUCCESS) {
       if (i > 0U && handle.slot->err_flag_host_addr != nullptr) {
-        *handle.slot->err_flag_host_addr = 1U;
+        __atomic_store_n(handle.slot->err_flag_host_addr, 1U, __ATOMIC_RELEASE);
       }
       HIXL_CHK_ACL_RET(copy_ret, "[UbMemEngine] aclrtMemcpyAsync data failed, dst=%p, src=%p, size=%lu bytes", dst, src,
                        op_descs[i].len);
@@ -315,7 +316,7 @@ Status UbMemEngine::SubmitMemcpyOnStream(bool is_get, UbMemCompleteHandle &handl
                                              sizeof(uint64_t), ACL_MEMCPY_DEVICE_TO_HOST, handle.slot->stream);
   if (flag_ret != ACL_SUCCESS) {
     if (handle.slot->err_flag_host_addr != nullptr) {
-      *handle.slot->err_flag_host_addr = 1U;
+      __atomic_store_n(handle.slot->err_flag_host_addr, 1U, __ATOMIC_RELEASE);
     }
     HIXL_CHK_ACL_RET(flag_ret, "[UbMemEngine] aclrtMemcpyAsync completion flag failed, dst=%p, src=%p, size=%zu bytes",
                      handle.host_flag, handle.slot->dev_const_one, sizeof(uint64_t));
@@ -349,7 +350,7 @@ Status UbMemEngine::SubmitMemcpySync(bool is_get, uint32_t list_num, const HixlO
     }
     if (std::chrono::steady_clock::now() >= deadline) {
       if (complete_handle->slot->err_flag_host_addr != nullptr) {
-        *complete_handle->slot->err_flag_host_addr = 1U;
+        __atomic_store_n(complete_handle->slot->err_flag_host_addr, 1U, __ATOMIC_RELEASE);
       }
       HIXL_LOGE(TIMEOUT, "[UbMemEngine] memcpy transfer timeout after %u ms, slot=%u, device_id=%d", timeout_ms,
                 slot_index, device_id_);
@@ -408,7 +409,7 @@ Status UbMemEngine::SubmitAicpuOnStream(bool is_get, UbMemCompleteHandle &handle
   const Status launch_ret = LaunchAicpuChunks(is_get, handle, timeout_ms);
   if (launch_ret != SUCCESS) {
     if (handle.slot->launched_tasks > launched_before && handle.slot->err_flag_host_addr != nullptr) {
-      *handle.slot->err_flag_host_addr = 1U;
+      __atomic_store_n(handle.slot->err_flag_host_addr, 1U, __ATOMIC_RELEASE);
     }
     HIXL_CHK_STATUS_RET(launch_ret, "[UbMemEngine] LaunchAicpuChunks failed, op_num=%u, timeout_ms=%u", op_num,
                         timeout_ms);
@@ -417,7 +418,7 @@ Status UbMemEngine::SubmitAicpuOnStream(bool is_get, UbMemCompleteHandle &handle
                                              sizeof(uint64_t), ACL_MEMCPY_DEVICE_TO_HOST, handle.slot->stream);
   if (flag_ret != ACL_SUCCESS) {
     if (handle.slot->err_flag_host_addr != nullptr) {
-      *handle.slot->err_flag_host_addr = 1U;
+      __atomic_store_n(handle.slot->err_flag_host_addr, 1U, __ATOMIC_RELEASE);
     }
     HIXL_CHK_ACL_RET(flag_ret, "[UbMemEngine] aclrtMemcpyAsync completion flag failed, dst=%p, src=%p, size=%zu bytes",
                      handle.host_flag, handle.slot->dev_const_one, sizeof(uint64_t));
@@ -439,7 +440,7 @@ Status UbMemEngine::SubmitAicpuSync(bool is_get, uint32_t list_num, const HixlOn
   }
   if (sync_ret != ACL_SUCCESS) {
     if (handle->slot->err_flag_host_addr != nullptr) {
-      *handle->slot->err_flag_host_addr = 1U;
+      __atomic_store_n(handle->slot->err_flag_host_addr, 1U, __ATOMIC_RELEASE);
     }
     HIXL_CHK_ACL_RET(sync_ret, "[UbMemEngine] aclrtSynchronizeStreamWithTimeout failed, timeout_ms=%u", timeout_ms);
   }
@@ -510,6 +511,8 @@ Status UbMemEngine::CheckAicpuStatus(UbMemCompleteHandle &handle) const {
   if (handle.status_buf == nullptr || handle.status_count == 0U) {
     return SUCCESS;
   }
+  auto *pool = TransferPool::GetInstance(device_id_);
+  hixl::TemporaryRtContext ctx_guard(pool != nullptr ? pool->GetContext() : nullptr);
   std::vector<uint32_t> statuses(handle.status_count, 0U);
   const size_t status_bytes = handle.status_count * sizeof(uint32_t);
   const aclError copy_ret =
@@ -560,7 +563,7 @@ Status UbMemEngine::CheckStatus(void *query_handle, HixlCompleteStatus &status) 
                            "[UbMemEngine] bad handle magic=0x%X, expected=0x%X", handle->magic, kUbMemCompleteMagic);
   HIXL_CHECK_NOTNULL(handle->slot.get(), "[UbMemEngine] CheckStatus handle slot is null");
   HIXL_CHECK_NOTNULL(handle->host_flag, "[UbMemEngine] CheckStatus handle host_flag is null");
-  if (*(static_cast<volatile uint64_t *>(handle->host_flag)) == kUbMemFlagDoneValue) {
+  if (__atomic_load_n(static_cast<const uint64_t *>(handle->host_flag), __ATOMIC_ACQUIRE) == kUbMemFlagDoneValue) {
     const Status launch_status = CheckAicpuStatus(*handle);
     if (launch_status != SUCCESS) {
       status = HixlCompleteStatus::HIXL_COMPLETE_STATUS_FAILED;
@@ -571,7 +574,8 @@ Status UbMemEngine::CheckStatus(void *query_handle, HixlCompleteStatus &status) 
     ReleaseUbMemCompleteHandle(handle);
     return SUCCESS;
   }
-  if (handle->slot->err_flag_host_addr != nullptr && *handle->slot->err_flag_host_addr != 0U) {
+  if (handle->slot->err_flag_host_addr != nullptr &&
+      __atomic_load_n(handle->slot->err_flag_host_addr, __ATOMIC_ACQUIRE) != 0U) {
     status = HixlCompleteStatus::HIXL_COMPLETE_STATUS_FAILED;
     ReleaseUbMemCompleteHandle(handle);
     return SUCCESS;
@@ -615,15 +619,15 @@ void UbMemEngine::AbortPendingHandles() {
     handle->slot.reset();
     ReleaseUbMemCompleteHandle(handle);
   }
-}
-
-void UbMemEngine::Finalize() {
-  AbortPendingHandles();
   if (active_slot_ != nullptr) {
     AbortUbMemSlot(*active_slot_);
     active_slot_.reset();
   }
   FlushDeferredBuffers();
+}
+
+void UbMemEngine::Finalize() {
+  AbortPendingHandles();
 }
 
 }  // namespace hixl

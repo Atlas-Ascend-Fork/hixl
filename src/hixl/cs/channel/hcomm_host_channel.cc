@@ -44,8 +44,8 @@ Status HcommHostChannel::Initialize(const ChannelContext &ctx) {
   return InitFlagQueue();
 }
 
-Status HcommHostChannel::Disconnect() {
-  const Status ret = HcommChannel::Disconnect();
+Status HcommHostChannel::DoDisconnect() {
+  const Status ret = HcommChannel::DoDisconnect();
   // The transport handle is gone, so no data-plane transfer can raise a completion flag any more. Every
   // handle handed out before this point is abandoned and its flag index returns to the queue.
   ReleaseAllLiveHandles();

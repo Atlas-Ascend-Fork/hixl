@@ -854,6 +854,7 @@ void TransferPool::ResetAbortSlotNotifyLocked(Slot &slot) {
   if (slot.notify == nullptr) {
     return;
   }
+  const hixl::TemporaryRtContext guard(slot.ctx);
   aclrtNotify *notify_ptr = &slot.notify;
   // 设备在 stop/abort 窗口时 aclrtNotifyBatchReset 在 host 侧快速返 107022(DEVICE_TASK_ABORT)；
   // 隔 interval 重试，DeviceClean 恢复 status 后成功，再往下走销毁+重建。
@@ -979,6 +980,7 @@ void TransferPool::DeinitAllSlotsLocked() {
                     "[TransferPool] delete transfer contexts failed in DeinitAllSlotsLocked, device_id=%d", device_id_);
   }
   if (dev_const_one_ != nullptr) {
+    const hixl::TemporaryRtContext rts_guard(rts_context_);
     HIXL_CHK_ACL(aclrtFree(dev_const_one_), "[TransferPool] aclrtFree dev_const_one_ failed. device_id=%d", device_id_);
     dev_const_one_ = nullptr;
     HIXL_LOGI("[TransferPool] released dev_const_one_ on device %d", device_id_);

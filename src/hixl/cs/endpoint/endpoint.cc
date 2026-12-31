@@ -285,15 +285,32 @@ Status Endpoint::DeregisterMem(MemHandle mem_handle) {
   return SUCCESS;
 }
 
-Status Endpoint::ExportMem(std::vector<HixlMemDesc> &mem_descs) {
+Status Endpoint::ExportMemDescLocked(std::map<MemHandle, HixlMemDesc>::iterator it, HixlMemDesc &desc,
+                                     std::vector<uint8_t> &export_bytes) {
+  if (it->second.export_desc == nullptr) {
+    HIXL_CHK_HCCL_RET(MemExport(it->first, &it->second.export_desc, &it->second.export_len),
+                      "Failed to export mem, mem_handle:%p", it->first);
+  }
+  desc = it->second;
+  if (desc.export_desc != nullptr && desc.export_len > 0U) {
+    // MemUnreg frees the cached descriptor; copy it while holding the lock.
+    const auto *bytes = static_cast<const uint8_t *>(desc.export_desc);
+    export_bytes.assign(bytes, bytes + desc.export_len);
+  } else {
+    export_bytes.clear();
+  }
+  desc.export_desc = nullptr;
+  desc.export_len = 0U;
+  return SUCCESS;
+}
+
+Status Endpoint::ExportMem(std::vector<ExportedMemDesc> &mem_descs) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(handle_ != nullptr, FAILED, "[endpoint] ExportMem called before Initialize");
-  for (auto &it : reg_mems_) {
-    if (it.second.export_desc == nullptr) {
-      HIXL_CHK_HCCL_RET(MemExport(it.first, &it.second.export_desc, &it.second.export_len),
-                        "Failed to export mem, mem_handle:%p", it.first);
-    }
-    mem_descs.emplace_back(it.second);
+  for (auto it = reg_mems_.begin(); it != reg_mems_.end(); ++it) {
+    ExportedMemDesc exported{};
+    HIXL_CHK_STATUS_RET(ExportMemDescLocked(it, exported.desc, exported.export_bytes));
+    mem_descs.emplace_back(std::move(exported));
   }
   return SUCCESS;
 }
@@ -396,19 +413,10 @@ Status Endpoint::ExportMemDesc(MemHandle mem_handle, HixlMemDesc &desc, std::vec
   auto it = reg_mems_.find(mem_handle);
   HIXL_CHK_BOOL_RET_STATUS(it != reg_mems_.end(), PARAM_INVALID,
                            "[endpoint] ExportMemDesc: mem_handle:%p is not registered", mem_handle);
-  if (it->second.export_desc == nullptr) {
-    HIXL_CHK_HCCL_RET(MemExport(it->first, &it->second.export_desc, &it->second.export_len),
-                      "Failed to export mem, mem_handle:%p", it->first);
-  }
-  HIXL_CHK_BOOL_RET_STATUS(it->second.export_desc != nullptr && it->second.export_len > 0U, FAILED,
+  HIXL_CHK_STATUS_RET(ExportMemDescLocked(it, desc, export_bytes));
+  HIXL_CHK_BOOL_RET_STATUS(!export_bytes.empty(), FAILED,
                            "[endpoint] MemExport returned an empty descriptor, mem_handle:%p", mem_handle);
-  desc = it->second;
-  HIXL_LOGD("[endpoint] export mem desc, mem_handle:%p, desc_len:%u bytes", mem_handle, desc.export_len);
-  // MemUnreg frees the cached descriptor; copy it while holding the lock.
-  const auto *bytes = static_cast<const uint8_t *>(desc.export_desc);
-  export_bytes.assign(bytes, bytes + desc.export_len);
-  desc.export_desc = nullptr;
-  desc.export_len = 0U;
+  HIXL_LOGD("[endpoint] export mem desc, mem_handle:%p, desc_len:%zu bytes", mem_handle, export_bytes.size());
   return SUCCESS;
 }
 

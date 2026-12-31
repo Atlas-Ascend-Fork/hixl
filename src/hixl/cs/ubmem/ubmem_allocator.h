@@ -29,15 +29,16 @@ class UbMemAllocator {
   static bool IsAllocatedByMallocMem(uintptr_t va_addr);
   // First call exports; later calls return the cached handle (ACL export is once per allocation).
   static Status ExportToShareableHandle(uintptr_t va_addr, aclrtMemFabricHandle &share_handle);
-  // Exports a foreign (not MallocMem) physical block at most once per process and caches the handle.
-  // The key is the full block resolved by aclrtMemGetAddressRange, so user ranges that share one
-  // physical block converge on the same key. The cache stores only the share handle bytes: it is not
-  // a keep-alive reference, HIXL never releases an exported share handle explicitly, and the handle
-  // stays valid as long as the backing physical memory is alive. Physical memory lifetime is owned by
-  // the per-registration pa_handle retain/free pair of every caller. Entries are intentionally never
-  // removed on deregistration: the fact that this process exported the block does not change.
-  static Status GetOrExportForeignShareHandle(uintptr_t block_addr, size_t block_len, aclrtDrvMemHandle pa_handle,
-                                              aclrtMemFabricHandle &share_handle);
+  // Atomically exports (or reuses a cached share handle for) a foreign (not MallocMem) physical
+  // block and records the range in the process-wide exported-range ledger under a single lock.
+  // The key is the full block resolved by aclrtMemGetAddressRange (info.va_addr, info.len), so
+  // user ranges that share one physical block converge on the same key. While active_refs > 0, the
+  // cached handle is reused directly without re-exporting. When active_refs == 0, a fresh ACL
+  // export is attempted first so a freed-and-reused VA obtains a new handle; if that export fails
+  // for the same live pa_handle (ACL forbids exporting the same live PA twice), the previously
+  // cached share handle is reused; if it fails for a different pa_handle, the stale 0-ref entry is
+  // erased. Physical memory lifetime is owned by each caller's pa_handle retain/free pair.
+  static Status ExportAndRecordForeignRange(aclrtDrvMemHandle pa_handle, ShareHandleInfo &info);
   static Status GetPaHandleFromVa(uintptr_t va_addr, aclrtDrvMemHandle &pa_handle);
   // Ledger of the ranges this process exported. ACL shares a physical allocation with other processes
   // only, so a share handle can never be imported back into the process that exported it: the import
