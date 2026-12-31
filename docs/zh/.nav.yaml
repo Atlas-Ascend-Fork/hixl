@@ -70,4 +70,5 @@ nav:
           - C++ 参数校验规范: contributions/coding_standards/cpp-param-validation.md
           - C++ 安全规范: contributions/coding_standards/cpp-secure.md
           - Python 安全规范: contributions/coding_standards/python-secure.md
+          - 日志规范: contributions/coding_standards/log_specification.md
           - 文档规范: contributions/coding_standards/docs_specification.md

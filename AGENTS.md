@@ -59,7 +59,8 @@ pre-commit run --files <changed-files>     # 只检查受影响文件
 - **C++**：遵循 `.clang-format`（基于 Google 风格），2 空格缩进、120 列限制、附着式大括号、`SortIncludes: false`。类型用 `PascalCase`，函数用 `camelCase`。
 - **C++ 复杂度**：单函数不超过 50 行；嵌套深度（if/for/while/switch/try 及宏展开块）不超过 4，超出时提取 helper 或 early return。
 - **Python**：使用 `ruff-check` 和 `ruff-format`，模块和测试文件用 `snake_case`。
-- **日志打印**：新增或修改日志必须遵守[HIXL日志与文档规范](docs/zh/contributions/coding_standards/docs_specification.md)和 [cpp-secure.md](docs/zh/contributions/coding_standards/cpp-secure.md) 中的 LOG API 安全使用规则。优先使用仓库现有日志宏；失败路径日志需包含错误描述、关键上下文、外部 API 名称、返回码和必要参数；日志内容使用英文，避免语法/拼写错误并为耗时、大小、带宽等度量信息标明单位；禁止记录密码、密钥、token、个人信息等敏感数据；性能敏感数据面和高频循环内不得持续打印 INFO/DEBUG 或重复错误日志；格式化占位符的数量、顺序和类型必须与参数一致。
+- **日志规范**：新增或修改日志必须遵守[HIXL日志规范](docs/zh/contributions/coding_standards/log_specification.md)和 [cpp-secure.md](docs/zh/contributions/coding_standards/cpp-secure.md) 中的 LOG API 安全使用规则。优先使用仓库现有日志宏和 CHECK 宏；异常路径必须有日志，失败日志需包含错误描述、关键上下文、外部 API 名称、返回码/错误码和必要参数，越限/配置错误给出当前值与合法范围；日志内容使用英文，避免语法/拼写错误并为耗时、大小、带宽等度量信息标明单位；禁止明文记录密码、密钥、token、私钥及姓名、邮箱、手机号等敏感或个人信息；性能敏感数据面和高频循环内不得打印 INFO/DEBUG/`HIXL_EVENT` 或重复错误日志；格式化占位符的数量、顺序和类型必须与参数一致。提交前对改动文件运行 `python3 scripts/check_log_spec.py <changed-files>`（或 `pre-commit run log-spec-check --files <changed-files>`），并人工/AI 复核脚本未覆盖的语义规则。
+- **文档规范**：新增或修改文档（`docs/`、`README*.md`、示例/脚本说明等）必须遵守[HIXL文档规范](docs/zh/contributions/coding_standards/docs_specification.md)。保证章节完整、表格与定义型列表逐项完整、链接和资源有效；中英文技术内容及`docs/{zh,en}/.nav.yaml`同步（`docs/{zh,en}/api/**`和`guide/**`按仓库翻译流程维护）；对外文档不得暴露内部实现细节；公开 API、头文件 Doxygen 注释、README、示例和命令须与源码一致；产品型号与产品标签使用规范写法；避免引入无依据的格式重排。文档改动提交前按规范逐条自检，代码检视时同步扫描文档规范。
 
 ## 测试要求
 
@@ -72,6 +73,7 @@ pre-commit run --files <changed-files>     # 只检查受影响文件
 ## 提交前检查与提交规范
 
 - 建议先阅读 `docs/zh/contributions/precommit_guide.md`，再执行 `pre-commit install` 和 `pre-commit run --files <changed-files>`。
+- 代码开发和代码检视必须同时执行日志规范和文档规范扫描：涉及日志输出时按[HIXL日志规范](docs/zh/contributions/coding_standards/log_specification.md)逐条检查，涉及文档/注释/示例/README 时按[HIXL文档规范](docs/zh/contributions/coding_standards/docs_specification.md)逐条检查，不能只检查其中一项；本次变更不涉及某项规范时，应在检视结论中说明不适用的依据。
 - OAT（开源审计工具）会在 pre-commit 中检查二进制文件和许可证头；新增源码文件需要带正确的许可证头。
 - 禁止提交 `build_out/`、`build_test/`、手动下载的第三方压缩包或其他二进制产物。
 - 如果 pre-commit 或 OAT 因环境问题未执行成功，Agent 需要在最终说明中写明原因和影响范围。

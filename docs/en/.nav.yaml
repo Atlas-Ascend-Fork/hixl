@@ -70,4 +70,5 @@ nav:
           - C++ parameter validation specifications: contributions/coding_standards/cpp-param-validation.md
           - C++ security specifications: contributions/coding_standards/cpp-secure.md
           - Python security specifications: contributions/coding_standards/python-secure.md
+          - Logging specifications: contributions/coding_standards/log_specification.md
           - Documentation specifications: contributions/coding_standards/docs_specification.md

@@ -88,7 +88,17 @@ pre-commit run log-spec-check --all-files
 
 The completeness of external API failure context, log levels, and logging frequency on performance-sensitive paths
 must still be reviewed manually according to
-`docs/en/contributions/coding_standards/docs_specification.md`.
+the [HIXL Logging Specification](coding_standards/log_specification.md).
+
+#### 3.1.2 Documentation Specification Check
+
+The repository does not yet run a full automated compliance check for Markdown documents (pre-commit already enforces
+basic checks such as trailing whitespace, end-of-file newline, and codespell spelling checks). New or modified documentation must be
+self-reviewed against the [HIXL Documentation Specification](coding_standards/docs_specification.md), focusing on
+document structure, completeness of tables and definition lists, link and resource validity, Chinese/English
+synchronization and navigation, and consistency of public APIs, READMEs, examples, and commands with the source
+code. Code review and development must scan both the logging specification and the documentation specification; see
+`.agents/skills/hixl-review` and `.agents/skills/hixl-dev` for details.
 
 ### 3.2 OAT User Guide
 

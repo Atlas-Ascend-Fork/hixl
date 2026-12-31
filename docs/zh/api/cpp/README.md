@@ -13,3 +13,7 @@
 - [待废弃_ADXL接口](deprecated_ADXL-interface.md)
 - [待废弃_ADXL数据结构](deprecated_ADXL-data-structure.md)
 - [待废弃_ADXL错误码](deprecated_ADXL-error-code.md)
+
+## 补充说明
+
+[docs/en/api](../../../en/api)目录中的API英文文档由专业团队根据[docs/zh/api](../../../zh/api)目录翻译和审校后发布，受翻译与发布周期影响，可能滞后于中文版本。如中英文版本存在差异，请以中文版本为准。

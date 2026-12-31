@@ -16,7 +16,10 @@ license: CANN Open Software License Agreement Version 2.0
 
 编码与安全规范以 [`AGENTS.md`](../../../AGENTS.md) 与
 [`docs/zh/contributions/coding_standards/`](../../../docs/zh/contributions/coding_standards/)
-为准。
+为准。其中日志输出遵守
+[`log_specification.md`](../../../docs/zh/contributions/coding_standards/log_specification.md)，
+文档、README、示例说明和公开头文件注释遵守
+[`docs_specification.md`](../../../docs/zh/contributions/coding_standards/docs_specification.md)。
 
 ## 开发原则
 
@@ -52,11 +55,30 @@ license: CANN Open Software License Agreement Version 2.0
 - 修复缺陷时，优先复现问题，再验证修复；
 - 多步骤任务先列出“步骤 → 验证方式”，完成前不把推测当作结论。
 
+### 日志与文档规范同步遵守
+
+**新增或修改代码时，日志规范和文档规范都是必查项，不能只做其中一项。**
+
+- 改动涉及日志输出前，先完整阅读
+  [`log_specification.md`](../../../docs/zh/contributions/coding_standards/log_specification.md)
+  和 [`cpp-secure.md`](../../../docs/zh/contributions/coding_standards/cpp-secure.md) 第 11 章；
+  写完后按日志规范“开发与检视扫描清单”逐项自检，运行
+  `python3 scripts/check_log_spec.py <changed-files>`，并人工/AI 复核脚本未覆盖的格式类型与顺序、
+  1024 字节/换行、CHECK 空文案和全部语义规则。
+- 改动涉及文档、README、示例说明、公开 API 文档或头文件注释前，先阅读
+  [`docs_specification.md`](../../../docs/zh/contributions/coding_standards/docs_specification.md)；
+  按 4.6 评估代码改动的文档影响并同步更新对应中文文档、必要的英文文档、导航和索引；
+  对外文档不得暴露内部实现细节。
+- 判断本次变更是“不涉及日志规范”还是“不涉及文档规范”时，必须在自检/最终回复中说明依据；
+  无法确认时按涉及处理，不得默认跳过。
+
 ## 完成标准
 
 - 改动范围、目标分支和验证范围已确认；
 - 行为变更有对应测试，受影响测试通过；
 - 修改生产 C++ 时已给出增量覆盖率结论；
+- 已按 `log_specification.md` 扫描本次新增/修改的日志和错误路径：自动检查通过，并完成人工/AI 复核；
+- 已按 `docs_specification.md` 检查本次新增/修改的文档、README、示例说明与公开头文件注释，完成中英文与导航同步；
 - 已检查 diff、命令、路径和新增文件许可证头；
 - 未执行的验证项及原因如实说明。
 
@@ -97,6 +119,8 @@ git diff --check "$BASE_COMMIT"
 - 实现与测试遵循仓库现有目录、命名和格式，不为一次性需求增加抽象层。
 - 新增 C++ 单元测试文件统一以 `_unittest.cc` 结尾（系统测试文件 `test_*.cc` 保持不变），并登记到所在目录的构建列表。
 - 控制测试代码行数：单个测试文件不超过 2000 行，单个用例的非空非注释行数不超过 50 行。文件超出时按夹具或被测功能拆分到与原文件同名的子目录，各文件共用的桩、常量和夹具放进 `*_test_helpers.h`；用例超出时把准备或检查步骤提取为辅助函数。
+- 新增或修改日志时优先使用仓库现有日志宏和 CHECK 宏，按 `log_specification.md` 选择级别、补充错误描述、关键上下文、返回码/errno、合法范围或期望值，并为耗时、大小、带宽等度量标明单位；不得明文输出密钥、token、私钥及个人信息；数据面、高频循环和重试循环遵守性能与频率约束。
+- 修改公开头文件、公开 API、行为、配置项、环境变量、错误码、构建/测试命令或产品支持范围时，按 `docs_specification.md` 4.6 同步更新 `docs/zh/api/`、用户手册/指南、README、示例说明、`docs/{zh,en}/.nav.yaml`、产品支持标签及公开头文件 Doxygen 注释；对外文档不得写入内部实现流程、内部符号或内部计划。
 
 不确定接口、预期行为或目标分支时，明确说明缺失信息并询问；不要把推测写成事实。
 
@@ -208,21 +232,23 @@ Base: <BASE_COMMIT>
 
 1. 复查 `git diff --check "$BASE_COMMIT"` 与 `git status`；
 2. 对受影响文件执行适用的 `pre-commit run --files ...`（环境可用时）；
-3. 确认测试结果、覆盖率结论和未验证风险均与实际一致；
-4. 若改动涉及 `include/` 下 `.h` 文件，按
+3. 日志规范检查：对 diff 新增/修改的日志、错误路径、日志辅助函数按 `log_specification.md` 逐项扫描（自动脚本 `python3 scripts/check_log_spec.py <changed-files>` 或 `log-spec-check` 已通过，并人工/AI 复核格式化参数类型/顺序、1024 字节/换行、CHECK 空文案、级别、错误描述、单位、范围/配置、敏感信息、循环/重试/数据面与 `HIXL_EVENT` 等语义规则）；本次无日志改动时说明依据；
+4. 文档规范检查：对 diff 涉及的文档、README、示例/脚本说明、公开头文件注释和产品支持信息按 `docs_specification.md` 逐项扫描（结构完整、表格与定义型列表逐项完整、链接/资源有效、中英文及 `.nav.yaml` 同步、对外表述不暴露内部实现、API/README/示例/命令与源码一致、产品型号与标签规范）；涉及对外接口文档或公开头文件时结合 `hixl-review` 的接口文档与头文件注释检查；本次无文档改动时说明依据；
+5. 确认测试结果、覆盖率结论、日志/文档规范扫描结论和未验证风险均与实际一致；
+6. 若改动涉及 `include/` 下 `.h` 文件，按
    [`hixl-review` 的 header-comment-spec.md](../hixl-review/references/header-comment-spec.md)
    自检新增/修改的公共 API Doxygen 注释（HC-1 至 HC-9），仅检查 diff 新增行；
-5. 若改动涉及 `include/` 下公开头文件或公开接口（`hixl::`/`adxl::`/`llm_datadist::`/`HixlCS*`）
+7. 若改动涉及 `include/` 下公开头文件或公开接口（`hixl::`/`adxl::`/`llm_datadist::`/`HixlCS*`）
    实现符号，按
    [ABI 兼容性编码规范](../../../docs/zh/contributions/coding_standards/cpp-abi.md)
    自检规范列表（重点：新增字段末尾追加并复用 reserved 空间、枚举显式赋值仅末尾扩展、
    公开符号与 `constexpr` 常量值不变、公开头文件禁 `std::string`/`std::list`）；
    确属 ABI 变更时，在 PR 描述中显式说明 ABI 影响、兼容性结论与版本演进方案；
-6. 若改动涉及 `tests/cpp` 下的 C++ 测试文件，确认新增文件以 `_unittest.cc` 结尾，并统计涉及的每个测试文件
+8. 若改动涉及 `tests/cpp` 下的 C++ 测试文件，确认新增文件以 `_unittest.cc` 结尾，并统计涉及的每个测试文件
    和新增、修改用例的行数：文件不超过 2000 行，单个用例的非空非注释行数不超过 50 行；超出时先拆分再提 PR；
-7. 代码改动准备 PR 时，按 [`hixl-review`](../hixl-review/SKILL.md) 的适用范围进行检视；
+9. 代码改动准备 PR 时，按 [`hixl-review`](../hixl-review/SKILL.md) 的适用范围进行检视，检视必须同时完成日志规范与文档规范扫描；
    远程评论或 `/lgtm` 属于外部写操作，须在用户要求后执行；
-8. 通过后用 [`gitcode-pr`](../gitcode-pr/SKILL.md) 创建或更新 PR（不修改该 skill）。
+10. 通过后用 [`gitcode-pr`](../gitcode-pr/SKILL.md) 创建或更新 PR（不修改该 skill）。
 
 ## 6. CI 跟进与低级错误修复
 
@@ -252,5 +278,7 @@ Base: <BASE_COMMIT>
 - 改动及影响范围；
 - 执行的命令与通过/失败结果；
 - 增量覆盖率方法和结论（如适用）；
+- 日志规范检查结论（自动检查结果与人工/AI 扫描结论，或不适用的依据）；
+- 文档规范检查结论（检查的文件、中英文/导航同步情况、链接/命令/示例一致性及未验证项）；
 - 已完成的检视；若跟进过 PR：链接、CI 终态、修复次数；
 - 未执行项、原因和剩余风险。

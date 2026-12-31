@@ -15,3 +15,7 @@
 - [ADXL APIs (To Be Deprecated)](deprecated_ADXL-interface.md)
 - [ADXL Data Structures (To Be Deprecated)](deprecated_ADXL-data-structure.md)
 - [ADXL Error Codes (To Be Deprecated)](deprecated_ADXL-error-code.md)
+
+## Supplementary Notes
+
+The English API documents in the [docs/en/api](../../../en/api) directory are translated from and reviewed against the [docs/zh/api](../../../zh/api) directory by a professional team before release. Due to translation and release cycles, they may lag behind the Chinese version. If there are differences between the Chinese and English versions, the Chinese version shall prevail.

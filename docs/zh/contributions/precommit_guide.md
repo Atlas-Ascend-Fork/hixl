@@ -87,7 +87,15 @@ pre-commit run log-spec-check --all-files
 ```
 
 外部API失败日志的上下文完整性、日志级别和性能敏感路径的打印频率仍需按照
-`docs/zh/contributions/coding_standards/docs_specification.md`进行人工检视。
+[HIXL日志规范](coding_standards/log_specification.md)进行人工或AI检视。
+
+#### 3.1.2 文档规范检查
+
+仓库当前未对Markdown文档接入完整的自动化规范检查（pre-commit已执行行尾空格、文件末尾换行、
+codespell拼写等基础检查）。新增或修改文档必须按照[HIXL文档规范](coding_standards/docs_specification.md)逐条自检，
+重点检查文档结构、表格与定义型列表完整性、链接与资源有效性、中英文同步与导航、对外API/README/示例
+与源码一致性；代码检视时同步扫描日志规范和文档规范，详见`.agents/skills/hixl-review`和
+`.agents/skills/hixl-dev`。
 
 ### 3.2 OAT使用指导
 
