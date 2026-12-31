@@ -88,8 +88,8 @@ bool UbMemEngine::UseMemcpyMode() const {
 }
 
 Status UbMemEngine::ValidateInputs(uint32_t list_num, const HixlOneSideOpDesc *desc_list) const {
-  HIXL_CHK_BOOL_RET_STATUS(list_num > 0U, PARAM_INVALID, "[UbMemEngine] list_num must be > 0");
-  HIXL_CHECK_NOTNULL(desc_list);
+  HIXL_CHK_BOOL_RET_STATUS(list_num > 0U, PARAM_INVALID, "[UbMemEngine] list_num must be > 0, list_num=%u", list_num);
+  HIXL_CHECK_NOTNULL(desc_list, "[UbMemEngine] ValidateInputs desc_list is null");
   return SUCCESS;
 }
 
@@ -105,7 +105,7 @@ Status UbMemEngine::AcquireUbMemSlot(std::shared_ptr<TransferPool::SlotHandle> &
   }
   TransferPool::SlotHandle new_slot{};
   auto *pool = TransferPool::GetInstance(device_id_);
-  HIXL_CHECK_NOTNULL(pool);
+  HIXL_CHECK_NOTNULL(pool, "[UbMemEngine] AcquireUbMemSlot pool is null, device_id=%d", device_id_);
   HIXL_CHK_STATUS_RET(pool->Acquire(&new_slot), "[UbMemEngine] Acquire slot failed, device_id=%d", device_id_);
   active_slot_ = std::make_shared<TransferPool::SlotHandle>(new_slot);
   slot_out = active_slot_;
@@ -139,7 +139,8 @@ bool UbMemEngine::ReleaseUbMemSlot(std::shared_ptr<TransferPool::SlotHandle> &sl
 
 Status UbMemEngine::AllocateUbMemHostFlag(void *&host_flag) const {
   host_flag = nullptr;
-  HIXL_CHK_ACL_RET(aclrtMallocHost(&host_flag, sizeof(uint64_t)), "[UbMemEngine] aclrtMallocHost host_flag failed");
+  HIXL_CHK_ACL_RET(aclrtMallocHost(&host_flag, sizeof(uint64_t)),
+                   "[UbMemEngine] aclrtMallocHost host_flag failed, size:%zu bytes", sizeof(uint64_t));
   *(static_cast<uint64_t *>(host_flag)) = kUbMemFlagInitValue;
   return SUCCESS;
 }
@@ -230,9 +231,10 @@ void UbMemEngine::ReleaseUbMemCompleteHandle(UbMemCompleteHandle *handle) {
 
 Status UbMemEngine::SubmitAsync(bool is_get, uint32_t list_num, const HixlOneSideOpDesc *desc_list,
                                 void **query_handle) {
-  HIXL_CHECK_NOTNULL(query_handle);
+  HIXL_CHECK_NOTNULL(query_handle, "[UbMemEngine] SubmitAsync query_handle is null");
   *query_handle = nullptr;
-  HIXL_CHK_STATUS_RET(ValidateInputs(list_num, desc_list), "[UbMemEngine] ValidateInputs failed");
+  HIXL_CHK_STATUS_RET(ValidateInputs(list_num, desc_list), "[UbMemEngine] ValidateInputs failed, list_num=%u",
+                      list_num);
   // The buffers of a handle are allocated and released in the context of the TransferPool. The operations on the
   // slot stream switch to the context of the slot.
   auto *pool = TransferPool::GetInstance(device_id_);
@@ -246,7 +248,8 @@ Status UbMemEngine::SubmitAsync(bool is_get, uint32_t list_num, const HixlOneSid
 
 Status UbMemEngine::SubmitSync(bool is_get, uint32_t list_num, const HixlOneSideOpDesc *desc_list,
                                uint32_t timeout_ms) {
-  HIXL_CHK_STATUS_RET(ValidateInputs(list_num, desc_list), "[UbMemEngine] ValidateInputs failed");
+  HIXL_CHK_STATUS_RET(ValidateInputs(list_num, desc_list), "[UbMemEngine] ValidateInputs failed, list_num=%u",
+                      list_num);
   auto *pool = TransferPool::GetInstance(device_id_);
   hixl::TemporaryRtContext ctx_guard(pool != nullptr ? pool->GetContext() : nullptr);
   if (UseMemcpyMode()) {
@@ -266,7 +269,7 @@ Status UbMemEngine::SubmitMemcpyAsync(bool is_get, uint32_t list_num, const Hixl
   const uint32_t op_num = static_cast<uint32_t>(owned_descs.size());
 
   std::shared_ptr<TransferPool::SlotHandle> slot;
-  HIXL_CHK_STATUS_RET(AcquireUbMemSlot(slot), "[UbMemEngine] AcquireUbMemSlot failed");
+  HIXL_CHK_STATUS_RET(AcquireUbMemSlot(slot), "[UbMemEngine] AcquireUbMemSlot failed, device_id=%d", device_id_);
   HIXL_DISMISSABLE_GUARD(slot_guard, ([this, &slot]() { (void)ReleaseUbMemSlot(slot); }));
   void *host_flag = nullptr;
   HIXL_CHK_STATUS_RET(AllocateUbMemHostFlag(host_flag), "[UbMemEngine] AllocateUbMemHostFlag failed");
@@ -325,7 +328,7 @@ Status UbMemEngine::SubmitMemcpySync(bool is_get, uint32_t list_num, const HixlO
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   void *raw_handle = nullptr;
   HIXL_CHK_STATUS_RET(SubmitMemcpyAsync(is_get, list_num, desc_list, &raw_handle),
-                      "[UbMemEngine] SubmitMemcpyAsync failed");
+                      "[UbMemEngine] SubmitMemcpyAsync failed, list_num=%u", list_num);
   auto *complete_handle = static_cast<UbMemCompleteHandle *>(raw_handle);
   const uint32_t slot_index = complete_handle->slot->slot_index;
   HIXL_DISMISSABLE_GUARD(handle_guard, ([this, raw_handle]() {
@@ -336,8 +339,8 @@ Status UbMemEngine::SubmitMemcpySync(bool is_get, uint32_t list_num, const HixlO
     HIXL_CHK_STATUS_RET(CheckStatus(raw_handle, status), "[UbMemEngine] CheckStatus failed, handle=%p", raw_handle);
     if (status == HixlCompleteStatus::HIXL_COMPLETE_STATUS_FAILED) {
       HIXL_DISMISS_GUARD(handle_guard);
-      HIXL_LOGE(FAILED, "[UbMemEngine] memcpy transfer failed, is_get=%d, slot=%u, timeout_ms=%u",
-                static_cast<int32_t>(is_get), slot_index, timeout_ms);
+      HIXL_LOGE(FAILED, "[UbMemEngine] memcpy transfer failed, is_get=%d, slot=%u, list_num=%u, timeout_ms=%u",
+                static_cast<int32_t>(is_get), slot_index, list_num, timeout_ms);
       return FAILED;
     }
     if (status == HixlCompleteStatus::HIXL_COMPLETE_STATUS_COMPLETED) {
@@ -348,7 +351,8 @@ Status UbMemEngine::SubmitMemcpySync(bool is_get, uint32_t list_num, const HixlO
       if (complete_handle->slot->err_flag_host_addr != nullptr) {
         *complete_handle->slot->err_flag_host_addr = 1U;
       }
-      HIXL_LOGE(TIMEOUT, "[UbMemEngine] memcpy transfer timeout after %u ms, slot=%u", timeout_ms, slot_index);
+      HIXL_LOGE(TIMEOUT, "[UbMemEngine] memcpy transfer timeout after %u ms, slot=%u, device_id=%d", timeout_ms,
+                slot_index, device_id_);
       return TIMEOUT;
     }
     std::this_thread::sleep_for(std::chrono::microseconds(kUbMemSyncQueryIntervalUs));
@@ -364,7 +368,7 @@ Status UbMemEngine::SubmitAicpuAsync(bool is_get, uint32_t list_num, const HixlO
   const uint32_t op_num = translated.empty() ? list_num : static_cast<uint32_t>(translated.size());
 
   std::shared_ptr<TransferPool::SlotHandle> slot;
-  HIXL_CHK_STATUS_RET(AcquireUbMemSlot(slot), "[UbMemEngine] AcquireUbMemSlot failed");
+  HIXL_CHK_STATUS_RET(AcquireUbMemSlot(slot), "[UbMemEngine] AcquireUbMemSlot failed, device_id=%d", device_id_);
   HIXL_DISMISSABLE_GUARD(slot_guard, ([this, &slot]() { (void)ReleaseUbMemSlot(slot); }));
   void *host_flag = nullptr;
   HIXL_CHK_STATUS_RET(AllocateUbMemHostFlag(host_flag), "[UbMemEngine] AllocateUbMemHostFlag failed");
@@ -449,7 +453,8 @@ Status UbMemEngine::PrepareAicpuDescBuf(UbMemCompleteHandle &handle, bool is_get
   HIXL_CHK_STATUS_RET(BuildUbMemTransferDescs(is_get, desc_list, list_num, descs),
                       "[UbMemEngine] BuildUbMemTransferDescs failed, list_num=%u", list_num);
   HIXL_CHK_BOOL_RET_STATUS(descs.size() <= std::numeric_limits<uint32_t>::max(), PARAM_INVALID,
-                           "[UbMemEngine] descriptor count exceeds uint32 max, desc_count=%zu", descs.size());
+                           "[UbMemEngine] descriptor count exceeds uint32 max, desc_count=%zu, max=%u", descs.size(),
+                           std::numeric_limits<uint32_t>::max());
   const size_t desc_buf_size = descs.size() * sizeof(UbMemAicpuTransferDesc);
   HIXL_CHK_ACL_RET(aclrtMalloc(&handle.desc_buf, desc_buf_size, ACL_MEM_MALLOC_HUGE_ONLY),
                    "[UbMemEngine] aclrtMalloc desc_buf failed, size=%zu bytes", desc_buf_size);
@@ -461,7 +466,7 @@ Status UbMemEngine::PrepareAicpuDescBuf(UbMemCompleteHandle &handle, bool is_get
 
 Status UbMemEngine::LaunchAicpuChunks(bool is_get, UbMemCompleteHandle &handle, uint32_t timeout_ms) const {
   auto *pool = TransferPool::GetInstance(handle.slot->device_id);
-  HIXL_CHECK_NOTNULL(pool);
+  HIXL_CHECK_NOTNULL(pool, "[UbMemEngine] LaunchAicpuChunks pool is null, device_id=%d", device_id_);
   HIXL_CHK_STATUS_RET(pool->EnsureUbMemStream(*handle.slot), "[UbMemEngine] EnsureUbMemStream failed, slot=%u",
                       handle.slot->slot_index);
   aclrtFuncHandle func = pool->GetDeviceKernelFunc(is_get, local_endpoint_.GetEndpoint().protocol);
@@ -549,12 +554,12 @@ Status UbMemEngine::LaunchUbMemKernel(aclrtFuncHandle func, const char *kernel_n
 }
 
 Status UbMemEngine::CheckStatus(void *query_handle, HixlCompleteStatus &status) {
-  HIXL_CHECK_NOTNULL(query_handle);
+  HIXL_CHECK_NOTNULL(query_handle, "[UbMemEngine] CheckStatus query_handle is null");
   auto *handle = static_cast<UbMemCompleteHandle *>(query_handle);
-  HIXL_CHK_BOOL_RET_STATUS(handle->magic == kUbMemCompleteMagic, PARAM_INVALID, "[UbMemEngine] bad handle magic=0x%X",
-                           handle->magic);
-  HIXL_CHECK_NOTNULL(handle->slot.get());
-  HIXL_CHECK_NOTNULL(handle->host_flag);
+  HIXL_CHK_BOOL_RET_STATUS(handle->magic == kUbMemCompleteMagic, PARAM_INVALID,
+                           "[UbMemEngine] bad handle magic=0x%X, expected=0x%X", handle->magic, kUbMemCompleteMagic);
+  HIXL_CHECK_NOTNULL(handle->slot.get(), "[UbMemEngine] CheckStatus handle slot is null");
+  HIXL_CHECK_NOTNULL(handle->host_flag, "[UbMemEngine] CheckStatus handle host_flag is null");
   if (*(static_cast<volatile uint64_t *>(handle->host_flag)) == kUbMemFlagDoneValue) {
     const Status launch_status = CheckAicpuStatus(*handle);
     if (launch_status != SUCCESS) {

@@ -10,6 +10,7 @@
 
 #include "cs/host_roce/host_roce_flush_cache.h"
 
+#include <cinttypes>
 #include <cstdlib>
 #include <exception>
 #include <vector>
@@ -34,7 +35,9 @@ Status ReleaseFlush(const HostRoceFlushResources &r) {
     if (mr == nullptr) {
       continue;
     }
-    HIXL_CHK_STATUS_RET(r.verbs->Deregister(*mr));
+    HIXL_CHK_STATUS_RET(r.verbs->Deregister(*mr),
+                        "[HostRoce] Deregister flush MR failed, mr=%p, base=0x%" PRIx64 ", size=%" PRIu64 " bytes",
+                        static_cast<void *>(mr), mr->base, mr->size);
   }
   return SUCCESS;
 }
@@ -72,7 +75,7 @@ HostRoceNativeFlush::~HostRoceNativeFlush() {
   try {
     (void)Close();
   } catch (const std::exception &e) {
-    HIXL_LOGE(FAILED, "[HostRoce] Close flush resources caught exception:%s", e.what());
+    HIXL_LOGE(FAILED, "[HostRoce] Close flush resources caught exception: %s", e.what());
   }
 }
 
@@ -90,7 +93,8 @@ Status HostRoceNativeFlush::Close() {
   static auto *quarantine = new std::vector<std::unique_ptr<HostRoceFlushResources>>();
   std::lock_guard<std::mutex> lock(quarantine_mutex);
   quarantine->push_back(std::move(resources));
-  HIXL_LOGE(ret, "[HostRoce] Retaining loopback flush resources after QP/MR teardown failure");
+  HIXL_LOGE(ret, "[HostRoce] Retaining loopback flush resources after QP/MR teardown failure, ret=%u",
+            static_cast<uint32_t>(ret));
   return ret;
 }
 
@@ -98,7 +102,8 @@ Status ResolveHostRoceFlushContext(uint32_t memory_device, void *&context, bool 
   context = nullptr;
   owns_context = false;
   HIXL_CHK_BOOL_RET_STATUS(memory_device <= static_cast<uint32_t>(INT32_MAX), PARAM_INVALID,
-                           "[HostRoce] Invalid user device ID=%u for flush", memory_device);
+                           "[HostRoce] Invalid user device ID=%u for flush, max=%u", memory_device,
+                           static_cast<uint32_t>(INT32_MAX));
   const auto user_device = static_cast<int32_t>(memory_device);
   (void)aclrtGetCurrentContext(&context);
   int32_t current_device = -1;
@@ -116,7 +121,9 @@ Status ResolveHostRoceFlushContext(uint32_t memory_device, void *&context, bool 
     context = created;
     owns_context = true;
   }
-  HIXL_CHK_BOOL_RET_STATUS(context != nullptr, FAILED, "[HostRoce] Local HBM flush requires an ACL context");
+  HIXL_CHK_BOOL_RET_STATUS(context != nullptr, FAILED,
+                           "[HostRoce] Local HBM flush requires an ACL context, user_device=%d, context=%p",
+                           user_device, context);
   return SUCCESS;
 }
 

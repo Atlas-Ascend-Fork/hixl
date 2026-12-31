@@ -140,7 +140,7 @@ TEST_F(HixlOptionsUTest, ParseRedactsKeyPemInOptionLog) {
                             {"tls_config.key_pem", TestKeyPem()}};
   const std::string text = json.dump();
   auto capture = std::make_shared<llm::LogCaptureStub>();
-  capture->SetLevelInfo();
+  capture->SetLevelDebug();
   llm::SlogStub::SetInstance(capture);
   HixlOptions result;
   const Status ret = HixlOptions::Parse({{hixl::OPTION_GLOBAL_RESOURCE_CONFIG, text.c_str()}}, result);

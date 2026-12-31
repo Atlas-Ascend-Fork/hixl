@@ -56,17 +56,27 @@ Status TlsManager::InitializeOrRetain(const TlsConfig &config) {
 }
 
 Status TlsManager::InitializeLocked(const TlsConfig &config) {
-  HIXL_CHK_STATUS_RET(ValidateTlsConfig(config), "[TlsManager] Invalid TLS configuration");
+  const Status validate_ret = ValidateTlsConfig(config);
+  if (validate_ret != SUCCESS) {
+    return validate_ret;
+  }
   TlsConfig incoming = config;
   HIXL_MAKE_GUARD(wipe_incoming, ([&incoming]() { incoming.WipeKey(); }));
   incoming.UpdateKeyFingerprint();
   if (users_ == 0U && incoming.Enabled() && incoming.key_pem.empty()) {
-    HIXL_LOGE(PARAM_INVALID, "[TlsManager] key_pem is required to enable process TLS");
+    HIXL_LOGE(PARAM_INVALID, "[TlsManager] tls_config.key_pem is required to enable process TLS");
     return PARAM_INVALID;
   }
   if (users_ != 0U) {
     HIXL_CHK_BOOL_RET_STATUS(SameConfig(config_, incoming), PARAM_INVALID,
-                             "[TlsManager] TLS configuration conflicts with active process configuration");
+                             "[TlsManager] TLS configuration conflicts with active process configuration, "
+                             "active_enabled:%d, incoming_enabled:%d, active_cert_file:%s, incoming_cert_file:%s, "
+                             "active_ca_file:%s, incoming_ca_file:%s, active_ciphers:%s, incoming_ciphers:%s, "
+                             "key_fingerprint_changed:%d, expect configuration to match active configuration",
+                             static_cast<int32_t>(config_.configured), static_cast<int32_t>(incoming.configured),
+                             config_.cert_file.c_str(), incoming.cert_file.c_str(), config_.ca_file.c_str(),
+                             incoming.ca_file.c_str(), config_.ciphers.c_str(), incoming.ciphers.c_str(),
+                             static_cast<int32_t>(config_.key_fingerprint != incoming.key_fingerprint));
     ++users_;
     return SUCCESS;
   }

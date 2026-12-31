@@ -121,14 +121,18 @@ std::vector<uint8_t> EncodeHostRoceHandshake(const HostRoceHandshake &value) {
 
 Status DecodeHostRoceHandshake(const void *data, size_t size, HostRoceHandshake &value) {
   HIXL_CHK_BOOL_RET_STATUS(data != nullptr && size == kHandshakeWireBytes, PARAM_INVALID,
-                           "[HostRoce] Invalid handshake payload size, size=%zu", size);
+                           "[HostRoce] Invalid handshake payload, data=%p, size=%zu bytes, expected_size=%zu bytes",
+                           data, size, kHandshakeWireBytes);
   Reader r(data, size);
   const uint32_t magic = r.U32();
   const uint32_t version = r.U32();
   const uint32_t step = r.U32();
   HIXL_CHK_BOOL_RET_STATUS(magic == kWireMagic && version == kWireVersion && IsValidStep(step), PARAM_INVALID,
-                           "[HostRoce] Invalid handshake header, magic=0x%x, version=%u, step=%u", magic, version,
-                           step);
+                           "[HostRoce] Invalid handshake header, magic=0x%x, expected_magic=0x%x, version=%u, "
+                           "expected_version=%u, step=%u, valid_step=[%u, %u]",
+                           magic, kWireMagic, version, kWireVersion, step,
+                           static_cast<uint32_t>(HostRoceHandshakeStep::kPrepare),
+                           static_cast<uint32_t>(HostRoceHandshakeStep::kReady));
   HostRoceHandshake out;
   out.step = static_cast<HostRoceHandshakeStep>(step);
   out.index = r.U64();
@@ -145,7 +149,11 @@ Status DecodeHostRoceHandshake(const void *data, size_t size, HostRoceHandshake 
                            (out.peer.plane_count > 0U && out.peer.plane_count <= kMaxWirePlaneCount &&
                             (out.peer.plane == kHostRoceNoPlane || out.peer.plane < out.peer.plane_count));
   HIXL_CHK_BOOL_RET_STATUS(r.Done() && (flags & ~kWireFlagsMask) == 0U && out.peer.psn <= kMaxWirePsn && valid_plane,
-                           PARAM_INVALID, "[HostRoce] Invalid handshake fields");
+                           PARAM_INVALID,
+                           "[HostRoce] Invalid handshake fields, done=%d, flags=0x%x, allowed_flags=0x%x, psn=%u, "
+                           "max_psn=%u, plane=%u, plane_count=%u, max_plane_count=%u, valid_plane=%d",
+                           static_cast<int>(r.Done()), flags, kWireFlagsMask, out.peer.psn, kMaxWirePsn, out.peer.plane,
+                           out.peer.plane_count, kMaxWirePlaneCount, static_cast<int>(valid_plane));
   out.peer.has_feature = (flags & kWireFlagHasFeature) != 0U;
   out.peer.more = (flags & kWireFlagMore) != 0U;
   value = out;

@@ -32,7 +32,8 @@ Status ParseStringField(const nlohmann::json &json, const char *key, std::string
     return SUCCESS;
   }
   configured = true;
-  HIXL_CHK_BOOL_RET_STATUS(it->is_string(), PARAM_INVALID, "[TlsConfig] %s must be a string", key);
+  HIXL_CHK_BOOL_RET_STATUS(it->is_string(), PARAM_INVALID, "[TlsConfig] %s must be a string, actual_type:%s", key,
+                           it->type_name());
   out = it->get<std::string>();
   return SUCCESS;
 }
@@ -43,13 +44,14 @@ Status ParseKeyPemField(const nlohmann::json &json, std::string &out, bool &conf
     return SUCCESS;
   }
   configured = true;
-  HIXL_CHK_BOOL_RET_STATUS(it->is_string(), PARAM_INVALID, "[TlsConfig] %s must be a string", kKeyPem);
+  HIXL_CHK_BOOL_RET_STATUS(it->is_string(), PARAM_INVALID, "[TlsConfig] %s must be a string, actual_type:%s", kKeyPem,
+                           it->type_name());
   std::string value = it->get<std::string>();
   HIXL_CHK_BOOL_RET_STATUS(!value.empty(), PARAM_INVALID, "[TlsConfig] %s must not be empty", kKeyPem);
   HIXL_CHK_BOOL_RET_STATUS(value.size() <= kMaxTlsPemSize, PARAM_INVALID,
                            "[TlsConfig] %s exceeds max size:%zu, actual:%zu", kKeyPem, kMaxTlsPemSize, value.size());
   HIXL_CHK_BOOL_RET_STATUS(value.find("PRIVATE KEY-----") != std::string::npos, PARAM_INVALID,
-                           "[TlsConfig] %s is not a valid PEM private key", kKeyPem);
+                           "[TlsConfig] %s is not a valid PEM private key, missing private key header", kKeyPem);
   out = std::move(value);
   return SUCCESS;
 }
@@ -127,11 +129,14 @@ Status ValidateTlsConfig(const TlsConfig &config) {
   if (!config.configured) {
     return SUCCESS;
   }
-  HIXL_CHK_BOOL_RET_STATUS(!config.cert_file.empty(), PARAM_INVALID, "[TlsConfig] cert_file is required");
+  HIXL_CHK_BOOL_RET_STATUS(!config.cert_file.empty(), PARAM_INVALID, "[TlsConfig] %s is required and must not be empty",
+                           kCertFile);
   HIXL_CHK_BOOL_RET_STATUS(!config.key_pem.empty() || !config.key_fingerprint.empty(), PARAM_INVALID,
-                           "[TlsConfig] key_pem is required");
+                           "[TlsConfig] %s is required and must not be empty", kKeyPem);
   HIXL_CHK_BOOL_RET_STATUS(!config.ca_file.empty(), PARAM_INVALID,
-                           "[TlsConfig] ca_file is required because peer verification is always enabled");
+                           "[TlsConfig] %s is required and must not be empty because peer verification is always "
+                           "enabled",
+                           kCaFile);
   return SUCCESS;
 }
 
@@ -144,7 +149,10 @@ Status ParseTlsConfig(const nlohmann::json &json, TlsConfig &config) {
   HIXL_CHK_STATUS_RET(ParseStringField(json, kCiphers, parsed.ciphers, parsed.configured),
                       "[TlsConfig] Failed to parse ciphers");
   HIXL_CHK_STATUS_RET(ParseKeyPemField(json, parsed.key_pem, parsed.configured), "[TlsConfig] Failed to parse key_pem");
-  HIXL_CHK_STATUS_RET(ValidateTlsConfig(parsed), "[TlsConfig] Invalid tls_config");
+  const Status validate_ret = ValidateTlsConfig(parsed);
+  if (validate_ret != SUCCESS) {
+    return validate_ret;
+  }
   parsed.UpdateKeyFingerprint();
   HIXL_LOGI("[TlsConfig] Parsed configuration, enabled:%s, custom_ciphers:%s, verify_peer:true",
             parsed.Enabled() ? "true" : "false", parsed.ciphers.empty() ? "false" : "true");

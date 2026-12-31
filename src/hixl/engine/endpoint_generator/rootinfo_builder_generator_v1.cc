@@ -158,12 +158,14 @@ Status CollectMeshPorts(const std::vector<UrmaDevice> &urma_devices, const std::
       const auto existing = found.find(port_key);
       if (existing == found.end()) {
         found.emplace(port_key, eid);
-        HIXL_LOGI("Add Mesh port: %s", port_key.c_str());
+        HIXL_LOGD("Add Mesh port: %s", port_key.c_str());
         continue;
       }
       if (existing->second != eid) {
-        HIXL_LOGE(FAILED, "[FillNpuMeshRootInfo] Fullmesh port %s matches more than one physical EID",
-                  port_key.c_str());
+        HIXL_LOGE(FAILED,
+                  "[FillNpuMeshRootInfo] Fullmesh port %s matches more than one physical EID, existing_eid=%s, "
+                  "new_eid=%s",
+                  port_key.c_str(), existing->second.c_str(), eid.c_str());
         return FAILED;
       }
     }
@@ -236,9 +238,9 @@ void CollectClosPgEids(const std::vector<UrmaDevice> &urma_devices, const std::s
 void LogUrmaDevices(const std::vector<UrmaDevice> &urma_devices) {
   HIXL_LOGI("Got %zu urma device(s)", urma_devices.size());
   for (size_t i = 0; i < urma_devices.size(); ++i) {
-    HIXL_LOGI("urma_dev[%zu]: name=%s, eids=%zu", i, urma_devices[i].name.c_str(), urma_devices[i].eid_list.size());
+    HIXL_LOGD("urma_dev[%zu]: name=%s, eids=%zu", i, urma_devices[i].name.c_str(), urma_devices[i].eid_list.size());
     for (size_t j = 0; j < urma_devices[i].eid_list.size(); ++j) {
-      HIXL_LOGI("eid[%zu]=%s", j, urma_devices[i].eid_list[j].c_str());
+      HIXL_LOGD("eid[%zu]=%s", j, urma_devices[i].eid_list[j].c_str());
     }
   }
 }

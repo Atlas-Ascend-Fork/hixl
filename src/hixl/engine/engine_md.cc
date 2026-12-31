@@ -165,16 +165,21 @@ Status EngineMd::Deserialize(const std::string &in, EngineMd &md) {
     HIXL_CHK_BOOL_RET_STATUS(in.size() <= kMaxEngineMdSize, PARAM_INVALID,
                              "Engine md is too large, size:%zu bytes, max:%zu bytes.", in.size(), kMaxEngineMdSize);
     const nlohmann::json root = nlohmann::json::parse(in, nullptr, false, false);
-    HIXL_CHK_BOOL_RET_STATUS(!root.is_discarded(), PARAM_INVALID, "Failed to parse engine md json.");
+    HIXL_CHK_BOOL_RET_STATUS(!root.is_discarded(), PARAM_INVALID, "Failed to parse engine md json, size:%zu bytes.",
+                             in.size());
     // 未知字段忽略（前向兼容）
     if (!root.is_object() || !root.contains("version") || !root.contains("engine_name") ||
         !root.contains("listen_info") || !root.contains("mem")) {
-      HIXL_LOGE(PARAM_INVALID, "Invalid engine md fields, expect version/engine_name/listen_info/mem.");
+      HIXL_LOGE(PARAM_INVALID, "Invalid engine md fields, expect version/engine_name/listen_info/mem, root type:%s.",
+                root.type_name());
       return PARAM_INVALID;
     }
     if (!root["version"].is_string() || !root["engine_name"].is_string() || !root["listen_info"].is_string() ||
         !root["mem"].is_string()) {
-      HIXL_LOGE(PARAM_INVALID, "Invalid engine md field types, version/engine_name/listen_info/mem must be string.");
+      HIXL_LOGE(PARAM_INVALID,
+                "Invalid engine md field types, expect string, got version:%s, engine_name:%s, listen_info:%s, mem:%s.",
+                root["version"].type_name(), root["engine_name"].type_name(), root["listen_info"].type_name(),
+                root["mem"].type_name());
       return PARAM_INVALID;
     }
     md.version = root["version"].get<std::string>();
@@ -182,10 +187,13 @@ Status EngineMd::Deserialize(const std::string &in, EngineMd &md) {
     md.listen_info = root["listen_info"].get<std::string>();
     md.mem = root["mem"].get<std::string>();
     if (md.version != kEngineMdVersion) {
-      HIXL_LOGE(PARAM_INVALID, "Unsupported engine md version:%s.", md.version.c_str());
+      HIXL_LOGE(PARAM_INVALID, "Unsupported engine md version:%s, expect:%s.", md.version.c_str(), kEngineMdVersion);
       return PARAM_INVALID;
     }
-    HIXL_CHK_STATUS_RET(EngineMd::CheckEngineName(md.engine_name), "Invalid engine md engine_name.");
+    HIXL_CHK_STATUS_RET(EngineMd::CheckEngineName(md.engine_name),
+                        "Invalid engine md engine_name:%s, expect named engine (1-255 bytes, no '/', space, tab or "
+                        "control chars) or valid ${ip}:${port} address.",
+                        md.engine_name.c_str());
     std::string listen_ip;
     int32_t listen_port = -1;
     if (EngineMd::ParseListenInfoRequirePort(md.listen_info, listen_ip, listen_port) != SUCCESS) {

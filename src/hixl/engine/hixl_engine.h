@@ -183,6 +183,7 @@ class HixlEngine : public hixl::Engine {
   }
   Status InitServer();
   Status CheckInitialized() const;
+  Status ValidateInitializeOptions(const HixlOptions &options, bool &enable_ubmem) const;
   Status AutoDisconnect(const AscendString &remote_engine, int32_t timeout_in_millis);
   // failover 关闭：传输失败即断链销毁 client（现状）；开启：client 保留，由路由层标记 DOWN 并恢复。
   Status HandleTransferFailure(const AscendString &remote_engine, int32_t timeout_in_millis);

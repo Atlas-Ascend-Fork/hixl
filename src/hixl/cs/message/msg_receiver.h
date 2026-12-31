@@ -31,6 +31,7 @@ class MsgReceiver {
 
  private:
   Status RecvHeader();
+  Status ParseBufferedMsgs(std::vector<CtrlMsgPtr> &msgs);
   Status CheckRecv(ssize_t recv_size) const;
 
   CtrlMsgPluginPtr connection_;

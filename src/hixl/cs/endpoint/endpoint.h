@@ -144,6 +144,7 @@ class Endpoint {
   virtual HcclResult MemUnimport(const void *mem_desc, uint32_t desc_len) = 0;
 
  private:
+  std::vector<ChannelPtr> TakeChannels();
   Status UnregisterPendingHostMems();
 
   mutable std::mutex mutex_;

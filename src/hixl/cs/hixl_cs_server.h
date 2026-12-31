@@ -99,6 +99,9 @@ class HixlCSServer {
   Status CreateChannelAfterPrepare(PairPermitContext &ctx, Status &fail_status, bool &suppress_resp);
   Status CreateChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
   Status HandleChannelHandshake(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);
+  static Status ParseChannelHandshakePayload(const char *msg, uint64_t msg_len, std::vector<uint8_t> &in_payload);
+  Status AdvanceChannelHandshake(const CtrlMsgPluginPtr &connection, const std::vector<uint8_t> &in_payload,
+                                 std::vector<uint8_t> &out_payload, bool &done, bool &concurrent_in_flight);
   TrackChannelResult TrackChannelIfConnected(const CtrlMsgPluginPtr &connection, const EndpointPtr &endpoint,
                                              ChannelHandle channel);
   Status DestroyChannel(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len);

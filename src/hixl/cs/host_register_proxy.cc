@@ -21,7 +21,7 @@ std::array<HostRegisterProxy, kMaxDevPhyId> g_proxies;
 
 HostRegisterProxy *HostRegisterProxy::GetInstance(uint32_t dev_phy_id) {
   if (dev_phy_id >= kMaxDevPhyId) {
-    HIXL_LOGE(PARAM_INVALID, "dev_phy_id=%u is invalid, max=%u.", dev_phy_id, kMaxDevPhyId);
+    HIXL_LOGE(PARAM_INVALID, "dev_phy_id=%u is invalid, valid range=[0, %u].", dev_phy_id, kMaxDevPhyId - 1U);
     return nullptr;
   }
   return &g_proxies[dev_phy_id];
@@ -31,7 +31,7 @@ HostRegisterProxy::~HostRegisterProxy() {
   std::lock_guard<std::shared_mutex> lock(mutex_);
   for (auto &pair : registered_mems_) {
     void *host_addr = pair.first;
-    HIXL_LOGI("host_addr has not been unregistered. host_addr=%p, ref_cnt=%d.", host_addr, pair.second.ref_cnt);
+    HIXL_LOGD("host_addr has not been unregistered. host_addr=%p, ref_cnt=%d.", host_addr, pair.second.ref_cnt);
     const aclError ret = aclrtHostUnregister(host_addr);
     if (ret != ACL_SUCCESS) {
       HIXL_LOGE(ret, "Failed to unregister host memory in destructor. host_addr=%p", host_addr);
@@ -76,24 +76,27 @@ Status HostRegisterProxy::Register(void *host_addr, uint64_t size, void *&device
   if (it != registered_mems_.end()) {
     if (it->second.size != size) {
       HIXL_LOGE(PARAM_INVALID,
-                "Host memory already registered with different size. host_addr=%p, cached_size=%lu, request_size=%lu",
+                "Host memory already registered with different size. host_addr=%p, cached_size=%lu bytes, "
+                "request_size=%lu bytes",
                 host_addr, it->second.size, size);
       return PARAM_INVALID;
     }
     it->second.ref_cnt++;
     device_addr = it->second.device_addr;
-    HIXL_LOGI("Host memory already registered, host_addr=%p, device_addr=%p, size=%lu, ref_cnt=%d.", host_addr,
+    HIXL_LOGI("Host memory already registered, host_addr=%p, device_addr=%p, size=%lu bytes, ref_cnt=%d.", host_addr,
               device_addr, size, it->second.ref_cnt);
     return SUCCESS;
   }
   void *dev_ptr = nullptr;
-  HIXL_CHK_ACL_RET(aclrtHostRegister(host_addr, size, ACL_HOST_REGISTER_MAPPED, &dev_ptr));
+  HIXL_CHK_ACL_RET(aclrtHostRegister(host_addr, size, ACL_HOST_REGISTER_MAPPED, &dev_ptr),
+                   "Failed to register host memory, host_addr:%p, size:%lu bytes", host_addr, size);
   HostMemInfo info(host_addr, size, dev_ptr);
   info.ref_cnt++;
   registered_mems_[host_addr] = info;
 
   device_addr = dev_ptr;
-  HIXL_LOGI("Host memory registered successfully. host_addr=%p, device_addr=%p, size=%lu", host_addr, dev_ptr, size);
+  HIXL_LOGI("Host memory registered successfully. host_addr=%p, device_addr=%p, size=%lu bytes", host_addr, dev_ptr,
+            size);
   return SUCCESS;
 }
 
@@ -109,11 +112,11 @@ Status HostRegisterProxy::Unregister(void *host_addr) {
   auto &mem_info = it->second;
   if (mem_info.ref_cnt > 1) {
     mem_info.ref_cnt--;
-    HIXL_LOGI("Host mem has reference, no need call aclrtHostUnregister. host_addr=%p, ref_cnt=%d.", host_addr,
+    HIXL_LOGI("Host mem has reference, no need to call aclrtHostUnregister. host_addr=%p, ref_cnt=%d.", host_addr,
               mem_info.ref_cnt);
     return SUCCESS;
   }
-  HIXL_CHK_ACL_RET(aclrtHostUnregister(host_addr));
+  HIXL_CHK_ACL_RET(aclrtHostUnregister(host_addr), "Failed to unregister host memory, host_addr:%p", host_addr);
 
   registered_mems_.erase(it);
   HIXL_LOGI("Host memory unregistered successfully. host_addr=%p", host_addr);

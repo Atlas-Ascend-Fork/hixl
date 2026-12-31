@@ -36,12 +36,12 @@ Status GetKernelFilePath(std::string &json_path) {
   }
   libPath += kKernelJsonSuffix;
   json_path = libPath;
-  HIXL_LOGD("[GetKernelFilePath] kernel folder path[%s]", json_path.c_str());
+  HIXL_LOGD("[GetKernelFilePath] kernel json path=%s", json_path.c_str());
   return SUCCESS;
 }
 
 Status LoadBinaryFromJson(const char *json_path, aclrtBinHandle &bin_handle) {
-  HIXL_CHECK_NOTNULL(json_path);
+  HIXL_CHECK_NOTNULL(json_path, "[LoadKernel] LoadBinaryFromJson json_path is null");
   char resolved_path[PATH_MAX] = {0};
   char *realpath_ret = realpath(json_path, resolved_path);
   const int32_t realpath_errno = errno;
@@ -66,8 +66,8 @@ Status LoadBinaryFromJson(const char *json_path, aclrtBinHandle &bin_handle) {
 }
 
 Status GetFuncHandle(aclrtBinHandle bin_handle, const char *func_name, aclrtFuncHandle &func_handle) {
-  HIXL_CHECK_NOTNULL(bin_handle);
-  HIXL_CHECK_NOTNULL(func_name);
+  HIXL_CHECK_NOTNULL(bin_handle, "[LoadKernel] GetFuncHandle bin_handle is null");
+  HIXL_CHECK_NOTNULL(func_name, "[LoadKernel] GetFuncHandle func_name is null");
   HIXL_CHK_ACL_RET(aclrtBinaryGetFunction(bin_handle, func_name, &func_handle),
                    "[LoadKernel] bin_handle:%p, func_name:%s", bin_handle, func_name);
   HIXL_LOGI("[LoadKernel] resolve stub success. func=%s stub=%p", func_name, func_handle);

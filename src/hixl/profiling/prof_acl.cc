@@ -40,7 +40,8 @@ void StopAclRange(uint32_t range_id, void *stamp) {
   if (aclprofRangeStop != nullptr) {
     const int32_t stop_ret = aclprofRangeStop(range_id);
     if (stop_ret != ACL_SUCCESS) {
-      HIXL_LOGE(stop_ret, "[Hixl Profiling] Call api:aclprofRangeStop failed, ret:%d, range_id:%u", stop_ret, range_id);
+      HIXL_LOGE(stop_ret, "[Hixl Profiling] Call api:aclprofRangeStop failed, ret:%d, expected:0, range_id:%u",
+                stop_ret, range_id);
     }
   }
   DestroyAclStamp(stamp);
@@ -51,7 +52,9 @@ bool CheckAclProfApis() {
     const bool available = (aclprofCreateStamp != nullptr) && (aclprofDestroyStamp != nullptr) &&
                            (aclprofSetStampTraceMessage != nullptr) && (aclprofRangeStart != nullptr);
     if (!available) {
-      HIXL_LOGE(ACL_ERROR_PROFILING_FAILURE, "[Hixl Profiling] aclprof APIs are unavailable");
+      HIXL_LOGE(ACL_ERROR_PROFILING_FAILURE,
+                "[Hixl Profiling] Required aclprof APIs are unavailable: aclprofCreateStamp/aclprofDestroyStamp/"
+                "aclprofSetStampTraceMessage/aclprofRangeStart");
     }
     return available;
   }();
@@ -95,6 +98,7 @@ uint64_t StartAclProfRange(const char *name) {
   std::lock_guard<std::mutex> lock(g_range_mutex);
   const auto result = g_acl_range_stamps.emplace(range_id, stamp);
   if (!result.second) {
+    HIXL_LOGW("[Hixl Profiling] Duplicate range_id:%u, stop and discard the new range", range_id);
     StopAclRange(range_id, stamp);
     return hixl::kInvalidProfRange;
   }

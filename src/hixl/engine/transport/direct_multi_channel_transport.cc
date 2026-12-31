@@ -32,7 +32,7 @@ Status DirectMultiChannelTransport::Create(const TransportSessionArgs &args, con
   EndpointDesc remote_endpoint{};
   HixlClientDesc desc{};
   HIXL_CHK_STATUS_RET(ClientTransportConfigHelper::FillClientDesc(args, pair, local_endpoint, remote_endpoint, desc),
-                      "DirectMultiChannelTransport fill client desc failed");
+                      "DirectMultiChannelTransport fill client desc failed, type:%s", CommTypeToString(pair.type));
   HixlClientConfig config{};
   const std::string global_resource_config = ClientTransportConfigHelper::BuildGlobalResourceConfig(args);
   if (!global_resource_config.empty()) {
@@ -72,7 +72,10 @@ Status DirectMultiChannelTransport::Connect(uint32_t timeout_ms) {
     if (ret == SUCCESS) {
       continue;
     }
-    HIXL_LOGE(ret, "DirectMultiChannelTransport connect failed, worker:%zu, ret: %d", i, ret);
+    HIXL_LOGE(ret,
+              "DirectMultiChannelTransport connect failed, local_engine:%s, remote_engine:%s, worker:%zu, "
+              "timeout:%u ms, ret:%u",
+              local_engine_.c_str(), remote_engine_.c_str(), i, timeout_ms, static_cast<uint32_t>(ret));
     // A later worker refused the connection: release the workers this call already connected.
     DisconnectWorkersLocked(handles, i);
     return ret;
@@ -121,7 +124,8 @@ Status DirectMultiChannelTransport::RegisterMem(const MemHandleInfo &mem_info) {
   for (HixlClientHandle handle : dispatcher_.Handles()) {
     MemHandle mem_handle = nullptr;
     Status ret = HixlCSClientRegMem(handle, nullptr, &hccl_mem, &mem_handle);
-    HIXL_CHK_STATUS_RET(ret, "DirectMultiChannelTransport register memory failed, addr: 0x%lx", mem_info.mem.addr);
+    HIXL_CHK_STATUS_RET(ret, "DirectMultiChannelTransport register memory failed, addr:0x%lx, len:%zu bytes",
+                        mem_info.mem.addr, mem_info.mem.len);
     mem_handles_.push_back({handle, mem_handle});
   }
   handle_to_mem_handles_[mem_info.mem_handle] = std::vector<std::pair<HixlClientHandle, MemHandle>>(
@@ -179,7 +183,9 @@ Status DirectMultiChannelTransport::ImportRemoteMem(const std::string &mem_json,
   (void)timeout_ms;
   std::unique_lock<std::shared_mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED,
-                           "[DirectMultiChannelTransport] ImportRemoteMem: not connected");
+                           "[DirectMultiChannelTransport] ImportRemoteMem: not connected, local_engine:%s, "
+                           "remote_engine:%s",
+                           local_engine_.c_str(), remote_engine_.c_str());
   // Each channel keeps only the descriptors of its own peer endpoint; a repeated import is idempotent.
   Status first_error = SUCCESS;
   for (const auto handle : dispatcher_.Handles()) {

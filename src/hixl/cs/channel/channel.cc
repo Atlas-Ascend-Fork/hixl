@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -51,8 +52,9 @@ Status RequireRemainingTimeout(std::chrono::steady_clock::time_point deadline, u
                                const CtrlMsgPluginPtr &connection, const char *stage, uint32_t &out_ms) {
   out_ms = RemainingMs(deadline);
   if (out_ms == 0U) {
-    HIXL_LOGE(TIMEOUT, "[Channel] Serialized connect timed out %s, connection=%s, timeout=%u ms", stage,
-              connection->Desc().c_str(), total_timeout_ms);
+    HIXL_LOGE(TIMEOUT,
+              "[Channel] Serialized connect timed out, stage=%s, connection=%s, timeout=%u ms, remaining=%u ms", stage,
+              connection->Desc().c_str(), total_timeout_ms, out_ms);
     return TIMEOUT;
   }
   return SUCCESS;
@@ -77,10 +79,12 @@ Status Channel::CompleteClientConnect(const ChannelDesc &channel_desc, const Ctr
                                       bool enforce_deadline) {
   uint32_t connect_timeout = timeout_ms;
   if (enforce_deadline) {
-    HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before DoConnect", connect_timeout));
+    HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before DoConnect", connect_timeout),
+                        "[Channel] Serialized connect timed out before DoConnect, connection=%s, timeout=%u ms",
+                        connection->Desc().c_str(), timeout_ms);
   }
-  HIXL_CHK_STATUS_RET(DoConnect(channel_desc, connect_timeout), "[Channel] Connect failed. Dst[id:0x%x]",
-                      channel_desc.remote_endpoint.commAddr.id);
+  HIXL_CHK_STATUS_RET(DoConnect(channel_desc, connect_timeout), "[Channel] Connect failed, dst_id=0x%x, timeout=%u ms",
+                      channel_desc.remote_endpoint.commAddr.id, connect_timeout);
   HIXL_DISMISSABLE_GUARD(channel_rollback, ([this]() {
                            const Status ret = Disconnect();
                            if (ret != SUCCESS) {
@@ -90,13 +94,16 @@ Status Channel::CompleteClientConnect(const ChannelDesc &channel_desc, const Ctr
   uint32_t resp_timeout = timeout_ms;
   if (enforce_deadline) {
     HIXL_CHK_STATUS_RET(
-        RequireRemainingTimeout(deadline, timeout_ms, connection, "before RecvCreateChannelResponse", resp_timeout));
+        RequireRemainingTimeout(deadline, timeout_ms, connection, "before RecvCreateChannelResponse", resp_timeout),
+        "[Channel] Serialized connect timed out before RecvCreateChannelResponse, connection=%s, timeout=%u ms",
+        connection->Desc().c_str(), timeout_ms);
   }
   HIXL_CHK_STATUS_RET(ConnMsgHandler::RecvCreateChannelResponse(connection, resp_timeout),
                       "[Channel] RecvCreateChannelResponse failed. connection=%s, timeout=%u ms",
                       connection->Desc().c_str(), resp_timeout);
   HIXL_CHK_STATUS_RET(RunClientHandshake(channel_desc, connection, deadline),
-                      "[Channel] client handshake failed. connection=%s", connection->Desc().c_str());
+                      "[Channel] Client handshake failed, connection=%s, timeout=%u ms", connection->Desc().c_str(),
+                      timeout_ms);
   HIXL_DISMISS_GUARD(channel_rollback);
   return SUCCESS;
 }
@@ -105,7 +112,8 @@ Status Channel::Connect(const ChannelDesc &channel_desc, uint32_t timeout_ms, co
   if (connection == nullptr) {
     return DoConnect(channel_desc, timeout_ms);
   }
-  HIXL_CHK_STATUS_RET(EnsureInitialized("Connect"));
+  HIXL_CHK_STATUS_RET(EnsureInitialized("Connect"), "[Channel] EnsureInitialized failed, connection=%s",
+                      connection->Desc().c_str());
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   if (ctx_.local_endpoint->Capabilities().serialize_connect) {
     return ConnectSerialized(channel_desc, timeout_ms, connection, deadline);
@@ -113,14 +121,17 @@ Status Channel::Connect(const ChannelDesc &channel_desc, uint32_t timeout_ms, co
   const CreateChannelReq create_body =
       BuildCreateChannelReq(ctx_.local_endpoint->GetEndpoint(), channel_desc, timeout_ms);
   HIXL_CHK_STATUS_RET(ConnMsgHandler::SendCreateChannelRequest(connection, create_body),
-                      "[Channel] SendCreateChannelRequest failed. connection=%s", connection->Desc().c_str());
+                      "[Channel] SendCreateChannelRequest failed, connection=%s, timeout=%u ms",
+                      connection->Desc().c_str(), timeout_ms);
   return CompleteClientConnect(channel_desc, connection, deadline, timeout_ms, false);
 }
 
 Status Channel::ConnectSerialized(const ChannelDesc &channel_desc, uint32_t timeout_ms,
                                   const CtrlMsgPluginPtr &connection, std::chrono::steady_clock::time_point deadline) {
   EndpointPairLease pair_lease;
-  HIXL_CHK_STATUS_RET(AcquireSerializedPermit(channel_desc, timeout_ms, connection, deadline, pair_lease));
+  HIXL_CHK_STATUS_RET(AcquireSerializedPermit(channel_desc, timeout_ms, connection, deadline, pair_lease),
+                      "[Channel] AcquireSerializedPermit failed, connection=%s, timeout=%u ms",
+                      connection->Desc().c_str(), timeout_ms);
   return CompleteClientConnect(channel_desc, connection, deadline, timeout_ms, true);
 }
 
@@ -129,13 +140,18 @@ Status Channel::RequestSerializedPermitOnce(const ChannelDesc &channel_desc, uin
                                             std::chrono::steady_clock::time_point deadline, bool &peer_busy) const {
   peer_busy = false;
   uint32_t req_timeout = 0U;
-  HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before send request", req_timeout));
+  HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before send request", req_timeout),
+                      "[Channel] Serialized connect timed out before send request, connection=%s, timeout=%u ms",
+                      connection->Desc().c_str(), timeout_ms);
   const CreateChannelReq create_body =
       BuildCreateChannelReq(ctx_.local_endpoint->GetEndpoint(), channel_desc, req_timeout);
   HIXL_CHK_STATUS_RET(ConnMsgHandler::SendCreateChannelRequest(connection, create_body),
-                      "[Channel] SendCreateChannelRequest failed. connection=%s", connection->Desc().c_str());
+                      "[Channel] SendCreateChannelRequest failed, connection=%s, timeout=%u ms",
+                      connection->Desc().c_str(), req_timeout);
   uint32_t recv_timeout = 0U;
-  HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before recv permit", recv_timeout));
+  HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "before recv permit", recv_timeout),
+                      "[Channel] Serialized connect timed out before recv permit, connection=%s, timeout=%u ms",
+                      connection->Desc().c_str(), timeout_ms);
   Status permit_result = FAILED;
   bool received_final_resp = false;
   HIXL_CHK_STATUS_RET(
@@ -148,8 +164,9 @@ Status Channel::RequestSerializedPermitOnce(const ChannelDesc &channel_desc, uin
   }
   if (received_final_resp || permit_result != SUCCESS) {
     const Status err = (permit_result != SUCCESS) ? permit_result : FAILED;
-    HIXL_LOGE(err, "[Channel] CreateChannel permit rejected, connection=%s, final_resp=%s, result=%u",
-              connection->Desc().c_str(), received_final_resp ? "true" : "false", static_cast<uint32_t>(permit_result));
+    HIXL_LOGE(err, "[Channel] CreateChannel permit rejected, connection=%s, final_resp=%s, result=%u, timeout=%u ms",
+              connection->Desc().c_str(), received_final_resp ? "true" : "false", static_cast<uint32_t>(permit_result),
+              timeout_ms);
     return err;
   }
   return SUCCESS;
@@ -164,14 +181,18 @@ Status Channel::AcquireSerializedPermit(const ChannelDesc &channel_desc, uint32_
   uint32_t backoff_ms = kInitialPairLockBackoffMs;
   while (true) {
     uint32_t wait_ms = 0U;
-    HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "waiting for pair lock", wait_ms));
+    HIXL_CHK_STATUS_RET(RequireRemainingTimeout(deadline, timeout_ms, connection, "waiting for pair lock", wait_ms),
+                        "[Channel] Serialized connect timed out waiting for pair lock, connection=%s, timeout=%u ms",
+                        connection->Desc().c_str(), timeout_ms);
     const PairAcquireOptions opts{high_prio, wait_ms, {}};
     HIXL_CHK_STATUS_RET(
         EndpointPairLockManager::Instance().Acquire(local_ep, channel_desc.remote_endpoint, opts, pair_lease),
         "[Channel] Acquire endpoint pair lock failed. connection=%s, timeout=%u ms", connection->Desc().c_str(),
         wait_ms);
     bool peer_busy = false;
-    HIXL_CHK_STATUS_RET(RequestSerializedPermitOnce(channel_desc, timeout_ms, connection, deadline, peer_busy));
+    HIXL_CHK_STATUS_RET(RequestSerializedPermitOnce(channel_desc, timeout_ms, connection, deadline, peer_busy),
+                        "[Channel] RequestSerializedPermitOnce failed, connection=%s, timeout=%u ms",
+                        connection->Desc().c_str(), timeout_ms);
     if (!peer_busy) {
       return SUCCESS;
     }
@@ -182,6 +203,8 @@ Status Channel::AcquireSerializedPermit(const ChannelDesc &channel_desc, uint32_
 
 Status Channel::RunClientHandshake(const ChannelDesc &channel_desc, const CtrlMsgPluginPtr &connection,
                                    std::chrono::steady_clock::time_point deadline) {
+  const auto deadline_ms =
+      static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline.time_since_epoch()).count());
   std::vector<uint8_t> in_payload;
   std::vector<uint8_t> out_payload;
   bool done = false;
@@ -194,14 +217,19 @@ Status Channel::RunClientHandshake(const ChannelDesc &channel_desc, const CtrlMs
     HIXL_CHK_BOOL_RET_STATUS(!out_payload.empty() || done, FAILED,
                              "[Channel] Handshake step produced no payload and did not complete, step=%zu", step);
     if (!out_payload.empty()) {
-      HIXL_CHK_BOOL_RET_STATUS(RemainingMs(deadline) > 0U, TIMEOUT,
-                               "[Channel] Handshake deadline expired before send, step=%zu", step);
+      const uint32_t remaining_ms = RemainingMs(deadline);
+      HIXL_CHK_BOOL_RET_STATUS(remaining_ms > 0U, TIMEOUT,
+                               "[Channel] Handshake deadline expired before send, step=%zu, remaining=%u ms, "
+                               "deadline=%" PRIu64 " ms, expect remaining > 0 ms",
+                               step, remaining_ms, deadline_ms);
       HIXL_CHK_STATUS_RET(ConnMsgHandler::SendChannelHandshakeRequest(connection, out_payload),
                           "[Channel] SendChannelHandshakeRequest failed. connection=%s, step=%zu",
                           connection->Desc().c_str(), step);
       const uint32_t recv_timeout = RemainingMs(deadline);
-      HIXL_CHK_BOOL_RET_STATUS(recv_timeout > 0U, TIMEOUT, "[Channel] Handshake deadline expired before recv, step=%zu",
-                               step);
+      HIXL_CHK_BOOL_RET_STATUS(recv_timeout > 0U, TIMEOUT,
+                               "[Channel] Handshake deadline expired before recv, step=%zu, remaining=%u ms, "
+                               "deadline=%" PRIu64 " ms, expect remaining > 0 ms",
+                               step, recv_timeout, deadline_ms);
       in_payload.clear();
       bool server_done = false;
       HIXL_CHK_STATUS_RET(
@@ -216,7 +244,11 @@ Status Channel::RunClientHandshake(const ChannelDesc &channel_desc, const CtrlMs
       return SUCCESS;
     }
   }
-  HIXL_LOGE(UNSUPPORTED, "[Channel] Handshake exceeded max steps=%zu", kMaxChannelHandshakeSteps);
+  HIXL_LOGE(UNSUPPORTED,
+            "[Channel] Handshake did not complete within max_steps=%zu, completed_steps=%zu, exchanged=%s, "
+            "last_server_done=%s, expect done=true",
+            kMaxChannelHandshakeSteps, kMaxChannelHandshakeSteps, exchanged ? "true" : "false",
+            last_server_done ? "true" : "false");
   return UNSUPPORTED;
 }
 
@@ -272,7 +304,7 @@ void Channel::LatchTransferFailure(Status ret) {
   }
   transfer_failure_latched_ = true;
   transfer_failure_status_ = ret;
-  HIXL_LOGE(ret, "[Channel] Transfer failure latched, status=%u", static_cast<uint32_t>(ret));
+  HIXL_LOGE(ret, "[Channel] Transfer failure latched, status=%u, expect SUCCESS", static_cast<uint32_t>(ret));
 }
 
 Status Channel::LatchTransferFailureIfNeeded(Status ret) {
@@ -285,7 +317,7 @@ Status Channel::LatchTransferFailureIfNeeded(Status ret) {
 
 Status Channel::BatchTransferSync(bool is_get, const char *op, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                   uint32_t timeout_ms) {
-  HIXL_CHK_STATUS_RET(EnsureInitialized(op), "[Channel] EnsureInitialized failed, op=%s", op);
+  HIXL_CHK_STATUS_RET(EnsureInitialized(op), "[Channel] EnsureInitialized failed, op=%s, list_num=%u", op, list_num);
   HIXL_CHK_BOOL_RET_STATUS(!transfer_failure_latched_, FAILED,
                            "[Channel] %s rejected after prior transfer failure. last_status=%u, list_num=%u", op,
                            static_cast<uint32_t>(transfer_failure_status_), list_num);
@@ -294,23 +326,24 @@ Status Channel::BatchTransferSync(bool is_get, const char *op, const HixlOneSide
     // The channel already logged the error. Do not report an inner error or latch the channel.
     return direction_ret;
   }
-  HIXL_CHK_STATUS_RET(direction_ret, "[Channel] %s rejected: transfer direction unsupported, list_num=%u", op,
-                      list_num);
+  HIXL_CHK_STATUS_RET(direction_ret, "[Channel] %s rejected: transfer direction unsupported, is_get=%d, list_num=%u",
+                      op, static_cast<int32_t>(is_get), list_num);
   if (list_num > 0U && desc_list != nullptr && ctx_.local_endpoint->NeedHostVaMapping()) {
     std::vector<HixlOneSideOpDesc> converted_descs;
     const HixlOneSideOpDesc *effective_descs = desc_list;
     HIXL_CHK_STATUS_RET(ctx_.mem_store->BatchValidateAndConvertIfNeeded(list_num, desc_list, converted_descs,
                                                                         effective_descs, NeedLocalMemValidation()),
-                        "[Channel] ValidateAndConvertHostAddr failed, op=%s", op);
+                        "[Channel] ValidateAndConvertHostAddr failed, op=%s, list_num=%u", op, list_num);
     return LatchTransferFailureIfNeeded(DoBatchTransferSync(is_get, effective_descs, list_num, timeout_ms));
   }
-  HIXL_CHK_STATUS_RET(ValidateAddress(list_num, desc_list), "[Channel] ValidateAddress failed, op=%s", op);
+  HIXL_CHK_STATUS_RET(ValidateAddress(list_num, desc_list), "[Channel] ValidateAddress failed, op=%s, list_num=%u", op,
+                      list_num);
   return LatchTransferFailureIfNeeded(DoBatchTransferSync(is_get, desc_list, list_num, timeout_ms));
 }
 
 Status Channel::BatchTransferAsync(bool is_get, const char *op, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                    void **complete_handle) {
-  HIXL_CHK_STATUS_RET(EnsureInitialized(op), "[Channel] EnsureInitialized failed, op=%s", op);
+  HIXL_CHK_STATUS_RET(EnsureInitialized(op), "[Channel] EnsureInitialized failed, op=%s, list_num=%u", op, list_num);
   HIXL_CHK_BOOL_RET_STATUS(!transfer_failure_latched_, FAILED,
                            "[Channel] %s rejected after prior transfer failure. last_status=%u, list_num=%u", op,
                            static_cast<uint32_t>(transfer_failure_status_), list_num);
@@ -319,17 +352,18 @@ Status Channel::BatchTransferAsync(bool is_get, const char *op, const HixlOneSid
     // The channel already logged the error. Do not report an inner error or latch the channel.
     return direction_ret;
   }
-  HIXL_CHK_STATUS_RET(direction_ret, "[Channel] %s rejected: transfer direction unsupported, list_num=%u", op,
-                      list_num);
+  HIXL_CHK_STATUS_RET(direction_ret, "[Channel] %s rejected: transfer direction unsupported, is_get=%d, list_num=%u",
+                      op, static_cast<int32_t>(is_get), list_num);
   if (list_num > 0U && desc_list != nullptr && ctx_.local_endpoint->NeedHostVaMapping()) {
     std::vector<HixlOneSideOpDesc> converted_descs;
     const HixlOneSideOpDesc *effective_descs = desc_list;
     HIXL_CHK_STATUS_RET(ctx_.mem_store->BatchValidateAndConvertIfNeeded(list_num, desc_list, converted_descs,
                                                                         effective_descs, NeedLocalMemValidation()),
-                        "[Channel] ValidateAndConvertHostAddr failed, op=%s", op);
+                        "[Channel] ValidateAndConvertHostAddr failed, op=%s, list_num=%u", op, list_num);
     return LatchTransferFailureIfNeeded(DoBatchTransferAsync(is_get, effective_descs, list_num, complete_handle));
   }
-  HIXL_CHK_STATUS_RET(ValidateAddress(list_num, desc_list), "[Channel] ValidateAddress failed, op=%s", op);
+  HIXL_CHK_STATUS_RET(ValidateAddress(list_num, desc_list), "[Channel] ValidateAddress failed, op=%s, list_num=%u", op,
+                      list_num);
   return LatchTransferFailureIfNeeded(DoBatchTransferAsync(is_get, desc_list, list_num, complete_handle));
 }
 

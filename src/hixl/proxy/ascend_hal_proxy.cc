@@ -88,7 +88,8 @@ Status EnsureHostRegisterLoadedLocked(LibAscendHalLoader &ldr) {
 
   void *hal_handle = nullptr;
   bool opened_here = false;
-  HIXL_CHK_STATUS_RET(OpenLibAscendHalLocked(ldr, hal_handle, opened_here));
+  HIXL_CHK_STATUS_RET(OpenLibAscendHalLocked(ldr, hal_handle, opened_here),
+                      "[AscendHalProxy] Call api:OpenLibAscendHalLocked failed, stage:host_register");
   HIXL_DISMISSABLE_GUARD(handle_guard, ([hal_handle, opened_here]() {
                            if (opened_here) {
                              (void)dlclose(hal_handle);
@@ -117,7 +118,8 @@ Status EnsureUbSegmentLoadedLocked(LibAscendHalLoader &ldr) {
 
   void *hal_handle = nullptr;
   bool opened_here = false;
-  HIXL_CHK_STATUS_RET(OpenLibAscendHalLocked(ldr, hal_handle, opened_here));
+  HIXL_CHK_STATUS_RET(OpenLibAscendHalLocked(ldr, hal_handle, opened_here),
+                      "[AscendHalProxy] Call api:OpenLibAscendHalLocked failed, stage:ub_segment");
   HIXL_DISMISSABLE_GUARD(handle_guard, ([hal_handle, opened_here]() {
                            if (opened_here) {
                              (void)dlclose(hal_handle);
@@ -157,7 +159,8 @@ Status AscendHalProxy::HostRegister(void *src, uint64_t size, uint32_t flag, uin
   HIXL_CHK_STATUS_RET(EnsureHostRegisterLoadedLocked(ldr), "[AscendHalProxy] EnsureHostRegisterLoadedLocked failed");
   const int32_t ret = ldr.host_register(src, size, flag, logic_dev_id, dst);
   HIXL_CHK_BOOL_RET_STATUS(ret == kDrvErrorNone, FAILED,
-                           "[AscendHalProxy] halHostRegister failed, ret=%d, flag=%u, logic_dev_id=%u, size=%" PRIu64,
+                           "[AscendHalProxy] Call api:halHostRegister failed, ret=%d, expected:0, flag:%u, "
+                           "logic_dev_id:%u, size:%" PRIu64 " bytes",
                            ret, flag, logic_dev_id, size);
   return SUCCESS;
 }
@@ -170,14 +173,17 @@ Status AscendHalProxy::HostUnregister(void *src, uint32_t logic_dev_id) {
   HIXL_CHK_STATUS_RET(EnsureHostRegisterLoadedLocked(ldr), "[AscendHalProxy] EnsureHostRegisterLoadedLocked failed");
   const int32_t ret = ldr.host_unregister(src, logic_dev_id);
   HIXL_CHK_BOOL_RET_STATUS(ret == kDrvErrorNone, FAILED,
-                           "[AscendHalProxy] halHostUnregister failed, ret=%d, logic_dev_id=%u", ret, logic_dev_id);
+                           "[AscendHalProxy] Call api:halHostUnregister failed, ret:%d, expected:0, logic_dev_id:%u, "
+                           "src:%p",
+                           ret, logic_dev_id, src);
   return SUCCESS;
 }
 
 Status AscendHalProxy::MemRegUbSegment(uint32_t logic_dev_id, uint64_t va, uint64_t size) {
   HIXL_CHK_BOOL_RET_STATUS(va != 0U && size != 0U, PARAM_INVALID,
-                           "[AscendHalProxy] Invalid UB segment range, logic_dev_id=%u, size=%" PRIu64, logic_dev_id,
-                           size);
+                           "[AscendHalProxy] Invalid UB segment range, logic_dev_id:%u, va:0x%" PRIx64 ", size:%" PRIu64
+                           " bytes, expected va != 0 and size != 0",
+                           logic_dev_id, va, size);
 
   LibAscendHalLoader &ldr = LibAscendHal();
   std::lock_guard<std::mutex> lock(ldr.mu);
@@ -185,15 +191,17 @@ Status AscendHalProxy::MemRegUbSegment(uint32_t logic_dev_id, uint64_t va, uint6
   const int32_t ret = ldr.mem_reg_ub_segment(logic_dev_id, va, size);
   HIXL_CHK_BOOL_RET_STATUS(
       ret == kDrvErrorNone, FAILED,
-      "[AscendHalProxy] Call api:halMemRegUbSegment failed, ret=%d, logic_dev_id=%u, size=%" PRIu64, ret, logic_dev_id,
-      size);
+      "[AscendHalProxy] Call api:halMemRegUbSegment failed, ret:%d, expected:0, logic_dev_id:%u, va:0x%" PRIx64
+      ", size:%" PRIu64 " bytes",
+      ret, logic_dev_id, va, size);
   return SUCCESS;
 }
 
 Status AscendHalProxy::MemUnRegUbSegment(uint32_t logic_dev_id, uint64_t va, uint64_t size) {
   HIXL_CHK_BOOL_RET_STATUS(va != 0U && size != 0U, PARAM_INVALID,
-                           "[AscendHalProxy] Invalid UB segment range, logic_dev_id=%u, size=%" PRIu64, logic_dev_id,
-                           size);
+                           "[AscendHalProxy] Invalid UB segment range, logic_dev_id:%u, va:0x%" PRIx64 ", size:%" PRIu64
+                           " bytes, expected va != 0 and size != 0",
+                           logic_dev_id, va, size);
 
   LibAscendHalLoader &ldr = LibAscendHal();
   std::lock_guard<std::mutex> lock(ldr.mu);
@@ -201,8 +209,9 @@ Status AscendHalProxy::MemUnRegUbSegment(uint32_t logic_dev_id, uint64_t va, uin
   const int32_t ret = ldr.mem_unreg_ub_segment(logic_dev_id, va, size);
   HIXL_CHK_BOOL_RET_STATUS(
       ret == kDrvErrorNone, FAILED,
-      "[AscendHalProxy] Call api:halMemUnRegUbSegment failed, ret=%d, logic_dev_id=%u, size=%" PRIu64, ret,
-      logic_dev_id, size);
+      "[AscendHalProxy] Call api:halMemUnRegUbSegment failed, ret:%d, expected:0, logic_dev_id:%u, va:0x%" PRIx64
+      ", size:%" PRIu64 " bytes",
+      ret, logic_dev_id, va, size);
   return SUCCESS;
 }
 

@@ -119,7 +119,8 @@ class HixlOptions {
 
   static Status Parse(const std::map<AscendString, AscendString> &options, HixlOptions &result);
 
-  Status CheckSupportedOptions(const std::unordered_set<std::string> &supported_keys) const;
+  Status CheckSupportedOptions(const std::unordered_set<std::string> &supported_keys,
+                               const std::string &context = "") const;
   const std::map<AscendString, AscendString> &RawOptions() const {
     return raw_options_;
   }

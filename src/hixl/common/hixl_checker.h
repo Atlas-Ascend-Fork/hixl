@@ -88,14 +88,25 @@ inline bool IsCallerTransferResult(Status status) {
     }                                                        \
   } while (false)
 
+// If expr is true, print warning log and return the specified status.
+// This helper intentionally does not report an inner error, matching HIXL_CHK_BOOL_RET_SPECIAL_STATUS.
+#define HIXL_CHK_BOOL_RET_WARN_STATUS(expr, _status, ...) \
+  do {                                                    \
+    const bool b = (expr);                                \
+    if (b) {                                              \
+      HIXL_LOGW(__VA_ARGS__);                             \
+      return (_status);                                   \
+    }                                                     \
+  } while (false)
+
 // Check if the parameter is null. If yes, return PARAM_INVALID and record the error
-#define HIXL_CHECK_NOTNULL(val, ...)                                                         \
-  do {                                                                                       \
-    if ((val) == nullptr) {                                                                  \
-      HIXL_REPORT_ERR_MSG("E19999", "Param:" #val " is nullptr, check invalid" __VA_ARGS__); \
-      HIXL_LOGE(hixl::PARAM_INVALID, "[Check][Param:" #val "]null is invalid" __VA_ARGS__);  \
-      return hixl::PARAM_INVALID;                                                            \
-    }                                                                                        \
+#define HIXL_CHECK_NOTNULL(val, ...)                                                           \
+  do {                                                                                         \
+    if ((val) == nullptr) {                                                                    \
+      HIXL_REPORT_ERR_MSG("E19999", "Param:" #val " is nullptr, check invalid. " __VA_ARGS__); \
+      HIXL_LOGE(hixl::PARAM_INVALID, "[Check][Param:" #val "]null is invalid. " __VA_ARGS__);  \
+      return hixl::PARAM_INVALID;                                                              \
+    }                                                                                          \
   } while (false)
 
 // If expr is not HCCL_SUCCESS, print the original HCCL error code and return converted HIXL status.

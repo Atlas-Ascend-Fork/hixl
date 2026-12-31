@@ -54,12 +54,16 @@ Status ClientManager::CreateClient(const ClientConfig &config, ClientPtr &client
                       config.remote_engine.c_str());
   {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    HIXL_CHK_BOOL_RET_STATUS(!finalized_, FAILED, "ClientManager already finalized, cannot create new client");
+    HIXL_CHK_BOOL_RET_STATUS(!finalized_, FAILED,
+                             "ClientManager already finalized, cannot create new client, "
+                             "remote_engine:%s",
+                             config.remote_engine.c_str());
   }
   client_ptr = MakeShared<HixlClient>(ip, static_cast<uint32_t>(port), config);
   HIXL_CHECK_NOTNULL(client_ptr, "Failed to create HixlClient, ip:%s, port:%u", ip.c_str(), port);
   HIXL_CHK_STATUS_RET(client_ptr->Initialize(config.endpoint_list, config.timeout_ms, config.is_lazy),
-                      "Failed to initialize HixlClient, ip:%s, port:%u", ip.c_str(), port);
+                      "Failed to initialize HixlClient, ip:%s, port:%u, remote_engine:%s", ip.c_str(), port,
+                      config.remote_engine.c_str());
   return SUCCESS;
 }
 
@@ -489,8 +493,10 @@ Status ClientManager::RegisterMem(const MemHandleInfo &mem_info) {
                         "Failed to roll back registered memory, remote_engine:%s, mem_handle:%p", undo_name.c_str(),
                         mem_info.mem_handle);
       }
-      HIXL_LOGE(ret, "Failed to push registered memory to client, rolled back %zu clients, remote_engine:%s",
-                attempted.size(), name.c_str());
+      HIXL_LOGE(ret,
+                "Failed to push registered memory to client, rolled back %zu clients, remote_engine:%s, "
+                "mem_handle:%p",
+                attempted.size(), name.c_str(), mem_info.mem_handle);
       return ret;
     }
   }

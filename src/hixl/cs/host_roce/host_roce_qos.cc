@@ -212,7 +212,8 @@ Status ScanCfg(FILE *fp, const std::string &path, const std::string &key, std::s
   while (fgets(line, static_cast<int>(sizeof(line)), fp) != nullptr) {
     const size_t length = std::strlen(line);
     if (length + 1U == sizeof(line) && line[length - 1U] != '\n') {
-      HIXL_LOGE(PARAM_INVALID, "[HostRoce] qos_dscp line exceeds %zu bytes, path=%s", sizeof(line) - 1U, path.c_str());
+      HIXL_LOGE(PARAM_INVALID, "[HostRoce] qos_dscp line too long, length=%zu bytes, max=%zu bytes, path=%s", length,
+                sizeof(line) - 1U, path.c_str());
       return PARAM_INVALID;
     }
     if (TakeCfgValue(line, key, value)) {
@@ -254,7 +255,10 @@ Status UseParsedDscp(QosParse parsed, uint32_t qos, uint32_t phy_id, const std::
     return SUCCESS;
   }
   const std::string shown = cfg.substr(0, kMaxLoggedCfg);
-  HIXL_LOGE(PARAM_INVALID, "[HostRoce] invalid qos_dscp format, phy_id=%u, qos=%u, cfg=%s", phy_id, qos, shown.c_str());
+  HIXL_LOGE(PARAM_INVALID,
+            "[HostRoce] Invalid qos_dscp format, phy_id=%u, qos=%u, cfg=%s, expected comma-separated qos:dscp pairs "
+            "with qos<=%u and dscp<=%u",
+            phy_id, qos, shown.c_str(), static_cast<uint32_t>(kQosMax), static_cast<uint32_t>(kDscpMax));
   return PARAM_INVALID;
 }
 

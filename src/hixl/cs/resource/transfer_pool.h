@@ -150,16 +150,16 @@ class TransferPool {
   Status InitializeResourcesLocked();
   Status InitOneSlotLocked(Slot &slot, uint32_t slot_index) const;
   Status ResolveNotifyAddressLocked(Slot &slot) const;
-  Status EnsureNotifyLocked(Slot &slot) const;
-  static void ResetNotifyResourcesLocked(Slot &slot);
-  static Status CreateNotifyLocked(Slot &slot);
+  Status EnsureNotifyLocked(Slot &slot, uint32_t slot_index) const;
+  void ResetNotifyResourcesLocked(Slot &slot) const;
+  Status CreateNotifyLocked(Slot &slot, uint32_t slot_index) const;
   Status InitAllSlotsLocked();
   void DeinitAllSlotsLocked();
   Status EnsureContextLocked(Slot &slot) const;
   Status EnsureDefaultStreamLocked(Slot &slot) const;
   Status EnsureThreadLocked(Slot &slot) const;
   Status CreateUbMemStreamLocked(Slot &slot) const;
-  static void DestroyUbMemStreamLocked(Slot &slot);
+  void DestroyUbMemStreamLocked(Slot &slot) const;
   Status DestroySlotLocked(Slot &slot, bool sync_context = true) const;
 
   Status EnsureErrFlagMemLocked();
@@ -187,7 +187,7 @@ class TransferPool {
   static void ResetAbortSlotNotifyLocked(Slot &slot);
   Status DeleteSlotThreadContextForAbortLocked(Slot &slot, uint32_t slot_index,
                                                uint64_t *out_dispatched = nullptr) const;
-  void DestroySlotContextForAbortLocked(Slot &slot) const;
+  void DestroySlotContextForAbortLocked(Slot &slot, uint32_t slot_index) const;
   void CleanupSlotAfterAbortReinitFailureLocked(Slot &slot, uint32_t slot_index) const;
   Status ReinitSlotAfterAbortLocked(Slot &slot, uint32_t slot_index) const;
   void ReturnSlotToFreeListLocked(uint32_t slot_index);
@@ -207,7 +207,7 @@ class TransferPool {
                                  std::vector<HixlTransferContextSyncEntry> &retry_entries,
                                  std::vector<uint32_t> &retry_states) const;
   Status HandleSyncContextTimeout(const std::vector<HixlTransferContextSyncEntry> &pending,
-                                  const std::vector<uint32_t> &states, uint32_t op) const;
+                                  const std::vector<uint32_t> &states, uint32_t op, uint64_t elapsed_ms) const;
   Status AddTransferContextsLocked() const;
   Status DeleteTransferContextsLocked(const std::vector<HixlTransferContextSyncEntry> &entries) const;
   Status SyncOneTransferContextLocked(const Slot &slot, uint32_t op, uint32_t expect_state,

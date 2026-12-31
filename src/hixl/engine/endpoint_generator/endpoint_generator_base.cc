@@ -36,7 +36,9 @@ Status ValidateFullUbCtpEndpoints(const std::vector<std::string> &protocol_desc,
     has_host = has_host || endpoint.placement == kPlacementHost;
   }
   HIXL_CHK_BOOL_RET_STATUS(has_device && has_host, PARAM_INVALID,
-                           "protocol_desc=ub_ctp requires both Device and Host UB CTP endpoints");
+                           "protocol_desc=ub_ctp requires both Device and Host UB CTP endpoints, has_device:%d, "
+                           "has_host:%d",
+                           static_cast<int32_t>(has_device), static_cast<int32_t>(has_host));
   return SUCCESS;
 }
 }  // namespace
@@ -91,7 +93,9 @@ Status EndpointGeneratorBase::ParseProtocolDesc(const std::vector<std::string> &
     const std::string protocol = desc.substr(0, split_pos);
     const std::string placement = desc.substr(split_pos + 1U);
     HIXL_CHK_BOOL_RET_STATUS(IsSupportedProtocolDesc(protocol, placement), PARAM_INVALID,
-                             "Unsupported protocol_desc:%s", desc.c_str());
+                             "Unsupported protocol_desc:%s, expected one of roce/hccs/ub_ctp/ub_rtp/uboe/ubmem/pcie "
+                             "with placement host or device",
+                             desc.c_str());
     desc_set.insert(BuildProtocolDescKey(protocol, placement));
   }
   return SUCCESS;

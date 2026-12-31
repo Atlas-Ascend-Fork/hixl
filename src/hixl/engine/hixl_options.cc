@@ -171,8 +171,9 @@ Status ParseUbMemoryFields(const nlohmann::json &json, UbMemoryConfig &cfg) {
   HIXL_CHK_STATUS_RET(ParseIntegerFieldInRange(json, stream_num_range, cfg.task_stream_num),
                       "Failed to parse fabric_memory.task_stream_num");
   if (json.contains("enable_aicpu_unfold")) {
-    HIXL_CHK_BOOL_RET_STATUS(json.at("enable_aicpu_unfold").is_boolean(), PARAM_INVALID, "%s must be a boolean",
-                             kGlobalResCfgEnableAicpuUnfold);
+    HIXL_CHK_BOOL_RET_STATUS(json.at("enable_aicpu_unfold").is_boolean(), PARAM_INVALID,
+                             "%s must be a boolean, got type:%s", kGlobalResCfgEnableAicpuUnfold,
+                             json.at("enable_aicpu_unfold").type_name());
     cfg.enable_aicpu_unfold = json.at("enable_aicpu_unfold").get<bool>();
   }
   return SUCCESS;
@@ -196,7 +197,8 @@ Status ParseUbMemoryConfig(const nlohmann::json &json, UbMemoryConfig &cfg) {
                       "Failed to parse fabric_memory.task_stream_num");
   if (json.contains(kGlobalResCfgEnableAicpuUnfold)) {
     HIXL_CHK_BOOL_RET_STATUS(json.at(kGlobalResCfgEnableAicpuUnfold).is_boolean(), PARAM_INVALID,
-                             "%s must be a boolean", kGlobalResCfgEnableAicpuUnfold);
+                             "%s must be a boolean, got type:%s", kGlobalResCfgEnableAicpuUnfold,
+                             json.at(kGlobalResCfgEnableAicpuUnfold).type_name());
     cfg.enable_aicpu_unfold = json.at(kGlobalResCfgEnableAicpuUnfold).get<bool>();
   }
   if (cfg.enable_aicpu_unfold.value_or(true) && cfg.task_stream_num.has_value()) {
@@ -253,10 +255,26 @@ Status ParseChannelPoolConfig(const nlohmann::json &json, ChannelPoolConfig &cfg
   return SUCCESS;
 }
 
+std::string GetRdmaOptionOrEnv(const std::map<AscendString, AscendString> &options, const AscendString &hixl_key,
+                               const AscendString &adxl_key, const char *env_name) {
+  const auto &hixl_it = options.find(hixl_key);
+  const auto &adxl_it = options.find(adxl_key);
+  const auto &it = (hixl_it != options.cend()) ? hixl_it : adxl_it;
+  if (it != options.cend()) {
+    const std::string value = it->second.GetString();
+    if (!value.empty()) {
+      return value;
+    }
+  }
+  const char *env_ret = std::getenv(env_name);
+  return env_ret != nullptr ? env_ret : "";
+}
+
 Status ParseCommResourceConfig(const nlohmann::json &json, CommResourceConfigDesc &cfg) {
   if (json.contains(kGlobalResCfgRoceHixlBackend)) {
-    HIXL_CHK_BOOL_RET_STATUS(json.at(kGlobalResCfgRoceHixlBackend).is_boolean(), PARAM_INVALID, "%s must be a boolean",
-                             kGlobalResCfgRoceHixlBackend);
+    HIXL_CHK_BOOL_RET_STATUS(json.at(kGlobalResCfgRoceHixlBackend).is_boolean(), PARAM_INVALID,
+                             "%s must be a boolean, got type:%s", kGlobalResCfgRoceHixlBackend,
+                             json.at(kGlobalResCfgRoceHixlBackend).type_name());
     cfg.roce_hixl_backend = json.at(kGlobalResCfgRoceHixlBackend).get<bool>();
   }
   HIXL_CHK_STATUS_RET(ParseLinkPriority(json, cfg), "Failed to parse link priority");
@@ -288,7 +306,8 @@ Status ParseCommResourceConfig(const nlohmann::json &json, CommResourceConfigDes
                       "Failed to parse comm_resource_config.multi_channel.split_batch_size");
   if (json.contains(kGlobalResCfgNicTopoPath)) {
     const auto &path_json = json.at(kGlobalResCfgNicTopoPath);
-    HIXL_CHK_BOOL_RET_STATUS(path_json.is_string(), PARAM_INVALID, "%s must be a string", kGlobalResCfgNicTopoPath);
+    HIXL_CHK_BOOL_RET_STATUS(path_json.is_string(), PARAM_INVALID, "%s must be a string, got type:%s",
+                             kGlobalResCfgNicTopoPath, path_json.type_name());
     const std::string path = path_json.get<std::string>();
     if (!path.empty()) {
       cfg.nic_topo_path = path;
@@ -346,7 +365,8 @@ Status ParseListenInfoOption(const nlohmann::json &json, GlobalResourceConfig &c
     return SUCCESS;
   }
   const auto &listen_json = json.at(kGlobalResCfgListenInfo);
-  HIXL_CHK_BOOL_RET_STATUS(listen_json.is_string(), PARAM_INVALID, "listen_info must be a string");
+  HIXL_CHK_BOOL_RET_STATUS(listen_json.is_string(), PARAM_INVALID, "listen_info must be a string, got type:%s",
+                           listen_json.type_name());
   std::string listen_ip;
   int32_t listen_port = -1;
   const std::string listen_info = listen_json.get<std::string>();
@@ -362,7 +382,8 @@ Status ParseLocalCommResPath(const nlohmann::json &json, GlobalResourceConfig &c
     return SUCCESS;
   }
   const auto &path_json = json.at(kGlobalResCfgLocalCommResPath);
-  HIXL_CHK_BOOL_RET_STATUS(path_json.is_string(), PARAM_INVALID, "local_comm_res_path must be a string");
+  HIXL_CHK_BOOL_RET_STATUS(path_json.is_string(), PARAM_INVALID, "local_comm_res_path must be a string, got type:%s",
+                           path_json.type_name());
   cfg.local_comm_res_path = path_json.get<std::string>();
   HIXL_CHK_BOOL_RET_STATUS(!cfg.local_comm_res_path->empty(), PARAM_INVALID,
                            "local_comm_res_path must be a non-empty file path");
@@ -388,7 +409,8 @@ Status ParseTopoFilePath(const nlohmann::json &json, GlobalResourceConfig &cfg) 
     return SUCCESS;
   }
   const auto &path_json = json.at(kGlobalResCfgTopoFilePath);
-  HIXL_CHK_BOOL_RET_STATUS(path_json.is_string(), PARAM_INVALID, "topo_file_path must be a string");
+  HIXL_CHK_BOOL_RET_STATUS(path_json.is_string(), PARAM_INVALID, "topo_file_path must be a string, got type:%s",
+                           path_json.type_name());
   const std::string path = path_json.get<std::string>();
   if (path.empty()) {
     return SUCCESS;
@@ -498,7 +520,7 @@ Status HixlOptions::Parse(const std::map<AscendString, AscendString> &options, H
   HIXL_LOGI("Start parsing options, total options count: %zu", options.size());
   for (const auto &pair : options) {
     const std::string redacted = RedactOptionValue(pair.first.GetString(), pair.second.GetString());
-    HIXL_LOGI("  option key: \"%s\", value: \"%s\"", pair.first.GetString(), redacted.c_str());
+    HIXL_LOGD("  option key: \"%s\", value: \"%s\"", pair.first.GetString(), redacted.c_str());
   }
   result.raw_options_ = options;
   for (const auto &pair : options) {
@@ -517,10 +539,21 @@ Status HixlOptions::Parse(const std::map<AscendString, AscendString> &options, H
   return SUCCESS;
 }
 
-Status HixlOptions::CheckSupportedOptions(const std::unordered_set<std::string> &supported_keys) const {
+Status HixlOptions::CheckSupportedOptions(const std::unordered_set<std::string> &supported_keys,
+                                          const std::string &context) const {
+  std::vector<std::string> sorted_keys(supported_keys.begin(), supported_keys.end());
+  std::sort(sorted_keys.begin(), sorted_keys.end());
+  std::string valid_keys;
+  for (const auto &key : sorted_keys) {
+    if (!valid_keys.empty()) {
+      valid_keys += ", ";
+    }
+    valid_keys += key;
+  }
   for (const auto &key : parsed_keys_) {
-    HIXL_CHK_BOOL_RET_STATUS(supported_keys.count(key) != 0, PARAM_INVALID, "Unsupported option '%s' for this engine",
-                             key.c_str());
+    HIXL_CHK_BOOL_RET_STATUS(supported_keys.count(key) != 0, PARAM_INVALID,
+                             "%sUnsupported option key:%s, valid keys:[%s]", context.c_str(), key.c_str(),
+                             valid_keys.c_str());
   }
   return SUCCESS;
 }
@@ -554,19 +587,8 @@ std::optional<std::string> HixlOptions::NicTopoPath() const {
 }
 
 Status HixlOptions::ParseRdmaOptions(const std::map<AscendString, AscendString> &options) {
-  std::string traffic_class_str;
-  const auto &hixl_tc_it = options.find(hixl::OPTION_RDMA_TRAFFIC_CLASS);
-  const auto &adxl_tc_it = options.find(adxl::OPTION_RDMA_TRAFFIC_CLASS);
-  auto tc_it = (hixl_tc_it != options.cend()) ? hixl_tc_it : adxl_tc_it;
-  if (tc_it != options.cend()) {
-    traffic_class_str = tc_it->second.GetString();
-  }
-  if (traffic_class_str.empty()) {
-    const char *env_ret = std::getenv("HCCL_RDMA_TC");
-    if (env_ret != nullptr) {
-      traffic_class_str = env_ret;
-    }
-  }
+  const std::string traffic_class_str =
+      GetRdmaOptionOrEnv(options, hixl::OPTION_RDMA_TRAFFIC_CLASS, adxl::OPTION_RDMA_TRAFFIC_CLASS, "HCCL_RDMA_TC");
   if (!traffic_class_str.empty()) {
     int32_t traffic_class = 0;
     HIXL_CHK_STATUS_RET(ToNumber(traffic_class_str, traffic_class), "Traffic class is invalid, value = %s",
@@ -577,22 +599,11 @@ Status HixlOptions::ParseRdmaOptions(const std::map<AscendString, AscendString> 
                              "Traffic class is invalid, value = %d, must be between 0-255 and a multiple of 4",
                              traffic_class);
     rdma_traffic_class_ = static_cast<uint8_t>(traffic_class);
-    HIXL_EVENT("Set rdma traffic class to %u", rdma_traffic_class_.value());
+    HIXL_EVENT("Set rdma traffic class to %u", static_cast<uint32_t>(rdma_traffic_class_.value()));
   }
 
-  std::string service_level_str;
-  const auto &hixl_sl_it = options.find(hixl::OPTION_RDMA_SERVICE_LEVEL);
-  const auto &adxl_sl_it = options.find(adxl::OPTION_RDMA_SERVICE_LEVEL);
-  auto sl_it = (hixl_sl_it != options.cend()) ? hixl_sl_it : adxl_sl_it;
-  if (sl_it != options.cend()) {
-    service_level_str = sl_it->second.GetString();
-  }
-  if (service_level_str.empty()) {
-    const char *env_ret = std::getenv("HCCL_RDMA_SL");
-    if (env_ret != nullptr) {
-      service_level_str = env_ret;
-    }
-  }
+  const std::string service_level_str =
+      GetRdmaOptionOrEnv(options, hixl::OPTION_RDMA_SERVICE_LEVEL, adxl::OPTION_RDMA_SERVICE_LEVEL, "HCCL_RDMA_SL");
   if (!service_level_str.empty()) {
     int32_t service_level = 0;
     HIXL_CHK_STATUS_RET(ToNumber(service_level_str, service_level), "Service level is invalid, value = %s",
@@ -600,7 +611,7 @@ Status HixlOptions::ParseRdmaOptions(const std::map<AscendString, AscendString> 
     HIXL_CHK_BOOL_RET_STATUS(service_level >= kMinRdmaServiceLevel && service_level <= kMaxRdmaServiceLevel,
                              PARAM_INVALID, "service_level must be in [0, 7], value = %d", service_level);
     rdma_service_level_ = static_cast<uint8_t>(service_level);
-    HIXL_EVENT("Set rdma service level to %u", rdma_service_level_.value());
+    HIXL_EVENT("Set rdma service level to %u", static_cast<uint32_t>(rdma_service_level_.value()));
   }
   return SUCCESS;
 }
@@ -663,8 +674,9 @@ Status HixlOptions::ParseUbMemOptions(const std::map<AscendString, AscendString>
     uint32_t enabled = 0U;
     HIXL_CHK_STATUS_RET(ToNumber(std::string(efm_it->second.GetString()), enabled), "%s is invalid, value = %s",
                         hixl::OPTION_ENABLE_USE_FABRIC_MEM, efm_it->second.GetString());
-    HIXL_CHK_BOOL_RET_STATUS(enabled == 0U || enabled == 1U, PARAM_INVALID, "%s is invalid, should be zero or one.",
-                             hixl::OPTION_ENABLE_USE_FABRIC_MEM);
+    HIXL_CHK_BOOL_RET_STATUS(enabled == 0U || enabled == 1U, PARAM_INVALID,
+                             "%s is invalid, should be zero or one, got value = %u", hixl::OPTION_ENABLE_USE_FABRIC_MEM,
+                             enabled);
     enable_ubmem_ = (enabled == 1U);
     HIXL_EVENT("ParseUbMemOptions success: enable_fabric_mem=%s", enable_ubmem_.value() ? "true" : "false");
   }
@@ -684,7 +696,8 @@ Status HixlOptions::ParseAutoConnectOptions(const std::map<AscendString, AscendS
   HIXL_CHK_STATUS_RET(ToNumber(auto_connect_str, auto_connect), "%s is invalid, value = %s", hixl::OPTION_AUTO_CONNECT,
                       auto_connect_str.c_str());
   HIXL_CHK_BOOL_RET_STATUS(auto_connect == 0U || auto_connect == 1U, PARAM_INVALID,
-                           "%s is invalid, should be zero or one.", hixl::OPTION_AUTO_CONNECT);
+                           "%s is invalid, should be zero or one, got value = %u", hixl::OPTION_AUTO_CONNECT,
+                           auto_connect);
   auto_connect_ = (auto_connect == 1U);
   HIXL_EVENT("ParseAutoConnectOptions success: auto_connect=%d", auto_connect_.value());
   return SUCCESS;
@@ -694,7 +707,7 @@ Status HixlOptions::ParseGlobalResourceConfig(const std::string &config_str) {
   try {
     auto json = nlohmann::json::parse(config_str);
     if (!json.is_object()) {
-      HIXL_LOGE(PARAM_INVALID, "GlobalResourceConfig must be a JSON object.");
+      HIXL_LOGE(PARAM_INVALID, "GlobalResourceConfig must be a JSON object, got type:%s.", json.type_name());
       return PARAM_INVALID;
     }
     GlobalResourceConfig cfg{};

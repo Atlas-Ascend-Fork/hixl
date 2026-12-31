@@ -35,11 +35,17 @@ uint32_t ReserveRtsqTaskIds(uint32_t sq_id, uint32_t task_count) {
 }
 
 Status AppendSplitDescs(uint64_t src_addr, uint64_t dst_addr, uint64_t len, std::vector<UbMemAicpuTransferDesc> &dst) {
-  HIXL_CHK_BOOL_RET_STATUS(src_addr != 0U && dst_addr != 0U && len > 0U, PARAM_INVALID,
-                           "[UbMemAicpuParam] Invalid transfer descriptor.");
+  HIXL_CHK_BOOL_RET_STATUS(
+      src_addr != 0U && dst_addr != 0U && len > 0U, PARAM_INVALID,
+      "[UbMemAicpuParam] Invalid transfer descriptor, src_addr=0x%lx, dst_addr=0x%lx, len=%lu bytes, "
+      "expected src_addr != 0, dst_addr != 0, len > 0",
+      src_addr, dst_addr, len);
   HIXL_CHK_BOOL_RET_STATUS(
       len <= std::numeric_limits<uint64_t>::max() - src_addr && len <= std::numeric_limits<uint64_t>::max() - dst_addr,
-      PARAM_INVALID, "[UbMemAicpuParam] Transfer descriptor address range overflows.");
+      PARAM_INVALID,
+      "[UbMemAicpuParam] Transfer descriptor address range overflows, src_addr=0x%lx, dst_addr=0x%lx, len=%lu bytes, "
+      "expected len <= UINT64_MAX - src_addr and len <= UINT64_MAX - dst_addr",
+      src_addr, dst_addr, len);
   while (len > 0U) {
     const uint64_t block_size = std::min(len, kMaxSdmaTransferBytes);
     UbMemAicpuTransferDesc desc{};
@@ -57,24 +63,28 @@ Status AppendSplitDescs(uint64_t src_addr, uint64_t dst_addr, uint64_t len, std:
 Status FillRtsqMeta(aclrtStream worker_stream, uint32_t task_count, int32_t logic_device_id,
                     UbMemAicpuKernelParam &param) {
   HIXL_CHECK_NOTNULL(worker_stream, "[UbMemAicpuParam] ubmem_stream is null");
-  HIXL_CHK_BOOL_RET_STATUS(task_count > 0U, PARAM_INVALID, "[UbMemAicpuParam] RTSQ task count is 0");
+  HIXL_CHK_BOOL_RET_STATUS(task_count > 0U, PARAM_INVALID,
+                           "[UbMemAicpuParam] RTSQ task count must be > 0, task_count=%u", task_count);
   int32_t stream_id = -1;
-  HIXL_CHK_ACL_RET(aclrtStreamGetId(worker_stream, &stream_id), "[UbMemAicpuParam] aclrtStreamGetId failed");
+  HIXL_CHK_ACL_RET(aclrtStreamGetId(worker_stream, &stream_id),
+                   "[UbMemAicpuParam] aclrtStreamGetId failed, worker_stream=%p", worker_stream);
   HIXL_CHK_BOOL_RET_STATUS(stream_id >= 0 && stream_id <= std::numeric_limits<uint16_t>::max(), UNSUPPORTED,
-                           "[UbMemAicpuParam] RTSQ stream id is outside the A3 SQE ABI range");
+                           "[UbMemAicpuParam] RTSQ stream id %d is outside the A3 SQE ABI range [0, %u]", stream_id,
+                           static_cast<uint32_t>(std::numeric_limits<uint16_t>::max()));
   uint32_t sq_id = 0U;
   HIXL_CHK_BOOL_RET_STATUS(rtStreamGetSqid(reinterpret_cast<rtStream_t>(worker_stream), &sq_id) == RT_ERROR_NONE,
-                           UNSUPPORTED, "[UbMemAicpuParam] rtStreamGetSqid failed");
+                           UNSUPPORTED, "[UbMemAicpuParam] rtStreamGetSqid failed, worker_stream=%p", worker_stream);
   uint32_t cq_id = 0U;
   uint32_t logic_cq_id = 0U;
   HIXL_CHK_BOOL_RET_STATUS(
       rtStreamGetCqid(reinterpret_cast<rtStream_t>(worker_stream), &cq_id, &logic_cq_id) == RT_ERROR_NONE, UNSUPPORTED,
-      "[UbMemAicpuParam] rtStreamGetCqid failed");
+      "[UbMemAicpuParam] rtStreamGetCqid failed, worker_stream=%p", worker_stream);
   (void)cq_id;
   int32_t physical_device_id = -1;
   HIXL_CHK_BOOL_RET_STATUS(
       aclrtGetPhyDevIdByLogicDevId(logic_device_id, &physical_device_id) == ACL_SUCCESS && physical_device_id >= 0,
-      UNSUPPORTED, "[UbMemAicpuParam] aclrtGetPhyDevIdByLogicDevId failed, logic_device_id:%d", logic_device_id);
+      UNSUPPORTED, "[UbMemAicpuParam] aclrtGetPhyDevIdByLogicDevId failed, logic_device_id:%d, physical_device_id:%d",
+      logic_device_id, physical_device_id);
   param.device_id = static_cast<uint32_t>(physical_device_id);
   param.rtsq_id = sq_id;
   param.rtsq_stream_id = static_cast<uint32_t>(stream_id);
@@ -86,8 +96,9 @@ Status FillRtsqMeta(aclrtStream worker_stream, uint32_t task_count, int32_t logi
 
 Status BuildUbMemTransferDescs(bool is_get, const HixlOneSideOpDesc *src, uint32_t list_num,
                                std::vector<UbMemAicpuTransferDesc> &dst) {
-  HIXL_CHECK_NOTNULL(src);
-  HIXL_CHK_BOOL_RET_STATUS(list_num > 0U, PARAM_INVALID, "[UbMemAicpuParam] list_num must be > 0");
+  HIXL_CHECK_NOTNULL(src, "[UbMemAicpuParam] BuildUbMemTransferDescs src descriptor list is null");
+  HIXL_CHK_BOOL_RET_STATUS(list_num > 0U, PARAM_INVALID, "[UbMemAicpuParam] list_num must be > 0, list_num=%u",
+                           list_num);
   dst.clear();
   dst.reserve(list_num);
   for (uint32_t i = 0U; i < list_num; ++i) {
@@ -104,10 +115,12 @@ Status BuildUbMemTransferDescs(bool is_get, const HixlOneSideOpDesc *src, uint32
 Status FillUbMemKernelParam(const TransferPool::SlotHandle &slot, const void *desc_buf, uint32_t chunk_offset,
                             uint32_t chunk_count, bool is_get, bool emit_notify, uint32_t timeout_ms,
                             UbMemStarsSqeFormat sqe_format, UbMemAicpuKernelParam &param) {
-  HIXL_CHECK_NOTNULL(desc_buf);
-  HIXL_CHK_BOOL_RET_STATUS(chunk_count > 0U, PARAM_INVALID, "[UbMemAicpuParam] chunk_count must be > 0");
+  HIXL_CHECK_NOTNULL(desc_buf, "[UbMemAicpuParam] FillUbMemKernelParam desc_buf is null");
+  HIXL_CHK_BOOL_RET_STATUS(chunk_count > 0U, PARAM_INVALID, "[UbMemAicpuParam] chunk_count must be > 0, chunk_count=%u",
+                           chunk_count);
   HIXL_CHK_BOOL_RET_STATUS(slot.thread != 0U, PARAM_INVALID,
-                           "[UbMemAicpuParam] transfer context is not registered, slot:%u", slot.slot_index);
+                           "[UbMemAicpuParam] transfer context is not registered, slot:%u, thread=%lu", slot.slot_index,
+                           slot.thread);
   param = UbMemAicpuKernelParam{};
   auto *base = static_cast<const uint8_t *>(desc_buf);
   param.desc_addr =

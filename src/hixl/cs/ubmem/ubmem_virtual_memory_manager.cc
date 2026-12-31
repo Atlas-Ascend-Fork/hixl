@@ -55,7 +55,8 @@ Status CheckVaUpperBoundAndRelease(void *&virtual_address, size_t size, uintptr_
   if (release_ret == ACL_SUCCESS) {
     virtual_address = nullptr;
   } else {
-    HIXL_CHK_ACL(release_ret, "Release out-of-range virtual memory failed.");
+    HIXL_CHK_ACL(release_ret, "Release out-of-range virtual memory failed, va:%p, size:%zu bytes.", virtual_address,
+                 size);
   }
   return FAILED;
 }
@@ -104,7 +105,7 @@ Status ReserveSingleVaBlock(void *&virtual_address, size_t size, void *expect_pt
   if (ret != ACL_SUCCESS) {
     virtual_address = nullptr;
     if (log_error) {
-      HIXL_CHK_ACL_RET(ret, "Reserve virtual memory failed.");
+      HIXL_CHK_ACL_RET(ret, "Reserve virtual memory failed, size:%zu bytes.", size);
     }
     HIXL_LOGW("Call api:aclrtReserveMemAddress failed, ret:%d, size:%zu bytes.", ret, size);
     return FAILED;
@@ -139,7 +140,9 @@ Status VirtualMemoryManager::SetVirtualMemoryCapacity(size_t capacity_in_tb) {
   const size_t requested = capacity_in_tb * kBytesPerTB;
   if (initialized_) {
     HIXL_CHK_BOOL_RET_STATUS(vm_size_ == requested, PARAM_INVALID,
-                             "VirtualMemoryManager already initialized, cannot set capacity.");
+                             "VirtualMemoryManager already initialized with capacity %zu TB (%zu bytes), "
+                             "cannot set capacity to %zu TB (%zu bytes).",
+                             vm_size_ / kBytesPerTB, vm_size_, capacity_in_tb, requested);
     return SUCCESS;
   }
   vm_size_ = requested;
@@ -156,7 +159,9 @@ Status VirtualMemoryManager::SetGlobalStartAddress(size_t start_addr_in_tb) {
   const uintptr_t requested = start_addr_in_tb * kBytesPerTB;
   if (initialized_) {
     HIXL_CHK_BOOL_RET_STATUS(global_start_va_.value_or(kGlobalVirtualMemoryStartAddr) == requested, PARAM_INVALID,
-                             "VirtualMemoryManager already initialized, cannot set global start address.");
+                             "VirtualMemoryManager already initialized with start address %lu bytes, "
+                             "cannot set start address to %zu TB (%lu bytes).",
+                             global_start_va_.value_or(kGlobalVirtualMemoryStartAddr), start_addr_in_tb, requested);
     return SUCCESS;
   }
   global_start_va_ = requested;
@@ -197,13 +202,19 @@ Status VirtualMemoryManager::ReserveConfiguredRegions(SocType soc_type) {
   if (start_va == 0U) {
     HIXL_CHK_STATUS_RET(ReserveAutoAddressRegions(soc_type), "Failed to reserve auto-addressed virtual memory.");
     if (soc_type == SocType::kGen2) {
+      size_t exceeded_count = 0U;
+      const ReservedRegion *first_exceeded = nullptr;
       for (const auto &region : regions_) {
         if (ExceedsVaUpperBound(region.raw_ptr, region.size, kGen2SafeVaUpperBound)) {
-          HIXL_EVENT(
-              "Explicit fabric_memory.start_address=0 reserved VA exceeding default 80 TB safe limit on A3, "
-              "va:%p, size:%zu bytes; ensure the driver supports VA >= 80 TB.",
-              region.raw_ptr, region.size);
+          first_exceeded = (first_exceeded == nullptr) ? &region : first_exceeded;
+          ++exceeded_count;
         }
+      }
+      if (exceeded_count != 0U) {
+        HIXL_EVENT(
+            "Explicit fabric_memory.start_address=0 reserved %zu region(s) exceeding default 80 TB safe limit on A3, "
+            "first_va:%p, first_size:%zu bytes; ensure the driver supports VA >= 80 TB.",
+            exceeded_count, first_exceeded->raw_ptr, first_exceeded->size);
       }
     }
     return SUCCESS;
@@ -289,7 +300,7 @@ void VirtualMemoryManager::ReleaseAllRegions() {
     }
     const auto ret = aclrtReleaseMemAddress(va);
     if (ret != ACL_SUCCESS) {
-      HIXL_CHK_ACL(ret, "Retry release pending virtual memory failed.");
+      HIXL_CHK_ACL(ret, "Retry release pending virtual memory failed, va:%p.", va);
       pending_release_vas_[keep++] = va;
     }
   }
@@ -304,7 +315,7 @@ void VirtualMemoryManager::ReleaseAllRegions() {
       region.raw_ptr = nullptr;
       continue;
     }
-    HIXL_CHK_ACL(ret, "Release global virtual memory failed.");
+    HIXL_CHK_ACL(ret, "Release global virtual memory failed, va:%p.", region.raw_ptr);
     try {
       pending_release_vas_.push_back(region.raw_ptr);
     } catch (const std::exception &e) {
@@ -390,7 +401,7 @@ size_t VirtualMemoryManager::FindRegionIndex(uintptr_t mem_addr) const {
 
 Status VirtualMemoryManager::ReserveMemory(size_t size, uintptr_t &mem_addr) {
   std::lock_guard<std::mutex> lock(global_virtual_memory_mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(size > 0, PARAM_INVALID, "ReserveMemory size cannot be zero.");
+  HIXL_CHK_BOOL_RET_STATUS(size > 0, PARAM_INVALID, "ReserveMemory size must be > 0, size:%zu bytes.", size);
   if (!initialized_) {
     HIXL_CHK_STATUS_RET(InitProcess(), "Failed to initialize virtual memory process.");
   }
@@ -398,7 +409,9 @@ Status VirtualMemoryManager::ReserveMemory(size_t size, uintptr_t &mem_addr) {
   // tiny blocks_needed that bypasses the capacity check below (which would later allow an out-of-bounds access).
   const size_t blocks_needed = size / kBlockSize + ((size % kBlockSize != 0U) ? 1UL : 0UL);
   HIXL_CHK_BOOL_RET_STATUS(blocks_needed <= num_blocks_, RESOURCE_EXHAUSTED,
-                           "Requested size %zu exceeds virtual memory capacity.", size);
+                           "Requested size %zu bytes exceeds virtual memory capacity %zu bytes (%zu blocks), "
+                           "needed blocks:%zu.",
+                           size, vm_size_, num_blocks_, blocks_needed);
 
   for (size_t r = 0; r < regions_.size(); ++r) {
     size_t start_block = 0;
@@ -414,20 +427,34 @@ Status VirtualMemoryManager::ReserveMemory(size_t size, uintptr_t &mem_addr) {
     return SUCCESS;
   }
 
-  HIXL_REPORT_ERR_MSG("E19999", "Insufficient contiguous virtual memory blocks, needed:%zu.", blocks_needed);
-  HIXL_LOGE(RESOURCE_EXHAUSTED, "Insufficient contiguous virtual memory blocks, needed:%zu.", blocks_needed);
+  HIXL_REPORT_ERR_MSG("E19999", "Insufficient contiguous virtual memory blocks, needed:%zu, capacity:%zu blocks.",
+                      blocks_needed, num_blocks_);
+  HIXL_LOGE(RESOURCE_EXHAUSTED, "Insufficient contiguous virtual memory blocks, needed:%zu, capacity:%zu blocks.",
+            blocks_needed, num_blocks_);
   return RESOURCE_EXHAUSTED;
 }
 
 Status VirtualMemoryManager::ReleaseMemory(uintptr_t mem_addr) {
   std::lock_guard<std::mutex> lock(global_virtual_memory_mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(initialized_, PARAM_INVALID, "VirtualMemoryManager is not initialized.");
+  HIXL_CHK_BOOL_RET_STATUS(initialized_, PARAM_INVALID, "VirtualMemoryManager is not initialized, mem_addr:%lu.",
+                           mem_addr);
   const size_t region_idx = FindRegionIndex(mem_addr);
+  uintptr_t range_begin = 0U;
+  uintptr_t range_end = 0U;
+  if (!regions_.empty()) {
+    range_begin = regions_[0].base_addr;
+    range_end = regions_[0].base_addr + regions_[0].size;
+    for (size_t i = 1; i < regions_.size(); ++i) {
+      range_begin = std::min(range_begin, regions_[i].base_addr);
+      range_end = std::max(range_end, regions_[i].base_addr + regions_[i].size);
+    }
+  }
   HIXL_CHK_BOOL_RET_STATUS(region_idx < regions_.size(), PARAM_INVALID,
-                           "Address %lu is outside managed virtual memory range.", mem_addr);
+                           "Address 0x%lx is outside managed virtual memory range [0x%lx, 0x%lx), region_count:%zu.",
+                           mem_addr, range_begin, range_end, regions_.size());
   const ReservedRegion &region = regions_[region_idx];
   HIXL_CHK_BOOL_RET_STATUS((mem_addr - region.base_addr) % kBlockSize == 0, PARAM_INVALID,
-                           "Address %lu is not 1GB aligned.", mem_addr);
+                           "Address %lu is not aligned to block size %zu bytes.", mem_addr, kBlockSize);
   const auto it = allocations_.find(mem_addr);
   HIXL_CHK_BOOL_RET_STATUS(it != allocations_.end(), PARAM_INVALID, "Address %lu is not allocated or already released.",
                            mem_addr);

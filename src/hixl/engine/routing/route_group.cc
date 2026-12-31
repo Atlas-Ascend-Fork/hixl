@@ -308,12 +308,24 @@ Status RouteGroup::RegisterMemAll(const MemHandleInfo &mem_info) {
     }
     // Undo the routes that already recorded this memory so the registration can be retried as a whole. The route
     // that just rejected it holds no registration: rolling it back would only mask ret with a deregister error.
+    Status rollback_error = SUCCESS;
+    std::string first_failed_key;
+    size_t rollback_failed = 0U;
     for (size_t j = 0U; j < i; ++j) {
       const Status rollback = routes_[j].transport->DeregisterMem(mem_info.mem_handle);
       if (rollback != SUCCESS) {
-        HIXL_LOGW("[RouteGroup] rollback of registered memory failed, ret:%d, key:%s, mem_handle:%p", rollback,
-                  routes_[j].key.ToString().c_str(), mem_info.mem_handle);
+        if (rollback_failed == 0U) {
+          rollback_error = rollback;
+          first_failed_key = routes_[j].key.ToString();
+        }
+        ++rollback_failed;
       }
+    }
+    if (rollback_failed > 0U) {
+      HIXL_LOGW(
+          "[RouteGroup] rollback of registered memory failed, failed_routes:%zu, first_ret:%d, first_key:%s, "
+          "mem_handle:%p",
+          rollback_failed, static_cast<int32_t>(rollback_error), first_failed_key.c_str(), mem_info.mem_handle);
     }
     return ret;
   }
@@ -339,15 +351,21 @@ Status RouteGroup::ImportMemAll(const std::string &mem_json, uint32_t timeout_ms
 Status RouteGroup::DeregisterMemAll(MemHandle mem_handle) {
   // Deregister every route even if one fails, so the routes do not drift apart; report the first error.
   Status first_error = SUCCESS;
+  std::string first_failed_key;
+  size_t failed_count = 0U;
   for (size_t i = 0U; i < routes_.size(); ++i) {
     const Status ret = routes_[i].transport->DeregisterMem(mem_handle);
     if (ret != SUCCESS) {
-      HIXL_LOGE(ret, "[RouteGroup] deregister memory failed, key:%s, mem_handle:%p", routes_[i].key.ToString().c_str(),
-                mem_handle);
-      if (first_error == SUCCESS) {
+      if (failed_count == 0U) {
         first_error = ret;
+        first_failed_key = routes_[i].key.ToString();
       }
+      ++failed_count;
     }
+  }
+  if (failed_count > 0U) {
+    HIXL_LOGE(first_error, "[RouteGroup] deregister memory failed, failed_routes:%zu/%zu, first_key:%s, mem_handle:%p",
+              failed_count, routes_.size(), first_failed_key.c_str(), mem_handle);
   }
   return first_error;
 }
@@ -381,22 +399,39 @@ Status RouteGroup::FinalizeAll() {
 }
 
 void RouteGroup::DumpAll(const char *reason, DumpLogLevel level) const {
+  constexpr size_t kMaxLogBytes = 1024U;
+  constexpr size_t kOmittedReserveBytes = 32U;
+  const std::string prefix = "[RouteGroup] dump, reason:" + std::string(reason) + ", local_engine:" + local_engine_ +
+                             ", remote_engine:" + remote_engine_ + ", route_count:" + std::to_string(routes_.size()) +
+                             ", routes:";
+  const size_t budget =
+      (prefix.size() + kOmittedReserveBytes < kMaxLogBytes) ? kMaxLogBytes - prefix.size() - kOmittedReserveBytes : 0U;
+  std::string routes_summary;
+  size_t omitted = 0U;
   for (size_t i = 0U; i < routes_.size(); ++i) {
     const Route &route = routes_[i];
-    if (level == DumpLogLevel::ERROR) {
-      HIXL_LOGE(FAILED,
-                "[RouteGroup] dump, reason:%s, local_engine:%s, remote_engine:%s, route:%zu/%zu, key:%s, state:%s, "
-                "connected:%d",
-                reason, local_engine_.c_str(), remote_engine_.c_str(), i, routes_.size(), route.key.ToString().c_str(),
-                RouteStateToString(route.state), static_cast<int32_t>(route.connected));
+    const std::string entry = "route[" + std::to_string(i) + "/" + std::to_string(routes_.size()) +
+                              "]:" + route.key.ToString() + ",state:" + RouteStateToString(route.state) +
+                              ",connected:" + std::to_string(static_cast<int32_t>(route.connected)) + "; ";
+    if (routes_summary.size() + entry.size() <= budget) {
+      routes_summary += entry;
     } else {
-      HIXL_EVENT(
-          "[RouteGroup] dump, reason:%s, local_engine:%s, remote_engine:%s, route:%zu/%zu, key:%s, state:%s, "
-          "connected:%d",
-          reason, local_engine_.c_str(), remote_engine_.c_str(), i, routes_.size(), route.key.ToString().c_str(),
-          RouteStateToString(route.state), static_cast<int32_t>(route.connected));
+      ++omitted;
     }
     route.transport->Dump(reason, level);
+  }
+  if (omitted > 0U) {
+    routes_summary += "omitted:" + std::to_string(omitted);
+  }
+  std::string log_msg = prefix + routes_summary;
+  if (log_msg.size() > kMaxLogBytes) {
+    log_msg.resize(kMaxLogBytes - 3U);
+    log_msg += "...";
+  }
+  if (level == DumpLogLevel::ERROR) {
+    HIXL_LOGE(FAILED, "%s", log_msg.c_str());
+  } else {
+    HIXL_EVENT("%s", log_msg.c_str());
   }
 }
 

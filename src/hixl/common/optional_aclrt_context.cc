@@ -30,14 +30,14 @@ Status OptionalAclrtContext::GetCurrentContext() {
     ctx_ = nullptr;
     has_context_ = false;
     owns_context_ = false;
-    HIXL_LOGI("aclrtGetDeviceCount returns 0, skip aclrtGetCurrentContext");
+    HIXL_LOGI("aclrtGetDeviceCount returned 0, skip aclrtGetCurrentContext");
     return SUCCESS;
   }
 
-  HIXL_CHK_ACL_RET(aclrtGetCurrentContext(&ctx_));
+  HIXL_CHK_ACL_RET(aclrtGetCurrentContext(&ctx_), "Failed to get current aclrt context");
   has_context_ = true;
   owns_context_ = false;
-  HIXL_LOGI("aclrtGetCurrentContext ctx=%p", ctx_);
+  HIXL_LOGI("Got aclrt context:%p", ctx_);
   return SUCCESS;
 }
 
@@ -46,7 +46,7 @@ Status OptionalAclrtContext::CreateContext() {
   uint32_t device_count = 0;
   HIXL_CHK_ACL_RET(aclrtGetDeviceCount(&device_count), "aclrtGetDeviceCount failed");
   if (device_count == 0U) {
-    HIXL_LOGI("aclrtGetDeviceCount returns 0, skip aclrtCreateContext");
+    HIXL_LOGI("aclrtGetDeviceCount returned 0, skip aclrtCreateContext");
     return SUCCESS;
   }
 
@@ -66,7 +66,7 @@ Status OptionalAclrtContext::SetCurrentContext() const {
   if (!has_context_) {
     return SUCCESS;
   }
-  HIXL_CHK_ACL_RET(aclrtSetCurrentContext(ctx_));
+  HIXL_CHK_ACL_RET(aclrtSetCurrentContext(ctx_), "Failed to set current aclrt context, ctx:%p", ctx_);
   return SUCCESS;
 }
 

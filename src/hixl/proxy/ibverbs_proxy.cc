@@ -68,7 +68,7 @@ struct LibIbverbsLoader {
   ~LibIbverbsLoader() {
     std::lock_guard<std::mutex> lock(mu);
     if (handle != nullptr) {
-      HIXL_LOGI("[IbverbsProxy] LibIbverbsLoader destruct, dlclose libibverbs");
+      HIXL_LOGI("[IbverbsProxy] Destroying LibIbverbsLoader, dlclose libibverbs");
       (void)dlclose(handle);
       handle = nullptr;
       ibv_get_device_list = nullptr;
@@ -115,13 +115,16 @@ Status EnsureLibIbverbsLoaded() {
   void *handle = DlOpenIbverbs();
   if (handle == nullptr) {
     const char *err = dlerror();
-    HIXL_EVENT("[IbverbsProxy] Call api:dlopen failed, lib:%s, msg:%s", kLibIbverbsSo1,
-               err == nullptr ? "unknown error" : err);
+    HIXL_LOGE(FAILED, "[IbverbsProxy] Call api:dlopen failed, libs:%s/%s, msg:%s", kLibIbverbsSo1, kLibIbverbsSo,
+              err == nullptr ? "unknown error" : err);
     return FAILED;
   }
   HIXL_DISMISSABLE_GUARD(handle_guard, ([handle]() { (void)dlclose(handle); }));
   if (!BindRequiredSymbols(handle, ldr)) {
-    HIXL_EVENT("[IbverbsProxy] Call api:dlsym failed, missing required ibverbs symbols");
+    HIXL_LOGE(FAILED,
+              "[IbverbsProxy] Call api:dlsym failed, missing required symbols: "
+              "ibv_get_device_list/ibv_free_device_list/ibv_get_device_name/ibv_open_device/ibv_close_device/"
+              "ibv_query_gid");
     return FAILED;
   }
   ldr.handle = handle;

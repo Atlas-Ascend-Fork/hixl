@@ -5,11 +5,11 @@
 
 业界对此的解决方案是构建**多级缓存架构**，将GPU显存作为一级缓存，分布式DRAM作为二级缓存，SSD/NVMe作为三级缓存。以Mooncake为代表的分布式KV Cache系统逐渐成为主流选择，HIXL作为一个传输后端，也已经接入了Mooncake，如何高效地在超节点之间进行KV Cache传输成为核心挑战。
 
-在以DRAM构成的分布式内存池中，传统方案依赖RoCE（RDMA over Converged Ethernet）网络，其满载带宽约20GB/s，在Atlas 800T A3超节点的部署场景下会成为明显的性能瓶颈。为此，HIXL提供了FabricMem模式，可以将Atlas 800T A3超节点内的传输带宽提升至百GB/s级别。
+在以DRAM构成的分布式内存池中，传统方案依赖RoCE（RDMA over Converged Ethernet）网络，其满载带宽约20GB/s，在Atlas A3超节点的部署场景下会成为明显的性能瓶颈。为此，HIXL提供了FabricMem模式，可以将Atlas A3超节点内的传输带宽提升至百GB/s级别。
 
 ## 整体方案
 
-在Atlas 800T A3超节点内，所有计算节点的DRAM内存被统一编址，NPU可以通过HCCS高速链路直接访问远程节点的内存。
+在Atlas A3超节点内，所有计算节点的DRAM内存被统一编址，NPU可以通过HCCS高速链路直接访问远程节点的内存。
 
 FabricMem模式的核心价值在于：
 

@@ -91,14 +91,20 @@ void HcommChannel::AcquireTeardownPairLease(EndpointPairLease &lease) const {
 
 Status HcommChannel::DoConnect(const ChannelDesc &channel_desc, uint32_t timeout_ms) {
   const EndpointHandle ep_handle = local_endpoint_.GetHandle();
-  HIXL_CHK_BOOL_RET_STATUS(ep_handle != nullptr, PARAM_INVALID, "[Channel] Connect called before endpoint Initialize");
+  HIXL_CHK_BOOL_RET_STATUS(ep_handle != nullptr, PARAM_INVALID,
+                           "[Channel] Connect called before endpoint initialization, endpoint handle is null");
   const CommEngine engine = local_endpoint_.GetEngine();
   HIXL_CHK_BOOL_RET_STATUS(engine != CommEngine::COMM_ENGINE_RESERVED, PARAM_INVALID,
-                           "[Channel] invalid endpoint location=%d",
-                           static_cast<int32_t>(local_endpoint_.GetEndpoint().loc.locType));
+                           "[Channel] Invalid endpoint: engine=%d, location=%d, expect engine != %d "
+                           "(COMM_ENGINE_RESERVED)",
+                           static_cast<int32_t>(engine),
+                           static_cast<int32_t>(local_endpoint_.GetEndpoint().loc.locType),
+                           static_cast<int32_t>(CommEngine::COMM_ENGINE_RESERVED));
   HcommChannelDesc ch_desc{};
   std::string channel_name;
-  HIXL_CHK_STATUS_RET(BuildChannelDesc(channel_desc, ch_desc, channel_name), "[Channel] BuildChannelDesc failed");
+  HIXL_CHK_STATUS_RET(BuildChannelDesc(channel_desc, ch_desc, channel_name),
+                      "[Channel] BuildChannelDesc failed, type=%d, index=%" PRIu64,
+                      static_cast<int32_t>(channel_desc.channel_type), channel_desc.channel_index);
   HIXL_CHK_HCCL_RET(HcommProxy::ChannelCreate(ep_handle, engine, &ch_desc, kSingleChannel, &channel_handle_),
                     "[Channel] ChannelCreate failed, local=[%s], remote=[%s], type=%d, index=%" PRIu64
                     ". Check: "
@@ -152,24 +158,27 @@ Status HcommChannel::Destroy() {
 }
 
 Status HcommChannel::RegMem(const char *mem_tag, const CommMem *mem, MemHandle *mem_handle) {
-  HIXL_CHK_STATUS_RET(EnsureInitialized("RegMem"), "[Channel] EnsureInitialized failed");
-  HIXL_CHECK_NOTNULL(mem_handle);
+  HIXL_CHK_STATUS_RET(EnsureInitialized("RegMem"), "[Channel] EnsureInitialized failed, op=RegMem");
+  HIXL_CHECK_NOTNULL(mem_handle, "[Channel] RegMem mem_handle is null");
   *mem_handle = nullptr;
-  HIXL_CHECK_NOTNULL(mem);
+  HIXL_CHECK_NOTNULL(mem, "[Channel] RegMem mem is null");
   HIXL_CHK_BOOL_RET_STATUS(mem->addr != nullptr && mem->size > 0U, PARAM_INVALID,
-                           "[Channel] Invalid memory registration, mem_addr:%p, mem_size:%lu bytes", mem->addr,
-                           mem->size);
+                           "[Channel] Invalid memory registration, mem_addr:%p, mem_size:%" PRIu64
+                           " bytes, expect non-null addr and size > 0 bytes",
+                           mem->addr, mem->size);
   auto check_result = ctx_.mem_store->CheckMemoryForRegister(false, mem->addr, mem->size);
   if (check_result) {
     HIXL_LOGE(PARAM_INVALID,
               "[Channel] Memory registration failed. This memory may overlap with the already recorded memory. "
-              "Please check Mem, mem_addr:%p, mem_size:%lu bytes.",
+              "Please check Mem, mem_addr:%p, mem_size:%" PRIu64 " bytes.",
               mem->addr, mem->size);
     return PARAM_INVALID;
   }
   MemHandle ep_mem_handle = nullptr;
   HIXL_CHK_STATUS_RET(local_endpoint_.RegisterMem(mem_tag, *mem, ep_mem_handle),
-                      "[Channel] Failed to register client endpoint mem.");
+                      "[Channel] Failed to register client endpoint mem, mem_tag=%s, mem_addr=%p, mem_size=%" PRIu64
+                      " bytes",
+                      (mem_tag != nullptr) ? mem_tag : "null", mem->addr, mem->size);
   *mem_handle = ep_mem_handle;
   HIXL_DISMISSABLE_GUARD(mem_rollback, ([this, ep_mem_handle, mem_handle]() {
                            const Status rollback_status = local_endpoint_.DeregisterMem(ep_mem_handle);
@@ -190,15 +199,16 @@ Status HcommChannel::RegMem(const char *mem_tag, const CommMem *mem, MemHandle *
         "Failed to get registered device addr, devPhyId=%d, addr=%p", ep_desc.loc.device.devPhyId, mem->addr);
   }
   HIXL_CHK_STATUS_RET(ctx_.mem_store->RecordMemory(false, mem->addr, mem->size, is_host_mem, register_dev_addr),
-                      "[Channel] Client record memory failed, mem_addr:%p, mem_size:%lu bytes", mem->addr, mem->size);
+                      "[Channel] Client record memory failed, mem_addr:%p, mem_size:%" PRIu64 " bytes", mem->addr,
+                      mem->size);
   HIXL_DISMISS_GUARD(mem_rollback);
-  HIXL_LOGI("[Channel] Memory register success. ");
+  HIXL_LOGI("[Channel] Memory register success, mem_addr:%p, mem_size:%" PRIu64 " bytes", mem->addr, mem->size);
   return SUCCESS;
 }
 
 Status HcommChannel::UnregMem(MemHandle mem_handle) {
-  HIXL_CHK_STATUS_RET(EnsureInitialized("UnregMem"), "[Channel] EnsureInitialized failed");
-  HIXL_CHECK_NOTNULL(mem_handle);
+  HIXL_CHK_STATUS_RET(EnsureInitialized("UnregMem"), "[Channel] EnsureInitialized failed, op=UnregMem");
+  HIXL_CHECK_NOTNULL(mem_handle, "[Channel] UnregMem mem_handle is null");
   HixlMemDesc desc;
   Status query_status = local_endpoint_.GetMemDesc(mem_handle, desc);
   HIXL_CHK_BOOL_RET_STATUS(query_status == SUCCESS, PARAM_INVALID, "[Channel] GetMemDesc failed, mem_handle:%p, ret:%u",
@@ -209,13 +219,13 @@ Status HcommChannel::UnregMem(MemHandle mem_handle) {
                            mem_handle, desc.mem.addr, static_cast<uint32_t>(result));
   HIXL_CHK_STATUS_RET(ctx_.mem_store->UnrecordMemory(false, desc.mem.addr),
                       "[Channel] Client unrecord memory failed, mem_addr:%p", desc.mem.addr);
-  HIXL_EVENT("[Channel] deregister mem success, handle:%p, addr:%p, size:%lu bytes", mem_handle, desc.mem.addr,
+  HIXL_EVENT("[Channel] deregister mem success, handle:%p, addr:%p, size:%" PRIu64 " bytes", mem_handle, desc.mem.addr,
              desc.mem.size);
   return SUCCESS;
 }
 
 Status HcommChannel::SetRemoteMemInfo(const CommMem &trans_flag) {
-  HIXL_CHK_STATUS_RET(EnsureInitialized("SetRemoteMemInfo"), "[Channel] EnsureInitialized failed");
+  HIXL_CHK_STATUS_RET(EnsureInitialized("SetRemoteMemInfo"), "[Channel] EnsureInitialized failed, op=SetRemoteMemInfo");
   remote_trans_flag_ = trans_flag;
   return SUCCESS;
 }
@@ -223,7 +233,8 @@ Status HcommChannel::SetRemoteMemInfo(const CommMem &trans_flag) {
 Status HcommChannel::BuildChannelDesc(const ChannelDesc &channel_desc, HcommChannelDesc &ch_desc,
                                       std::string &channel_name) const {
   const EndpointDesc &endpoint = local_endpoint_.GetEndpoint();
-  HIXL_CHK_HCCL_RET(static_cast<HcclResult>(HcommChannelDescInit(&ch_desc, 1)));
+  HIXL_CHK_HCCL_RET(static_cast<HcclResult>(HcommChannelDescInit(&ch_desc, 1)),
+                    "[Channel] HcommChannelDescInit failed, desc_num=%u", kSingleChannel);
   ch_desc.role = static_cast<HcommSocketRole>(channel_desc.channel_type);
   ch_desc.remoteEndpoint = channel_desc.remote_endpoint;
   ch_desc.notifyNum = 1U;
@@ -234,7 +245,7 @@ Status HcommChannel::BuildChannelDesc(const ChannelDesc &channel_desc, HcommChan
     ch_desc.roceAttr.retryCnt = channel_desc.retry_cnt;
     ch_desc.roceAttr.retryInterval = channel_desc.retry_interval;
     ch_desc.roceAttr.queueNum = kRoceQueueNum;
-    HIXL_LOGI("[channel] ROCE attributes set, tc=%u, sl=%u, retryCnt=%u, retryInterval=%u, queueNum=%u",
+    HIXL_LOGI("[channel] ROCE attributes set, tc=%u, sl=%u, retryCnt=%u, retryInterval=%u ms, queueNum=%u",
               ch_desc.roceAttr.tc, ch_desc.roceAttr.sl, ch_desc.roceAttr.retryCnt, ch_desc.roceAttr.retryInterval,
               ch_desc.roceAttr.queueNum);
   }
@@ -246,30 +257,38 @@ Status HcommChannel::BuildChannelDesc(const ChannelDesc &channel_desc, HcommChan
   } else {
     HIXL_LOGI("[channel] attributes set, qos unset");
   }
-  HIXL_CHK_STATUS_RET(BuildChannelName(endpoint, channel_desc, local_endpoint_.GetPort(), channel_name));
+  HIXL_CHK_STATUS_RET(BuildChannelName(endpoint, channel_desc, local_endpoint_.GetPort(), channel_name),
+                      "[Channel] BuildChannelName failed, type=%d, index=%" PRIu64,
+                      static_cast<int32_t>(channel_desc.channel_type), channel_desc.channel_index);
   ch_desc.channelName = channel_name.c_str();
   HIXL_LOGI("[channel] channelName=%s", ch_desc.channelName);
   return SUCCESS;
 }
 
 Status HcommChannel::WaitChannelConnected(uint32_t timeout_ms) const {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  const auto start = std::chrono::steady_clock::now();
+  const auto deadline = start + std::chrono::milliseconds(timeout_ms);
   while (true) {
     const ChannelHandle handle = GetHandle();
     int32_t status = kChannelUnknownStatus;
-    HIXL_CHK_HCCL_RET(HcommProxy::ChannelGetStatus(&handle, kSingleChannel, &status));
+    HIXL_CHK_HCCL_RET(HcommProxy::ChannelGetStatus(&handle, kSingleChannel, &status),
+                      "[Channel] ChannelGetStatus failed, handle=%" PRIu64 ", status=%d", handle, status);
     if (status == kChannelConnectedStatus) {
       return SUCCESS;
     }
     HIXL_CHK_BOOL_RET_STATUS(status == kChannelConnectingStatus, FAILED,
-                             "Wait channel connected failed, handle:%lu, status:%d. Check: 1) peer log for the first "
-                             "error; 2) HCCL log for the first error.",
-                             handle, status);
-    HIXL_CHK_BOOL_RET_STATUS(std::chrono::steady_clock::now() < deadline, TIMEOUT,
-                             "Wait channel connected timed out, handle:%lu, status:%d, timeout:%u ms. Check: "
+                             "[Channel] Wait channel connected failed, handle=%" PRIu64
+                             ", status=%d, valid status=[%d, %d]. Check: 1) peer log for the first error; "
+                             "2) HCCL log for the first error.",
+                             handle, status, kChannelConnectedStatus, kChannelConnectingStatus);
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
+    HIXL_CHK_BOOL_RET_STATUS(now < deadline, TIMEOUT,
+                             "[Channel] Wait channel connected timed out, handle=%" PRIu64
+                             ", status=%d, elapsed=%ld ms, timeout=%u ms. Check: "
                              "1) both ends start connecting within the timeout; 2) TLS switch is the same on both "
                              "ends; 3) device link between both ends is up; 4) peer log for the first error.",
-                             handle, status, timeout_ms);
+                             handle, status, elapsed_ms, timeout_ms);
     std::this_thread::sleep_for(kChannelStatusPollInterval);
   }
 }

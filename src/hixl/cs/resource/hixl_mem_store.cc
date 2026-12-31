@@ -85,17 +85,22 @@ Status HixlMemStore::RecordMemory(bool is_server, const void *addr, size_t size,
                                   void *register_dev_addr) {
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(addr != nullptr && size != size_t{0}, PARAM_INVALID,
-                           "Memory region address must be non-null and size must be non-zero, addr:%p, size:%zu", addr,
-                           size);
+                           "Memory region address must be non-null and size must be non-zero, addr:%p, "
+                           "size:%zu bytes",
+                           addr, size);
   const uintptr_t start = reinterpret_cast<uintptr_t>(addr);
   uintptr_t end = 0;
   HIXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(start, size, end), PARAM_INVALID,
-                           "Memory region address overflows, addr:%p, size:%zu", addr, size);
+                           "Memory region address overflows, addr:%p, size:%zu bytes, "
+                           "expected addr + size <= 0x%lx bytes",
+                           addr, size, std::numeric_limits<uintptr_t>::max());
   if (register_dev_addr != nullptr) {
     const uintptr_t dev_start = reinterpret_cast<uintptr_t>(register_dev_addr);
     uintptr_t dev_end = 0;
     HIXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(dev_start, size, dev_end), PARAM_INVALID,
-                             "Registered device memory address overflows, addr:%p, size:%zu", register_dev_addr, size);
+                             "Registered device memory address overflows, addr:%p, size:%zu bytes, "
+                             "expected addr + size <= 0x%lx bytes",
+                             register_dev_addr, size, std::numeric_limits<uintptr_t>::max());
   }
   const MemoryRegion new_region(addr, size, is_host_mem, register_dev_addr);
   if (is_server) {  // server侧内存注册
@@ -109,7 +114,10 @@ Status HixlMemStore::RecordMemory(bool is_server, const void *addr, size_t size,
   } else {  // client侧内存注册
     auto it = client_regions_.find(addr);
     if (it != client_regions_.end()) {
-      HIXL_LOGI("This client mem is already registered, addr:%p, size:%zu bytes.", addr, size);
+      HIXL_LOGW(
+          "This client mem is already registered, duplicate registration is rejected, addr:%p, "
+          "size:%zu bytes.",
+          addr, size);
       return PARAM_INVALID;  // 内存已注册
     }
     client_regions_[addr] = new_region;
@@ -141,14 +149,17 @@ Status HixlMemStore::UnrecordMemory(bool is_server, const void *addr) {
 bool HixlMemStore::CheckMemoryForRegister(bool is_server, const void *check_addr, size_t check_size) const {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto &regions = is_server ? server_regions_ : client_regions_;
-  HIXL_CHECK_NOTNULL(check_addr);
+  HIXL_CHECK_NOTNULL(check_addr, "[HixlMemStore] CheckMemoryForRegister check_addr is null");
   if (check_size == size_t{0}) {
     return true;
   }  // 地址大小为0，无效，视为不允许注册
   const uintptr_t s = reinterpret_cast<uintptr_t>(check_addr);
   uintptr_t e = 0;
   if (ge::AddOverflow(s, check_size, e)) {
-    HIXL_LOGE(PARAM_INVALID, "Address overflow in CheckMemoryForRegister, addr:%p, size:%zu.", check_addr, check_size);
+    HIXL_LOGE(PARAM_INVALID,
+              "Address overflow in CheckMemoryForRegister, addr:%p, size:%zu bytes, "
+              "expected addr + size <= 0x%lx bytes.",
+              check_addr, check_size, std::numeric_limits<uintptr_t>::max());
     return true;
   }
   if (regions.empty()) {
@@ -171,8 +182,8 @@ bool HixlMemStore::CheckMemoryForRegister(bool is_server, const void *check_addr
   if (it != regions.end() && overlaps(it->second)) {
     HIXL_LOGE(PARAM_INVALID,
               "%s memory registration failed; the parameters overlap with the already registered memory. "
-              "Overlapping memory information: buf_addr:%p, buf_len:%zu",
-              is_server ? "Server" : "Client", it->second.addr, it->second.size);
+              "Requested buf_addr:%p, buf_len:%zu bytes; overlapping buf_addr:%p, buf_len:%zu bytes",
+              is_server ? "Server" : "Client", check_addr, check_size, it->second.addr, it->second.size);
     return true;  // 与后一个起点>=s的区间重叠
   }
   if (it != regions.begin()) {
@@ -180,8 +191,8 @@ bool HixlMemStore::CheckMemoryForRegister(bool is_server, const void *check_addr
     if (overlaps(prev)) {
       HIXL_LOGE(PARAM_INVALID,
                 "%s memory registration failed; the parameters overlap with the already registered memory. "
-                "Overlapping memory information: buf_addr:%p, buf_len:%zu",
-                is_server ? "Server" : "Client", prev.addr, prev.size);
+                "Requested buf_addr:%p, buf_len:%zu bytes; overlapping buf_addr:%p, buf_len:%zu bytes",
+                is_server ? "Server" : "Client", check_addr, check_size, prev.addr, prev.size);
       return true;
     }
   }
@@ -281,7 +292,7 @@ Status HixlMemStore::BatchValidateMemoryAccessLocked(uint32_t list_num, const Hi
   if (list_num == 0U) {
     return SUCCESS;
   }
-  HIXL_CHECK_NOTNULL(desc_list);
+  HIXL_CHECK_NOTNULL(desc_list, "[HixlMemStore] BatchValidateMemoryAccessLocked desc_list is null");
   EnsureRegionVectorLocked(true);
   if (check_local_mem) {
     EnsureRegionVectorLocked(false);
@@ -328,7 +339,8 @@ Status HixlMemStore::ConvertSingleAddr(const MemoryRegion &region, void *&buf) {
   if (!region.is_host_mem) {
     return SUCCESS;
   }
-  HIXL_CHECK_NOTNULL(region.register_dev_addr, ", register_dev_addr is nullptr.");
+  HIXL_CHECK_NOTNULL(region.register_dev_addr,
+                     "[HixlMemStore] ConvertSingleAddr register_dev_addr is null, region_size:%zu bytes", region.size);
   const void *host_addr = buf;
   const uintptr_t offset = reinterpret_cast<uintptr_t>(buf) - reinterpret_cast<uintptr_t>(region.addr);
   buf = static_cast<void *>(static_cast<char *>(region.register_dev_addr) + offset);
@@ -389,7 +401,7 @@ Status HixlMemStore::BatchValidateAndConvertIfNeeded(uint32_t list_num, const Hi
   if (list_num == 0U) {
     return SUCCESS;
   }
-  HIXL_CHECK_NOTNULL(src_list);
+  HIXL_CHECK_NOTNULL(src_list, "[HixlMemStore] BatchValidateAndConvertIfNeeded src_list is null");
   std::lock_guard<std::mutex> lock(mutex_);
   if (host_region_count_ == 0U) {
     return BatchValidateMemoryAccessLocked(list_num, src_list, check_local_mem);

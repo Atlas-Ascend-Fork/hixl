@@ -117,23 +117,27 @@ Status Endpoint::Initialize() {
   return SUCCESS;
 }
 
-Status Endpoint::Finalize() {
+std::vector<ChannelPtr> Endpoint::TakeChannels() {
+  std::lock_guard<std::mutex> lock(mutex_);
   std::vector<ChannelPtr> channels;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    channels.reserve(channels_.size());
-    for (const auto &it : channels_) {
-      channels.emplace_back(it.second);
-    }
-    channels_.clear();
+  channels.reserve(channels_.size());
+  for (const auto &it : channels_) {
+    channels.emplace_back(it.second);
   }
+  channels_.clear();
+  return channels;
+}
+
+Status Endpoint::Finalize() {
+  std::vector<ChannelPtr> channels = TakeChannels();
   Status ret = SUCCESS;
   // Channel::Destroy may call back into the endpoint (memory deregistration), so it must run without mutex_.
   for (const auto &channel : channels) {
     const Status chn_ret = channel->Destroy();
     if (chn_ret != SUCCESS && ret == SUCCESS) {
       ret = chn_ret;
-      HIXL_LOGE(chn_ret, "Destroy channel failed, ret: %d", chn_ret);
+      HIXL_LOGE(chn_ret, "Destroy channel failed, channel_handle=%" PRIu64 ", ret:%u", channel->GetHandle(),
+                static_cast<uint32_t>(chn_ret));
     }
   }
   std::lock_guard<std::mutex> lock(mutex_);
@@ -225,8 +229,8 @@ Status Endpoint::RegisterMem(const char *mem_tag, const CommMem &mem, MemHandle 
   if (mem.type == COMM_MEM_TYPE_HOST && NeedHostVaMapping()) {
     HIXL_CHK_STATUS_RET(
         HostRegisterProxy::RegisterByDev(endpoint_.loc.device.devPhyId, mem.addr, mem.size, registered_dev_mem),
-        "Register mem failed, as host mem register failed, host addr=%p, size=%lu, devPhyId=%d.", mem.addr, mem.size,
-        endpoint_.loc.device.devPhyId);
+        "Register mem failed, as host mem register failed, host addr=%p, size=%lu bytes, devPhyId=%d.", mem.addr,
+        mem.size, endpoint_.loc.device.devPhyId);
     mapped_mem.type = COMM_MEM_TYPE_DEVICE;
     mapped_mem.addr = registered_dev_mem;
     mapped_mem.size = mem.size;
@@ -244,7 +248,8 @@ Status Endpoint::RegisterMem(const char *mem_tag, const CommMem &mem, MemHandle 
   desc.mem = mem;
   desc.registered_dev_mem = registered_dev_mem;
   reg_mems_[mem_handle] = desc;
-  HIXL_LOGI("MemReg success, ep_handle=%p, mem_handle=%p, addr=%p, size=%lu", handle_, mem_handle, mem.addr, mem.size);
+  HIXL_LOGI("MemReg success, ep_handle=%p, mem_handle=%p, addr=%p, size=%lu bytes", handle_, mem_handle, mem.addr,
+            mem.size);
   return SUCCESS;
 }
 
@@ -265,7 +270,7 @@ Status Endpoint::DeregisterMem(MemHandle mem_handle) {
     return SUCCESS;
   }
   HIXL_CHK_BOOL_RET_STATUS(handle_ != nullptr, FAILED, "[endpoint] DeregisterMem called before Initialize");
-  HIXL_CHK_HCCL_RET(MemUnreg(mem_handle));
+  HIXL_CHK_HCCL_RET(MemUnreg(mem_handle), "Failed to unregister mem, mem_handle:%p", mem_handle);
   void *const host_addr = it->second.mem.addr;
   void *const registered_dev_mem = it->second.registered_dev_mem;
   reg_mems_.erase(it);
@@ -285,7 +290,8 @@ Status Endpoint::ExportMem(std::vector<HixlMemDesc> &mem_descs) {
   HIXL_CHK_BOOL_RET_STATUS(handle_ != nullptr, FAILED, "[endpoint] ExportMem called before Initialize");
   for (auto &it : reg_mems_) {
     if (it.second.export_desc == nullptr) {
-      HIXL_CHK_HCCL_RET(MemExport(it.first, &it.second.export_desc, &it.second.export_len));
+      HIXL_CHK_HCCL_RET(MemExport(it.first, &it.second.export_desc, &it.second.export_len),
+                        "Failed to export mem, mem_handle:%p", it.first);
     }
     mem_descs.emplace_back(it.second);
   }
@@ -297,9 +303,9 @@ Status Endpoint::CreateChannel(const ChannelDesc &channel_desc, ChannelHandle &c
   ChannelPtr channel = ChannelFactory::Create(*this);
   HIXL_CHECK_NOTNULL(channel);
   HIXL_CHK_STATUS_RET(channel->Connect(channel_desc, timeout_ms),
-                      "[Channel] Create failed, local=[%s], remote=[%s], type=%d, index=%" PRIu64,
+                      "[Channel] Create failed, local=[%s], remote=[%s], type=%d, index=%" PRIu64 ", timeout=%u ms",
                       EndpointToString(endpoint_).c_str(), EndpointToString(channel_desc.remote_endpoint).c_str(),
-                      static_cast<int32_t>(channel_desc.channel_type), channel_desc.channel_index);
+                      static_cast<int32_t>(channel_desc.channel_type), channel_desc.channel_index, timeout_ms);
   const ChannelHandle h = channel->GetHandle();
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -345,15 +351,18 @@ Status Endpoint::ImportMem(const void *mem_desc, uint32_t desc_len, CommMem &out
   std::lock_guard<std::mutex> lock(mutex_);
   HIXL_CHECK_NOTNULL(mem_desc);
   HIXL_CHK_BOOL_RET_STATUS(handle_ != nullptr, FAILED, "[endpoint] ImportMem called before Initialize");
-  HIXL_CHK_HCCL_RET(MemImport(mem_desc, desc_len, &out_buf));
+  HIXL_CHK_HCCL_RET(MemImport(mem_desc, desc_len, &out_buf), "Failed to import mem, desc_len:%u bytes", desc_len);
   return SUCCESS;
 }
 
 Status Endpoint::UnimportMem(const void *mem_desc, uint32_t desc_len) {
   std::lock_guard<std::mutex> lock(mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(mem_desc != nullptr && desc_len > 0U, PARAM_INVALID, "[endpoint] invalid mem_desc");
+  HIXL_CHK_BOOL_RET_STATUS(
+      mem_desc != nullptr && desc_len > 0U, PARAM_INVALID,
+      "[endpoint] invalid mem_desc:%p, desc_len:%u bytes, expect mem_desc != nullptr and desc_len > 0", mem_desc,
+      desc_len);
   HIXL_CHK_BOOL_RET_STATUS(handle_ != nullptr, FAILED, "[endpoint] UnimportMem called before Initialize");
-  HIXL_CHK_HCCL_RET(MemUnimport(mem_desc, desc_len));
+  HIXL_CHK_HCCL_RET(MemUnimport(mem_desc, desc_len), "Failed to unimport mem, desc_len:%u bytes", desc_len);
   return SUCCESS;
 }
 
@@ -388,7 +397,8 @@ Status Endpoint::ExportMemDesc(MemHandle mem_handle, HixlMemDesc &desc, std::vec
   HIXL_CHK_BOOL_RET_STATUS(it != reg_mems_.end(), PARAM_INVALID,
                            "[endpoint] ExportMemDesc: mem_handle:%p is not registered", mem_handle);
   if (it->second.export_desc == nullptr) {
-    HIXL_CHK_HCCL_RET(MemExport(it->first, &it->second.export_desc, &it->second.export_len));
+    HIXL_CHK_HCCL_RET(MemExport(it->first, &it->second.export_desc, &it->second.export_len),
+                      "Failed to export mem, mem_handle:%p", it->first);
   }
   HIXL_CHK_BOOL_RET_STATUS(it->second.export_desc != nullptr && it->second.export_len > 0U, FAILED,
                            "[endpoint] MemExport returned an empty descriptor, mem_handle:%p", mem_handle);

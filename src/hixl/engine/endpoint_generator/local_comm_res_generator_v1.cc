@@ -193,7 +193,10 @@ std::string GetUrmaAdminPath() {
 Status DefaultUrmaAdminExec(const std::string &cmd, std::string &output) {
   auto urma_path = GetUrmaAdminPath();
   HIXL_LOGI("[DefaultUrmaAdminExec] resolved urma_admin path: '%s'", urma_path.c_str());
-  HIXL_CHK_BOOL_RET_STATUS(!urma_path.empty(), FAILED, "[DefaultUrmaAdminExec] urma_admin not found");
+  const char *path_env = std::getenv("PATH");
+  HIXL_CHK_BOOL_RET_STATUS(!urma_path.empty(), FAILED,
+                           "[DefaultUrmaAdminExec] urma_admin not found, default_path=%s, PATH=%s", kUrmaAdminPath,
+                           path_env != nullptr ? path_env : "");
   std::string full_cmd = urma_path + " " + cmd;
   HIXL_LOGI("[DefaultUrmaAdminExec] exec cmd: '%s'", full_cmd.c_str());
   FILE *raw_pipe = popen(full_cmd.c_str(), "r");
@@ -211,7 +214,7 @@ Status DefaultUrmaAdminExec(const std::string &cmd, std::string &output) {
   while (fgets(buf, sizeof(buf), pipe.get()) != nullptr) {
     output += buf;
   }
-  HIXL_LOGI("[DefaultUrmaAdminExec] output length: %zu bytes, raw output:\n%s", output.size(), output.c_str());
+  HIXL_LOGI("[DefaultUrmaAdminExec] output length: %zu bytes", output.size());
   return SUCCESS;
 }
 
@@ -221,7 +224,9 @@ Status ParseUrmaAdminOutput(const std::string &cmd_output, std::vector<UrmaEidEn
   HIXL_CHK_BOOL_RET_STATUS(!cmd_output.empty(), FAILED, "[ParseUrmaAdminOutput] urma_admin output is empty");
   // Log the first 500 characters for debugging
   std::string output_preview = cmd_output.length() > 500 ? cmd_output.substr(0, 500) + "..." : cmd_output;
-  HIXL_LOGI("[ParseUrmaAdminOutput] urma_admin output preview:\n%s", output_preview.c_str());
+  std::replace(output_preview.begin(), output_preview.end(), '\n', ' ');
+  std::replace(output_preview.begin(), output_preview.end(), '\r', ' ');
+  HIXL_LOGI("[ParseUrmaAdminOutput] urma_admin output preview: %s", output_preview.c_str());
 
   std::istringstream stream(cmd_output);
   std::string line;
@@ -292,14 +297,14 @@ Status BuildCpuDieToHostPgEidMap(const std::vector<UrmaEidEntry> &all_entries,
     if (cpu_die_key.empty()) {
       continue;
     }
-    HIXL_LOGI("[BuildCpuDieToHostPgEidMap] Host UDMA group: %s (eid_count=%zu, cpu_die_key=%s)", name.c_str(),
+    HIXL_LOGD("[BuildCpuDieToHostPgEidMap] Host UDMA group: %s (eid_count=%zu, cpu_die_key=%s)", name.c_str(),
               entries.size(), cpu_die_key.c_str());
     for (const auto &entry : entries) {
       std::string eid_no_colon = FormatEidFromUrma(entry.eid);
       auto info = ParseEidByte6(eid_no_colon);
       if (info.is_pg_eid) {
         cpu_die_to_pg_eid[cpu_die_key] = eid_no_colon;
-        HIXL_LOGI("[BuildCpuDieToHostPgEidMap] PG EID for %s: %s", cpu_die_key.c_str(), eid_no_colon.c_str());
+        HIXL_LOGD("[BuildCpuDieToHostPgEidMap] PG EID for %s: %s", cpu_die_key.c_str(), eid_no_colon.c_str());
         break;
       }
     }
@@ -446,7 +451,7 @@ Status ComputeHostPgEid(int32_t phy_dev_id, const std::map<std::string, std::str
 
   std::string ub_dev_name;
   HIXL_CHK_STATUS_RET(DsmiProxy::GetUbDevName(static_cast<int32_t>(logic_id), ub_dev_name),
-                      "[ComputeHostPgEid] Call api:GetUbDevName failed, logic_id:%d", logic_id);
+                      "[ComputeHostPgEid] Call api:GetUbDevName failed, logic_id:%u", logic_id);
 
   std::string cpu_die_key = ExtractCpuDieKey(ub_dev_name);
   HIXL_CHK_BOOL_RET_STATUS(!cpu_die_key.empty(), FAILED,
@@ -714,9 +719,9 @@ std::string TopoFileFinder::FindTopoFile(const std::string &topo_dir, uint32_t m
   std::string topo_file_name;
   if (!MatchProductForm(mainboard_id, super_pod_type, topo_file_name)) {
     HIXL_LOGW(
-        "Unknown product form for mainboard_id=0x%x, topo file cannot be found, please provide a valid topo "
-        "file path",
-        mainboard_id);
+        "Unknown product form, mainboard_id=0x%x, super_pod_type=0x%x, expected Pod/Pc16/Sp/Card/Server product form "
+        "or a valid topo file path",
+        mainboard_id, super_pod_type);
     return "";
   }
   std::string full_path = topo_dir + "/" + topo_file_name;
@@ -730,7 +735,7 @@ std::string TopoFileFinder::FindTopoFile(const std::string &topo_dir, uint32_t m
 // ============ DCMI wrappers ============
 
 Status GetMainboardId(int32_t phy_dev_id, unsigned int &mainboard_id) {
-  HIXL_CHK_STATUS_RET(DcmiProxy::LoadDcmi(), "[GetMainboardId] DCMI not loaded");
+  HIXL_CHK_STATUS_RET(DcmiProxy::LoadDcmi(), "[GetMainboardId] DCMI not loaded, phy_dev_id=%d", phy_dev_id);
 
   uint32_t logic_id = 0;
   HIXL_CHK_STATUS_RET(DcmiProxy::GetLogicIdFromPhyId(phy_dev_id, &logic_id),
@@ -742,7 +747,7 @@ Status GetMainboardId(int32_t phy_dev_id, unsigned int &mainboard_id) {
 }
 
 Status GetClosNetInstanceId(int32_t phy_dev_id, std::string &net_instance_id) {
-  HIXL_CHK_STATUS_RET(DcmiProxy::LoadDcmi(), "[GetClosNetInstanceId] DCMI not loaded");
+  HIXL_CHK_STATUS_RET(DcmiProxy::LoadDcmi(), "[GetClosNetInstanceId] DCMI not loaded, phy_dev_id=%d", phy_dev_id);
 
   uint32_t logic_id = 0;
   HIXL_CHK_STATUS_RET(DcmiProxy::GetLogicIdFromPhyId(phy_dev_id, &logic_id),
@@ -829,6 +834,21 @@ Status ValidateFm16DstEids(const std::vector<EndpointConfig> &endpoint_list) {
   return SUCCESS;
 }
 
+bool FindInvalidFm16DstEid(const std::vector<EndpointConfig> &endpoint_list, size_t &index, std::string &dst_eid) {
+  for (size_t i = 0; i < endpoint_list.size(); ++i) {
+    const auto &endpoint = endpoint_list[i];
+    if (endpoint.placement != kPlacementDevice || !StartsWithNpuDstPrefix(endpoint.dst_eid)) {
+      continue;
+    }
+    if (!IsNpuPlaceholderDstEid(endpoint.dst_eid)) {
+      index = i;
+      dst_eid = endpoint.dst_eid;
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string FormatNpuDstEid(int32_t topo_id) {
   return std::string(kNpuDstEidPrefix) + std::to_string(topo_id);
 }
@@ -838,8 +858,9 @@ static Status MapLogicIdWithServerIndex(uint32_t logic_id, uint32_t server_index
   const bool index_ok = server_index == kFm16ServerIndexBase || server_index == kFm16ServerIndexHigh;
   HIXL_CHK_BOOL_RET_STATUS(
       logic_ok && index_ok, PARAM_INVALID,
-      "Cannot find the topo for the current machine, please provide a topo file path, server_index=%u, logic_id=%u",
-      server_index, logic_id);
+      "Cannot find the topo for the current machine, please provide a topo file path, server_index=%u, logic_id=%u, "
+      "valid server_index:{%u, %u}, max logic_id:%d",
+      server_index, logic_id, kFm16ServerIndexBase, kFm16ServerIndexHigh, kFm16LogicIdMax);
   topo_id = static_cast<int32_t>(logic_id);
   if (server_index == kFm16ServerIndexHigh) {
     topo_id += kFm16HighGroupOffset;
@@ -1006,7 +1027,7 @@ bool ShouldSkipD2DLink(const TopoLink &link, std::array<size_t, kD2DSkipReasonCo
 Status AddD2DEdgesFromLink(const D2DEdgeMatchInput &input, std::vector<EndpointConfig> &edges) {
   HIXL_CHK_BOOL_RET_STATUS(input.local_ports.size() == input.peer_ports.size(), FAILED,
                            "[AddD2DEdgesFromLink] D2D port list size mismatch, peer_id=%d, local_ports=%zu, "
-                           "peer_ports=%zu",
+                           "peer_ports=%zu, expect equal sizes",
                            input.peer_id, input.local_ports.size(), input.peer_ports.size());
   for (size_t i = 0; i < input.local_ports.size(); ++i) {
     const std::string &local_port = input.local_ports[i];
@@ -1057,7 +1078,7 @@ Status AppendD2DEdgesIfPhyOnLink(const TopoLink &link, D2DLinkAppendCtx &ctx) {
   HIXL_CHK_BOOL_RET_STATUS(!local_ports.empty() && !peer_ports.empty() && local_ports.size() == peer_ports.size(),
                            FAILED,
                            "[GenerateD2DEdges] Invalid D2D port lists, phy_id=%d, peer_id=%d, local_ports=%zu, "
-                           "peer_ports=%zu",
+                           "peer_ports=%zu, expect non-empty equal sizes",
                            ctx.phy_id, peer_id, local_ports.size(), peer_ports.size());
 
   auto peer_it = ctx.npu_rootinfos.find(peer_id);
@@ -1089,7 +1110,7 @@ static Status AppendFm16EdgesForLink(const TopoLink &link, int32_t topo_id, cons
   const std::vector<std::string> &peer_ports = on_a ? link.local_b_ports : link.local_a_ports;
   HIXL_CHK_BOOL_RET_STATUS(!local_ports.empty() && local_ports.size() == peer_ports.size(), FAILED,
                            "[GenerateD2DEdges] Invalid D2D port lists, topo_id=%d, peer_id=%d, local_ports=%zu, "
-                           "peer_ports=%zu",
+                           "peer_ports=%zu, expect non-empty equal sizes",
                            topo_id, peer_id, local_ports.size(), peer_ports.size());
   for (const std::string &local_port : local_ports) {
     const auto local_eid_it = self_rootinfo.port_to_eid.find(local_port);
@@ -1215,7 +1236,7 @@ Status GenerateD2HEdges(const RouteData &route_data, int32_t phy_dev_id, std::ve
 void LogEndpointList(const std::vector<EndpointConfig> &endpoint_list) {
   for (size_t i = 0; i < endpoint_list.size(); ++i) {
     const auto &ep = endpoint_list[i];
-    HIXL_LOGI("  [%zu] protocol=%s, comm_id=%s, placement=%s, plane=%s, dst_eid=%s, net_instance_id=%s", i,
+    HIXL_LOGD("  [%zu] protocol=%s, comm_id=%s, placement=%s, plane=%s, dst_eid=%s, net_instance_id=%s", i,
               ep.protocol.c_str(), ep.comm_id.c_str(), ep.placement.c_str(), ep.plane.c_str(), ep.dst_eid.c_str(),
               ep.net_instance_id.c_str());
   }
@@ -1225,7 +1246,9 @@ Status CollectVisiblePhyIds(std::set<int32_t> &phy_ids) {
   phy_ids.clear();
   uint32_t device_count = 0;
   HIXL_CHK_ACL_RET(aclrtGetDeviceCount(&device_count), "aclrtGetDeviceCount failed");
-  HIXL_CHK_BOOL_RET_STATUS(device_count > 0, FAILED, "[CollectVisiblePhyIds] aclrtGetDeviceCount returned 0");
+  HIXL_CHK_BOOL_RET_STATUS(device_count > 0, FAILED,
+                           "[CollectVisiblePhyIds] device_count out of range, current:%u, expected device_count > 0",
+                           device_count);
   for (uint32_t i = 0; i < device_count; ++i) {
     int32_t phy_id = -1;
     const aclError acl_ret = AclrtProxy::GetPhyDevIdByUserDevId(static_cast<int32_t>(i), &phy_id);
@@ -1572,17 +1595,17 @@ Status CollectRouteDependentEdges(const RouteGenResult &route_gen_result, int32_
   std::vector<EndpointConfig> edges;
   HIXL_CHK_STATUS_RET(
       GenerateH2UEdges(route_gen_result.host_pg_eid, clos_pg.plane_pg_0_eid, clos_pg.plane_pg_1_eid, edges),
-      "[CollectRouteDependentEdges] GenerateH2UEdges failed");
+      "[CollectRouteDependentEdges] GenerateH2UEdges failed, phy_dev_id:%d", phy_dev_id);
   all_edges.insert(all_edges.end(), edges.begin(), edges.end());
 
   if (!route_gen_result.route_data.entries.empty()) {
     edges.clear();
     HIXL_CHK_STATUS_RET(GenerateH2DEdges(route_gen_result.route_data, edges),
-                        "[CollectRouteDependentEdges] GenerateH2DEdges failed");
+                        "[CollectRouteDependentEdges] GenerateH2DEdges failed, phy_dev_id:%d", phy_dev_id);
     all_edges.insert(all_edges.end(), edges.begin(), edges.end());
     edges.clear();
     HIXL_CHK_STATUS_RET(GenerateD2HEdges(route_gen_result.route_data, phy_dev_id, edges),
-                        "[CollectRouteDependentEdges] GenerateD2HEdges failed");
+                        "[CollectRouteDependentEdges] GenerateD2HEdges failed, phy_dev_id:%d", phy_dev_id);
     all_edges.insert(all_edges.end(), edges.begin(), edges.end());
   }
   return SUCCESS;
@@ -1614,12 +1637,15 @@ Status ParseUserProvidedServerId(const std::string &user_local_comm_res, std::st
                              e.what());
   }
   HIXL_CHK_BOOL_RET_STATUS(config.is_object(), PARAM_INVALID,
-                           "[ParseUserProvidedServerId] user local_comm_res JSON root must be an object");
+                           "[ParseUserProvidedServerId] user local_comm_res JSON root must be an object, actual "
+                           "type:%s, expect type:object",
+                           config.type_name());
   if (!config.contains("server_id")) {
     return SUCCESS;
   }
   HIXL_CHK_BOOL_RET_STATUS(config["server_id"].is_string(), PARAM_INVALID,
-                           "[ParseUserProvidedServerId] server_id must be a string");
+                           "[ParseUserProvidedServerId] server_id must be a string, actual type:%s, expect type:string",
+                           config["server_id"].type_name());
   server_id = config["server_id"].get<std::string>();
   return SUCCESS;
 }
@@ -1640,7 +1666,7 @@ Status ConcatHostEightPortServerId(const std::map<std::string, std::string> &cpu
 
 Status QueryAclSuperPodServerId(int64_t &value) {
   int32_t device_id = 0;
-  HIXL_CHK_ACL_RET(aclrtGetDevice(&device_id), "[QueryAclSuperPodServerId]");
+  HIXL_CHK_ACL_RET(aclrtGetDevice(&device_id), "[QueryAclSuperPodServerId] device_id=%d", device_id);
   HIXL_CHK_ACL_RET(aclrtGetDeviceInfo(static_cast<uint32_t>(device_id), ACL_DEV_ATTR_SUPER_POD_SERVER_ID, &value),
                    "[QueryAclSuperPodServerId] device_id=%d", device_id);
   HIXL_LOGI("[QueryAclSuperPodServerId] aclrtGetDeviceInfo success, device_id=%d, value=%lld", device_id,
@@ -1803,7 +1829,7 @@ void LogRouteGenResult(const RouteGenResult &result) {
   HIXL_LOGI("[GenerateRouteDataFromTopo] Generated %zu route entries:", result.route_data.entries.size());
   for (size_t i = 0; i < result.route_data.entries.size(); ++i) {
     const auto &entry = result.route_data.entries[i];
-    HIXL_LOGI("[GenerateRouteDataFromTopo]   [%zu] device_id=%d, local_eid=[%s], remote_eid=[%s]", i, entry.device_id,
+    HIXL_LOGD("[GenerateRouteDataFromTopo]   [%zu] device_id=%d, local_eid=[%s], remote_eid=[%s]", i, entry.device_id,
               entry.local_eid.c_str(), entry.remote_eid.c_str());
   }
   HIXL_LOGI("[GenerateRouteDataFromTopo] 8-port PG host_pg_eid=%s", result.host_pg_eid.c_str());
@@ -1863,10 +1889,14 @@ Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_pat
       "[ResolveDefaultLocalCommResPaths] ResolveServerTopoType failed, phy_dev_id=%d, mainboard_id=0x%x", phy_dev_id,
       mainboard_id);
   topo_path = TopoFileFinder::FindTopoFile(kDefaultTopoDir, mainboard_id, super_pod_type);
+  std::string topo_file_name;
+  const bool has_topo_name = TopoFileFinder::MatchProductForm(mainboard_id, super_pod_type, topo_file_name);
+  const std::string expected_path =
+      has_topo_name ? std::string(kDefaultTopoDir) + "/" + topo_file_name : std::string(kDefaultTopoDir);
   HIXL_CHK_BOOL_RET_STATUS(!topo_path.empty(), PARAM_INVALID,
-                           "Topo file does not exist or cannot be found for mainboard_id=0x%x in %s, please provide a "
-                           "valid topo file path",
-                           mainboard_id, kDefaultTopoDir);
+                           "Topo file does not exist or cannot be found, mainboard_id=0x%x, topo_path=%s, please "
+                           "provide a valid topo file path",
+                           mainboard_id, expected_path.c_str());
   return SUCCESS;
 }
 
@@ -1899,7 +1929,9 @@ Status ParseUserProvidedEndpointList(const std::string &user_local_comm_res, boo
     return SUCCESS;
   }
   HIXL_CHK_BOOL_RET_STATUS(it->is_array(), PARAM_INVALID,
-                           "[ParseUserProvidedEndpointList] endpoint_list must be an array");
+                           "[ParseUserProvidedEndpointList] endpoint_list must be an array, actual type:%s, expect "
+                           "type:array",
+                           it->type_name());
   provided = !it->empty();
   return SUCCESS;
 }

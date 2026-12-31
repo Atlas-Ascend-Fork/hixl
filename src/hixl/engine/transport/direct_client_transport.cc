@@ -40,8 +40,12 @@ Status DirectClientTransport::Create(const TransportSessionArgs &args, const Tra
   }
   EndpointDesc local_endpoint{};
   EndpointDesc remote_endpoint{};
-  HIXL_CHK_STATUS_RET(EndpointGenerator::ConvertToEndpointDesc(pair.local, local_endpoint));
-  HIXL_CHK_STATUS_RET(EndpointGenerator::ConvertToEndpointDesc(pair.remote, remote_endpoint));
+  HIXL_CHK_STATUS_RET(EndpointGenerator::ConvertToEndpointDesc(pair.local, local_endpoint),
+                      "DirectClientTransport convert local endpoint failed, local_engine:%s, remote_engine:%s",
+                      args.local_engine.c_str(), args.remote_engine.c_str());
+  HIXL_CHK_STATUS_RET(EndpointGenerator::ConvertToEndpointDesc(pair.remote, remote_endpoint),
+                      "DirectClientTransport convert remote endpoint failed, local_engine:%s, remote_engine:%s",
+                      args.local_engine.c_str(), args.remote_engine.c_str());
   HixlClientDesc desc{};
   desc.server_ip = args.server_ip.c_str();
   desc.server_port = args.server_port;
@@ -58,21 +62,24 @@ Status DirectClientTransport::Create(const TransportSessionArgs &args, const Tra
   HIXL_CHK_STATUS_RET(HixlCSClientCreate(&desc, &config, &handle), "HixlCSClientCreate failed for type %s",
                       CommTypeToString(pair.type));
   out = MakeUnique<DirectClientTransport>(handle, args.local_engine, args.remote_engine, pair);
-  HIXL_CHECK_NOTNULL(out, "DirectClientTransport create failed");
+  HIXL_CHECK_NOTNULL(out, "DirectClientTransport create failed, local_engine:%s, remote_engine:%s",
+                     args.local_engine.c_str(), args.remote_engine.c_str());
   return SUCCESS;
 }
 
 Status DirectClientTransport::Connect(uint32_t timeout_ms) {
   std::unique_lock<std::shared_mutex> lock(mutex_);
   if (is_connected_) {
-    HIXL_LOGW("DirectClientTransport already connected");
+    HIXL_LOGW("DirectClientTransport already connected, local_engine:%s, remote_engine:%s", local_engine_.c_str(),
+              remote_engine_.c_str());
     return ALREADY_CONNECTED;
   }
   Status ret = static_cast<Status>(HixlCSClientConnect(handle_, timeout_ms));
   if (ret == SUCCESS) {
     is_connected_ = true;
   } else {
-    HIXL_LOGE(ret, "DirectClientTransport connect failed, ret: %d", ret);
+    HIXL_LOGE(ret, "DirectClientTransport connect failed, local_engine:%s, remote_engine:%s, timeout:%u ms, ret:%u",
+              local_engine_.c_str(), remote_engine_.c_str(), timeout_ms, static_cast<uint32_t>(ret));
   }
   return ret;
 }
@@ -115,7 +122,9 @@ Status DirectClientTransport::RegisterMem(const MemHandleInfo &mem_info) {
   }
   MemHandle mem_handle = nullptr;
   HIXL_CHK_STATUS_RET(HixlCSClientRegMem(handle_, nullptr, &hccl_mem, &mem_handle),
-                      "DirectClientTransport register memory failed, addr: 0x%lx", mem_info.mem.addr);
+                      "DirectClientTransport register memory failed, addr:0x%lx, len:%zu bytes, type:%d, "
+                      "mem_handle:%p",
+                      mem_info.mem.addr, mem_info.mem.len, static_cast<int32_t>(mem_info.type), mem_info.mem_handle);
   mem_handles_.push_back(mem_handle);
   handle_to_mem_handle_[mem_info.mem_handle] = mem_handle;
   return SUCCESS;
@@ -156,8 +165,8 @@ Status DirectClientTransport::TransferAsync(const std::vector<TransferOpDesc> &o
   TransferReq token = nullptr;
   HIXL_CHK_STATUS_RET(TransferRequestManager::AllocateId(token),
                       "[DirectClientTransport] failed to allocate async transfer request id, local_engine:%s, "
-                      "remote_engine:%s",
-                      local_engine_.c_str(), remote_engine_.c_str());
+                      "remote_engine:%s, list_num:%u",
+                      local_engine_.c_str(), remote_engine_.c_str(), list_num);
   CompleteHandle complete_handle = nullptr;
   std::shared_lock<std::shared_mutex> lock(mutex_);
   if (operation == WRITE) {

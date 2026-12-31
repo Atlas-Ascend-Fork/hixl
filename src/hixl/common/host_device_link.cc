@@ -34,8 +34,10 @@ Status QueryHostDeviceLink(int32_t device_id, HostDeviceLink &link) {
   } else if (connect_type == ACL_HOST_DEVICE_CONNECT_TYPE_UB) {
     link = HostDeviceLink::kUb;
   } else {
-    HIXL_LOGW("[HostDeviceLink] unsupported connect type=%" PRId64 ", link type unknown. device_id=%d", connect_type,
-              device_id);
+    HIXL_LOGW("[HostDeviceLink] Unsupported connect_type:%" PRId64
+              ", expected PCIe or UB, device_id=%d, link type "
+              "unknown",
+              connect_type, device_id);
   }
   HIXL_LOGI("[HostDeviceLink] device_id=%d connect_type=%" PRId64 " link=%d", device_id, connect_type,
             static_cast<int32_t>(link));

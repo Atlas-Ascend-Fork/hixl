@@ -21,7 +21,9 @@ PeriodicTask::~PeriodicTask() {
 }
 
 Status PeriodicTask::Start(std::chrono::milliseconds interval, std::function<void()> task) {
-  HIXL_CHK_BOOL_RET_STATUS(interval.count() > 0, PARAM_INVALID, "Periodic task interval must be positive.");
+  HIXL_CHK_BOOL_RET_STATUS(interval.count() > 0, PARAM_INVALID,
+                           "Invalid periodic task interval: %lld ms, expected interval > 0",
+                           static_cast<long long>(interval.count()));
   HIXL_CHK_BOOL_RET_STATUS(static_cast<bool>(task), PARAM_INVALID, "Periodic task callback is empty.");
 
   auto state = state_;
@@ -73,7 +75,7 @@ void PeriodicTask::Run(const std::shared_ptr<State> &state) {
     try {
       task();
     } catch (const std::exception &e) {
-      HIXL_LOGE(FAILED, "Periodic task callback threw exception:%s", e.what());
+      HIXL_LOGE(FAILED, "Periodic task callback threw exception: %s", e.what());
     } catch (...) {
       HIXL_LOGE(FAILED, "Periodic task callback threw unknown exception.");
     }

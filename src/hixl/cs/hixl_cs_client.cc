@@ -47,7 +47,8 @@ Status ParseEnvUint32(const char *name, uint32_t &out, bool &present) {
   errno = 0;
   unsigned long parsed = std::strtoul(value, &end, 10);
   if (errno != 0 || end == value || *end != '\0' || parsed > std::numeric_limits<uint32_t>::max()) {
-    HIXL_LOGE(PARAM_INVALID, "[HixlClient] %s is invalid, value=%s", name, value);
+    HIXL_LOGE(PARAM_INVALID, "[HixlClient] %s is invalid, value=%s, must be a decimal integer in [0, %u]", name, value,
+              std::numeric_limits<uint32_t>::max());
     return PARAM_INVALID;
   }
   out = static_cast<uint32_t>(parsed);
@@ -146,20 +147,21 @@ hixl::Status ImportOneDesc(hixl::ImportCtx &ctx, uint32_t idx, hixl::HixlMemDesc
   mem.addr = desc.mem.addr;
   mem.size = desc.mem.size;
   bool is_host_mem = desc.mem.type == COMM_MEM_TYPE_HOST;
-  HIXL_LOGI("[HixlClient] ImportOneDesc desc.tag=%s mem.addr=%p", safe_tag, mem.addr);
+  HIXL_LOGD("[HixlClient] ImportOneDesc desc.tag=%s mem.addr=%p", safe_tag, mem.addr);
   ctx.mems.emplace_back(mem);
   if (!desc.tag.empty()) {
     ctx.tag_mem_map[desc.tag] = mem;
   }
-  HIXL_LOGD("[HixlClient] Imported mem[%u]: tag='%s', addr=%p, size=%llu", idx, safe_tag, mem.addr, mem.size);
+  HIXL_LOGD("[HixlClient] Imported mem[%u]: tag='%s', addr=%p, size=%" PRIu64 " bytes", idx, safe_tag, mem.addr,
+            static_cast<uint64_t>(mem.size));
   ret = ctx.store->RecordMemory(true, mem.addr, static_cast<size_t>(mem.size), is_host_mem, desc.registered_dev_mem);
   if (ret == hixl::SUCCESS) {
     ctx.recorded_addrs.emplace_back(mem.addr);
   } else {
     HIXL_LOGE(ret,
               "[HixlClient] RecordMemory(server) failed! This memory may have been registered. idx=%u, tag=%s, "
-              "addr=%p, size=%llu",
-              idx, safe_tag, mem.addr, mem.size);
+              "addr=%p, size=%" PRIu64 " bytes",
+              idx, safe_tag, mem.addr, static_cast<uint64_t>(mem.size));
     return ret;
   }
   return AppendTagStorage(ctx.tag_storage, desc.tag);
@@ -245,11 +247,16 @@ Status HixlCSClient::CreateLocalEndpoint(const HixlClientDesc *client_desc) {
   auto endpoint = Endpoint::Create(*(client_desc->local_endpoint), *(client_desc->remote_endpoint), global_config_);
   HIXL_CHECK_NOTNULL(endpoint);
   HIXL_CHK_STATUS_RET(endpoint->ValidatePeerEndpoint(*(client_desc->remote_endpoint)),
-                      "[HixlClient] Incompatible remote endpoint");
+                      "[HixlClient] Incompatible remote endpoint, local=[%s], remote=[%s]",
+                      EndpointToString(*(client_desc->local_endpoint)).c_str(),
+                      EndpointToString(*(client_desc->remote_endpoint)).c_str());
   const bool endpoint_configurable = endpoint->Capabilities().supports_configurable_transfer;
   HIXL_CHK_BOOL_RET_STATUS(
       endpoint_configurable || !global_config_.HasMaxTransferCountPerBatch() || IsHcommConfigurableTransferSupported(),
-      PARAM_INVALID, "[HixlClient] Configurable transfer requires Hcomm >= 9.2.0");
+      PARAM_INVALID,
+      "[HixlClient] Configurable transfer requires Hcomm >= 9.2.0, endpoint_configurable:%d, "
+      "max_transfer_count_per_batch_configured:%d",
+      static_cast<int32_t>(endpoint_configurable), static_cast<int32_t>(global_config_.HasMaxTransferCountPerBatch()));
   configurable_transfer_supported_ =
       endpoint_configurable || global_config_.HasMaxTransferCountPerBatch() || IsHcommConfigurableTransferSupported();
   if (configurable_transfer_supported_ && is_host_roce) {
@@ -328,7 +335,7 @@ Status HixlCSClient::BatchPutSync(const HixlOneSideOpDesc *desc_list, uint32_t l
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchPutSync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
                       EndpointToString(remote_endpoint_).c_str());
-  HIXL_LOGI("[HixlClient] BatchPutSync success, list_num=%u", list_num);
+  HIXL_LOGD("[HixlClient] BatchPutSync success, list_num=%u", list_num);
   return SUCCESS;
 }
 
@@ -342,7 +349,7 @@ Status HixlCSClient::BatchGetSync(const HixlOneSideOpDesc *desc_list, uint32_t l
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchGetSync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
                       EndpointToString(remote_endpoint_).c_str());
-  HIXL_LOGI("[HixlClient] BatchGetSync success, list_num=%u", list_num);
+  HIXL_LOGD("[HixlClient] BatchGetSync success, list_num=%u", list_num);
   return SUCCESS;
 }
 
@@ -356,7 +363,7 @@ Status HixlCSClient::BatchPutAsync(const HixlOneSideOpDesc *desc_list, uint32_t 
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchPutAsync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
                       EndpointToString(remote_endpoint_).c_str());
-  HIXL_LOGI("[HixlClient] BatchPutAsync success, list_num=%u", list_num);
+  HIXL_LOGD("[HixlClient] BatchPutAsync success, list_num=%u", list_num);
   return SUCCESS;
 }
 
@@ -370,7 +377,7 @@ Status HixlCSClient::BatchGetAsync(const HixlOneSideOpDesc *desc_list, uint32_t 
   HIXL_CHK_STATUS_RET(ret, "[HixlClient] BatchGetAsync failed, list_num=%u, local=[%s], remote=[%s]", list_num,
                       EndpointToString(local_endpoint_->GetEndpoint()).c_str(),
                       EndpointToString(remote_endpoint_).c_str());
-  HIXL_LOGI("[HixlClient] BatchGetAsync success, list_num=%u", list_num);
+  HIXL_LOGD("[HixlClient] BatchGetAsync success, list_num=%u", list_num);
   return SUCCESS;
 }
 
@@ -413,7 +420,8 @@ Status HixlCSClient::Connect(uint32_t timeout_ms) {
   (void)ctx_guard;
   HIXL_CHECK_NOTNULL(local_endpoint_);
   HIXL_CHK_BOOL_RET_STATUS(remote_endpoint_.protocol != COMM_PROTOCOL_RESERVED, PARAM_INVALID,
-                           "[HixlClient] Connect called but remote_endpoint is not set in Create");
+                           "[HixlClient] Connect called but remote_endpoint is not set in Create, protocol:%d",
+                           static_cast<int32_t>(remote_endpoint_.protocol));
   if (is_connected_) {
     HIXL_LOGW("[HixlClient] Already connected. connection=%s, Target=%s:%u", connection_->Desc().c_str(),
               server_ip_.c_str(), server_port_);
@@ -429,7 +437,8 @@ Status HixlCSClient::Connect(uint32_t timeout_ms) {
   if (sock_ret != SUCCESS) {
     // CtrlMsgPlugin::Connect 失败时内部已关闭 fd，此处仅清除残留句柄，避免误判为已连接
     connection_.reset();
-    HIXL_CHK_STATUS_RET(sock_ret, "[HixlClient] Connect socket to %s:%u failed", server_ip_.c_str(), server_port_);
+    HIXL_CHK_STATUS_RET(sock_ret, "[HixlClient] Connect socket to %s:%u failed, timeout:%u ms", server_ip_.c_str(),
+                        server_port_, timeout_ms);
   }
   HIXL_LOGI("[HixlClient] Socket connected (TCP ready). connection=%s", connection_->Desc().c_str());
   HIXL_DISMISSABLE_GUARD(close_socket, [this] { CloseSocket(); });
@@ -511,7 +520,8 @@ Status HixlCSClient::ExchangeEndpointAndCreateChannel(uint32_t timeout_ms) {
       ProtocolToString(remote_endpoint_.protocol).c_str(), static_cast<int32_t>(remote_endpoint_.commAddr.type),
       remote_endpoint_.commAddr.id);
   HIXL_CHK_STATUS_RET(ConnMsgHandler::SendMatchEndpointRequest(connection_, remote_endpoint_),
-                      "[HixlClient] SendMatchEndpointRequest failed. connection=%s", connection_->Desc().c_str());
+                      "[HixlClient] SendMatchEndpointRequest failed. connection=%s, timeout=%u ms",
+                      connection_->Desc().c_str(), timeout_ms);
   uint32_t remote_listen_port = 0;
   uint64_t channel_index = 0UL;
   HIXL_CHK_STATUS_RET(ConnMsgHandler::RecvMatchEndpointResponse(connection_, remote_endpoint_handle_,
@@ -540,7 +550,8 @@ Status HixlCSClient::ExchangeEndpointAndCreateChannel(uint32_t timeout_ms) {
                            remote_endpoint_handle_};
   channel_desc.hixl_server_port = server_port_;
   HIXL_CHK_STATUS_RET(client_channel_->Connect(channel_desc, timeout_ms, connection_),
-                      "[HixlClient] channel Connect failed. Dst[id:0x%x]", remote_endpoint_.commAddr.id);
+                      "[HixlClient] channel Connect failed. Dst[id:0x%x], timeout=%u ms", remote_endpoint_.commAddr.id,
+                      timeout_ms);
   HIXL_LOGI("[HixlClient] Connect: remote endpoint handle = %" PRIu64, remote_endpoint_handle_);
   HIXL_LOGI("[HixlClient] Channel Ready. channel_handle=%" PRIu64, client_channel_->GetHandle());
   return SUCCESS;
@@ -571,7 +582,7 @@ Status HixlCSClient::InitRdmaRetryConfig() {
 
   if (global_config_.RoceTimeout().has_value()) {
     retry_interval_ = *global_config_.RoceTimeout();
-    HIXL_LOGI("[HixlClient] use roce_config.timeout=%u", retry_interval_);
+    HIXL_LOGI("[HixlClient] use roce_config.timeout=%u ms", retry_interval_);
   } else {
     uint32_t env_retry_interval = UINT32_MAX;
     bool has_env_retry_interval = false;
@@ -581,12 +592,12 @@ Status HixlCSClient::InitRdmaRetryConfig() {
       const auto &caps = local_endpoint_->Capabilities();
       HIXL_CHK_BOOL_RET_STATUS(
           env_retry_interval >= caps.min_retry_interval && env_retry_interval <= caps.max_retry_interval, PARAM_INVALID,
-          "[HixlClient] HCCL_RDMA_TIMEOUT=%u is invalid, valid range=[%u, %u]", env_retry_interval,
+          "[HixlClient] HCCL_RDMA_TIMEOUT=%u ms is invalid, valid range=[%u, %u] ms", env_retry_interval,
           caps.min_retry_interval, caps.max_retry_interval);
       retry_interval_ = env_retry_interval;
-      HIXL_LOGI("[HixlClient] use HCCL_RDMA_TIMEOUT=%u", retry_interval_);
+      HIXL_LOGI("[HixlClient] use HCCL_RDMA_TIMEOUT=%u ms", retry_interval_);
     } else {
-      HIXL_LOGI("[HixlClient] use default rdma retry interval=%u", retry_interval_);
+      HIXL_LOGI("[HixlClient] use default rdma retry interval=%u ms", retry_interval_);
     }
   }
   return SUCCESS;
@@ -616,8 +627,9 @@ Status HixlCSClient::GetRemoteMemImpl(uint32_t timeout_ms, CommMem **remote_mem_
   HIXL_CHK_BOOL_RET_STATUS(connection_ != nullptr, FAILED,
                            "[HixlClient] Cannot get remote memory: control connection is missing");
   HIXL_CHK_STATUS_RET(MemMsgHandler::SendGetRemoteMemRequest(connection_, remote_endpoint_handle_, timeout_ms),
-                      "[HixlClient] SendGetRemoteMemRequest failed. connection=%s, remote_ep_handle=%" PRIu64,
-                      connection_->Desc().c_str(), remote_endpoint_handle_);
+                      "[HixlClient] SendGetRemoteMemRequest failed. connection=%s, remote_ep_handle=%" PRIu64
+                      ", timeout=%u ms",
+                      connection_->Desc().c_str(), remote_endpoint_handle_, timeout_ms);
   std::vector<HixlMemDesc> mem_descs;
   HIXL_CHK_STATUS_RET(MemMsgHandler::RecvGetRemoteMemResponse(connection_, mem_descs, timeout_ms),
                       "[HixlClient] RecvGetRemoteMemResponse failed. connection=%s, timeout=%u ms",
@@ -777,9 +789,10 @@ static Status FillImportDesc(const nlohmann::json &mem, const nlohmann::json &re
                            "[HixlClient] ImportRemoteMem: invalid desc encoding, mem addr:%p.", desc.mem.addr);
   desc.export_len = static_cast<uint32_t>(bytes.size());
   desc.export_desc = std::malloc(desc.export_len);
-  HIXL_CHK_BOOL_RET_STATUS(desc.export_desc != nullptr, FAILED, "[HixlClient] ImportRemoteMem: out of memory");
+  HIXL_CHK_BOOL_RET_STATUS(desc.export_desc != nullptr, FAILED,
+                           "[HixlClient] ImportRemoteMem: out of memory, size=%u bytes", desc.export_len);
   HIXL_CHK_BOOL_RET_STATUS(memcpy_s(desc.export_desc, desc.export_len, bytes.data(), bytes.size()) == EOK, FAILED,
-                           "[HixlClient] ImportRemoteMem: copy desc failed");
+                           "[HixlClient] ImportRemoteMem: copy desc failed, size=%zu bytes", bytes.size());
   return SUCCESS;
 }
 

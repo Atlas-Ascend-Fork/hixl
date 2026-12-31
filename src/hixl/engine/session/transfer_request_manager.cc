@@ -56,7 +56,8 @@ Status TransferRequestManager::AllocateId(TransferReq &req) {
       return SUCCESS;
     }
   }
-  HIXL_LOGE(RESOURCE_EXHAUSTED, "Transfer request ID space is exhausted");
+  HIXL_LOGE(RESOURCE_EXHAUSTED, "Transfer request ID space is exhausted, max_id:0x%zx",
+            static_cast<size_t>(std::numeric_limits<uintptr_t>::max()));
   return RESOURCE_EXHAUSTED;
 }
 
@@ -73,7 +74,7 @@ TransferRequestManager::Reservation TransferRequestManager::Reserve(TransferReq 
     req = id;
     return Reservation(this, id, &it->second);
   } catch (const std::bad_alloc &) {
-    HIXL_LOGE(RESOURCE_EXHAUSTED, "Failed to allocate transfer request record");
+    HIXL_LOGE(RESOURCE_EXHAUSTED, "Failed to allocate transfer request record, out of memory");
     return Reservation();
   }
 }

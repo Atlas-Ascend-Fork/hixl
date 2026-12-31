@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cinttypes>
 #include <cstdlib>
 #include <thread>
 
@@ -39,7 +40,7 @@ HcommHostChannel::~HcommHostChannel() {
 }
 
 Status HcommHostChannel::Initialize(const ChannelContext &ctx) {
-  HIXL_CHK_STATUS_RET(HcommChannel::Initialize(ctx), "[Channel] base Initialize failed");
+  HIXL_CHK_STATUS_RET(HcommChannel::Initialize(ctx), "[Channel] Base Initialize failed");
   return InitFlagQueue();
 }
 
@@ -91,7 +92,9 @@ Status HcommHostChannel::InitFlagQueue() noexcept {
   mem.size = kFlagQueueSize * sizeof(uint64_t);
   MemHandle flag_handle = nullptr;
   HIXL_CHK_STATUS_RET(RegMem(kBuiltinHostTransFlagName, &mem, &flag_handle),
-                      "Failed to reg HOST trans finished flag, mem.addr: %p, mem.size: %lu.", mem.addr, mem.size);
+                      "[HcommHostChannel] Failed to register HOST transfer completion flag, mem_addr=%p, "
+                      "mem_size=%" PRIu64 " bytes",
+                      mem.addr, mem.size);
   flag_queue_ = flag_queue;
   flag_mem_handle_ = flag_handle;
   available_indices_.resize(kFlagQueueSize);
@@ -121,7 +124,7 @@ void HcommHostChannel::ReleaseFlagIndex(int32_t flag_index) {
 }
 
 Status HcommHostChannel::ReleaseCompleteHandle(CompleteHandleInfo *query_handle) {
-  HIXL_CHECK_NOTNULL(query_handle);
+  HIXL_CHECK_NOTNULL(query_handle, "[HcommHostChannel] query_handle is null");
   if (top_index_ < live_handles_.size()) {
     ReleaseFlagIndex(query_handle->flag_index);
     live_handles_[query_handle->flag_index] = nullptr;
@@ -136,6 +139,7 @@ Status HcommHostChannel::TransferWithRetry(bool is_get, uint64_t channel_handle,
 
   auto start_time = std::chrono::steady_clock::now();
   int32_t hccl_ret = HCCL_SUCCESS;
+  bool retry_logged = false;
 
   while (true) {
     if (is_get) {
@@ -150,8 +154,8 @@ Status HcommHostChannel::TransferWithRetry(bool is_get, uint64_t channel_handle,
 
     if (hccl_ret != HCCL_E_AGAIN) {
       HIXL_CHK_HCCL_RET(static_cast<HcclResult>(hccl_ret),
-                        "[HcommHostChannel] Transfer failed, is_get:%d, channel_handle:%lu, dst_addr:%p, src_addr:%p, "
-                        "mem_len:%lu bytes",
+                        "[HcommHostChannel] Transfer failed, is_get:%d, channel_handle:%" PRIu64
+                        ", dst_addr:%p, src_addr:%p, mem_len:%" PRIu64 " bytes",
                         static_cast<int32_t>(is_get), channel_handle, dst_buf, src_buf, len);
     }
 
@@ -159,18 +163,23 @@ Status HcommHostChannel::TransferWithRetry(bool is_get, uint64_t channel_handle,
     auto current_time = std::chrono::steady_clock::now();
     auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(current_time - start_time).count();
     HIXL_CHK_BOOL_RET_STATUS(elapsed_ms < kRetryTimeoutMs, TIMEOUT,
-                             "[HcommHostChannel] Transfer timed out, elapsed:%ld ms, is_get:%d, channel_handle:%lu, "
-                             "dst_addr:%p, src_addr:%p, mem_len:%lu bytes, hccl_ret:%d",
-                             elapsed_ms, is_get, channel_handle, dst_buf, src_buf, len, hccl_ret);
+                             "[HcommHostChannel] Transfer timed out, elapsed:%ld ms, timeout:%ld ms, is_get:%d, "
+                             "channel_handle:%" PRIu64 ", dst_addr:%p, src_addr:%p, mem_len:%" PRIu64
+                             " bytes, hccl_ret:%d",
+                             elapsed_ms, kRetryTimeoutMs, is_get, channel_handle, dst_buf, src_buf, len, hccl_ret);
 
-    HIXL_LOGW(
-        "[HcommHostChannel] Transfer ret=%d, retrying. elapsed_ms=%ld, dst_addr=%p, src_addr=%p, len=%lu, is_get=%d.",
-        hccl_ret, elapsed_ms, dst_buf, src_buf, len, is_get);
+    if (!retry_logged) {
+      HIXL_LOGW("[HcommHostChannel] Transfer ret=%d, retrying. elapsed_ms=%ld, dst_addr=%p, src_addr=%p, len=%" PRIu64
+                " bytes, is_get=%d.",
+                hccl_ret, elapsed_ms, dst_buf, src_buf, len, is_get);
+      retry_logged = true;
+    }
 
     // 执行 Fence 后重试，执行Fence后通常极少会出现再次重试的问题
     HIXL_CHK_HCCL_RET(
         static_cast<HcclResult>(HcommProxy::ChannelFenceOnThread(static_cast<ThreadHandle>(0), channel_handle)),
-        "[HcommHostChannel] channel_handle:%lu", channel_handle);
+        "[HcommHostChannel] ChannelFenceOnThread failed, channel_handle:%" PRIu64 ", is_get:%d", channel_handle,
+        static_cast<int32_t>(is_get));
   }
 }
 
@@ -179,26 +188,29 @@ Status HcommHostChannel::BatchTransferTask(bool is_get, uint32_t list_num, const
     void *dst = is_get ? desc_list[i].local_buf : desc_list[i].remote_buf;
     const void *src = is_get ? desc_list[i].remote_buf : desc_list[i].local_buf;
     HIXL_CHK_STATUS_RET(TransferWithRetry(is_get, GetHandle(), dst, src, desc_list[i].len),
-                        "[HcommHostChannel] TransferWithRetry failed, is_get:%d, channel_handle:%lu, size:%lu bytes",
+                        "[HcommHostChannel] TransferWithRetry failed, is_get:%d, channel_handle:%" PRIu64
+                        ", size:%" PRIu64 " bytes",
                         static_cast<int32_t>(is_get), GetHandle(), desc_list[i].len);
   }
   HIXL_CHK_HCCL_RET(
       static_cast<HcclResult>(HcommProxy::ChannelFenceOnThread(static_cast<ThreadHandle>(0), GetHandle())),
-      "[HcommHostChannel] channel_handle:%lu", GetHandle());
+      "[HcommHostChannel] ChannelFenceOnThread failed after batch transfer, channel_handle:%" PRIu64, GetHandle());
   return SUCCESS;
 }
 
 Status HcommHostChannel::DoBatchTransferAsync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                               void **query_handle) {
-  HIXL_CHK_BOOL_RET_STATUS(list_num > 0U, PARAM_INVALID, "[HcommHostChannel] list_num must be > 0");
+  HIXL_CHK_BOOL_RET_STATUS(list_num > 0U, PARAM_INVALID, "[HcommHostChannel] list_num must be > 0, list_num=%u",
+                           list_num);
   HIXL_CHK_BOOL_RET_STATUS(remote_trans_flag_.addr != nullptr, PARAM_INVALID,
                            "[HcommHostChannel] builtin trans flag is not set, call GetRemoteMem before transfer");
   int32_t flag_index = AcquireFlagIndex();
   if (flag_index == -1) {
     HIXL_EVENT(
-        "There are a large number of transfer tasks with no query results, making it impossible to create new "
-        "transfer tasks. Please first call HixlCSClientQueryCompleteStatus to check whether the transfer tasks "
-        "that have been created are completed, and then create new transfer tasks.");
+        "flag queue exhausted, in_flight_task_count:%zu, capacity:%zu, no free flag index for new transfer task. "
+        "Please first call HixlCSClientQueryCompleteStatus to check whether the transfer tasks that have been "
+        "created are completed, and then create new transfer tasks.",
+        kFlagQueueSize - top_index_, kFlagQueueSize);
     return RESOURCE_EXHAUSTED;
   }
   // 使用 scope_guard 自动管理 flag 资源的释放
@@ -212,13 +224,15 @@ Status HcommHostChannel::DoBatchTransferAsync(bool is_get, const HixlOneSideOpDe
     uint32_t chunk_offset = chunk_idx * batch_size;
     uint32_t chunk_size = std::min(batch_size, list_num - chunk_offset);
     HIXL_CHK_STATUS_RET(BatchTransferTask(is_get, chunk_size, desc_list + chunk_offset),
-                        "[HcommHostChannel] BatchTransferTask failed for chunk %u/%u", chunk_idx, num_chunks);
+                        "[HcommHostChannel] BatchTransferTask failed, chunk_idx=%u, num_chunks=%u, is_get=%d, "
+                        "list_num=%u",
+                        chunk_idx, num_chunks, static_cast<int32_t>(is_get), list_num);
   }
   uint64_t *flag_addr = &flag_queue_[flag_index];
-  HIXL_CHK_STATUS_RET(
-      TransferWithRetry(true, GetHandle(), flag_addr, remote_trans_flag_.addr, kFlagSizeBytes),
-      "[HcommHostChannel] Transfer completion flag failed, channel_handle:%lu, dst_addr:%p, src_addr:%p, size:%u bytes",
-      GetHandle(), flag_addr, remote_trans_flag_.addr, kFlagSizeBytes);
+  HIXL_CHK_STATUS_RET(TransferWithRetry(true, GetHandle(), flag_addr, remote_trans_flag_.addr, kFlagSizeBytes),
+                      "[HcommHostChannel] Transfer completion flag failed, channel_handle:%" PRIu64
+                      ", dst_addr:%p, src_addr:%p, size:%u bytes",
+                      GetHandle(), flag_addr, remote_trans_flag_.addr, kFlagSizeBytes);
   query_mem_handle->magic = kRoceCompleteMagic;
   query_mem_handle->flag_index = flag_index;
   query_mem_handle->flag_address = flag_addr;
@@ -232,15 +246,20 @@ Status HcommHostChannel::DoBatchTransferAsync(bool is_get, const HixlOneSideOpDe
 
 Status HcommHostChannel::DoBatchTransferSync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                              uint32_t timeout_ms) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  const auto start = std::chrono::steady_clock::now();
+  const auto deadline = start + std::chrono::milliseconds(timeout_ms);
   void *raw_handle = nullptr;
   HIXL_CHK_STATUS_RET(DoBatchTransferAsync(is_get, desc_list, list_num, &raw_handle),
-                      "[HcommHostChannel] DoBatchTransferAsync failed");
-  HIXL_CHECK_NOTNULL(raw_handle);
+                      "[HcommHostChannel] DoBatchTransferAsync failed, is_get=%d, list_num=%u",
+                      static_cast<int32_t>(is_get), list_num);
+  HIXL_CHECK_NOTNULL(raw_handle, "[HcommHostChannel] DoBatchTransferAsync returned null raw_handle");
   while (true) {
     if (std::chrono::steady_clock::now() >= deadline) {
+      const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
       (void)ReleaseCompleteHandle(static_cast<CompleteHandleInfo *>(raw_handle));
-      HIXL_LOGE(TIMEOUT, "[HcommHostChannel] BatchTransferHostSync timeout after %u ms", timeout_ms);
+      HIXL_LOGE(TIMEOUT, "[HcommHostChannel] BatchTransferHostSync timed out, elapsed=%ld ms, timeout=%u ms",
+                elapsed_ms, timeout_ms);
       return TIMEOUT;
     }
     HixlCompleteStatus st = HixlCompleteStatus::HIXL_COMPLETE_STATUS_WAITING;
@@ -260,32 +279,32 @@ Status HcommHostChannel::CheckStatusHost(CompleteHandleInfo &query_handle, HixlC
   // 检验query_handle中的序号是否合规
   if (query_handle.flag_index < 0 || query_handle.flag_index >= static_cast<int32_t>(kFlagQueueSize)) {
     HIXL_LOGE(PARAM_INVALID,
-              "The value of query_handle->flag_index is outside the valid verification range; please check the "
-              "query_handle. query_handle->flag_index:%d",
-              query_handle.flag_index);
+              "[HcommHostChannel] query_handle->flag_index is out of range, flag_index=%d, valid_range=[0, %zu)",
+              query_handle.flag_index, kFlagQueueSize);
     return PARAM_INVALID;
   }
   // 通过读取query_handle中地址的值，来判断任务的完成状态
-  HIXL_CHECK_NOTNULL(query_handle.flag_address);
+  HIXL_CHECK_NOTNULL(query_handle.flag_address, "[HcommHostChannel] query_handle.flag_address is null");
   volatile uint64_t *flag_ptr = query_handle.flag_address;
   const uint64_t flag_val = *flag_ptr;
   // 查到flag变成1之后，就把其重置为0，之后告知用户读写任务已经完成。
   if (flag_val == kFlagDoneValue) {
     status = HixlCompleteStatus::HIXL_COMPLETE_STATUS_COMPLETED;
-    HIXL_LOGI("The current transmission task has been completed.");
+    HIXL_LOGD("[HcommHostChannel] Transfer task completed, flag_index=%d", query_handle.flag_index);
     return ReleaseCompleteHandle(&query_handle);  // 释放内存并回收索引
   }
   status = HixlCompleteStatus::HIXL_COMPLETE_STATUS_WAITING;
-  HIXL_LOGI("The current transmission task has not been completed.");
+  HIXL_LOGD("[HcommHostChannel] Transfer task not completed, flag_index=%d", query_handle.flag_index);
   return SUCCESS;
 }
 
 Status HcommHostChannel::QueryCompleteStatus(void *complete_handle, HixlCompleteStatus *status) {
-  HIXL_CHECK_NOTNULL(complete_handle);
-  HIXL_CHECK_NOTNULL(status);
+  HIXL_CHECK_NOTNULL(complete_handle, "[HcommHostChannel] complete_handle is null");
+  HIXL_CHECK_NOTNULL(status, "[HcommHostChannel] status is null");
   auto *handle = static_cast<CompleteHandleInfo *>(complete_handle);
   HIXL_CHK_BOOL_RET_STATUS(handle->magic == kRoceCompleteMagic, PARAM_INVALID,
-                           "[HcommHostChannel] CheckStatus bad magic=0x%X", handle->magic);
+                           "[HcommHostChannel] QueryCompleteStatus bad magic=0x%X, expect=0x%X", handle->magic,
+                           kRoceCompleteMagic);
   return CheckStatusHost(*handle, *status);
 }
 

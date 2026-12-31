@@ -182,7 +182,8 @@ Status HixlCSServer::RegisterHostTransFinishedFlag(const std::vector<EndpointPtr
   // Register host mem addr need aligned by page size.
   int ret = posix_memalign(&host_flag, align_size, sizeof(int64_t));
   HIXL_CHK_BOOL_RET_STATUS(ret == 0 && host_flag != nullptr, FAILED,
-                           "HOST trans finished flag posix_memalign failed, ret:%d, page_size=%zu, alloc size=%zu.",
+                           "HOST trans finished flag posix_memalign failed, ret:%d, page_size=%zu bytes, "
+                           "alloc size=%zu bytes.",
                            ret, align_size, sizeof(int64_t));
   // Initialize rollback finalizes endpoints before freeing their registered flag memory.
   host_trans_flag_ = host_flag;
@@ -234,10 +235,12 @@ Status HixlCSServer::RegisterDeviceFlagMemory(const std::vector<EndpointPtr> &en
   void *dev_flag = nullptr;
   HIXL_CHK_ACL_RET(
       aclrtMalloc(&dev_flag, sizeof(int64_t),
-                  static_cast<aclrtMemMallocPolicy>(ACL_MEM_TYPE_HIGH_BAND_WIDTH | ACL_MEM_MALLOC_HUGE_ONLY)));
+                  static_cast<aclrtMemMallocPolicy>(ACL_MEM_TYPE_HIGH_BAND_WIDTH | ACL_MEM_MALLOC_HUGE_ONLY)),
+      "Failed to allocate device trans flag memory, size:%zu bytes", sizeof(int64_t));
   HIXL_DISMISSABLE_GUARD(dev_flag_guard, ([&dev_flag]() { FreeDeviceMem(dev_flag); }));
   const int64_t val = 1;
-  HIXL_CHK_ACL_RET(aclrtMemcpy(dev_flag, sizeof(int64_t), &val, sizeof(int64_t), ACL_MEMCPY_HOST_TO_DEVICE));
+  HIXL_CHK_ACL_RET(aclrtMemcpy(dev_flag, sizeof(int64_t), &val, sizeof(int64_t), ACL_MEMCPY_HOST_TO_DEVICE),
+                   "Failed to copy device trans flag value, size:%zu bytes", sizeof(int64_t));
   CommMem mem{};
   mem.type = COMM_MEM_TYPE_DEVICE;
   mem.addr = dev_flag;
@@ -266,7 +269,8 @@ HixlCSServer::HixlCSServer(const char *ip, uint32_t port, const GlobalConfig &gl
 
 Status HixlCSServer::Initialize(const EndpointDesc *endpoint_list, uint32_t list_num) {
   HIXL_CHECK_NOTNULL(endpoint_list);
-  HIXL_CHK_BOOL_RET_STATUS(list_num > 0, PARAM_INVALID, "endpoint list num:%u is invalid, must > 0", list_num);
+  HIXL_CHK_BOOL_RET_STATUS(list_num > 0, PARAM_INVALID, "endpoint list num:%u is invalid, must be greater than 0",
+                           list_num);
   finalizing_.store(false, std::memory_order_release);
   if (TlsManager::GetInstance().IsInitialized()) {
     (void)TlsManager::GetInstance().GetTlsEnabled(tls_enabled_);
@@ -342,8 +346,9 @@ Status HixlCSServer::HandleDestroyChannelTask(const CtrlMsgPluginPtr &connection
   }
   const Status close_ret = connection->Close();
   const Status destroy_ret = DestroyChannel(connection, msg, msg_len);
-  HIXL_CHK_STATUS_RET(close_ret, "Failed to close disconnected client");
-  HIXL_CHK_STATUS_RET(destroy_ret, "Failed to destroy disconnected client channel");
+  HIXL_CHK_STATUS_RET(close_ret, "Failed to close disconnected client, connection:%s", connection->Desc().c_str());
+  HIXL_CHK_STATUS_RET(destroy_ret, "Failed to destroy disconnected client channel, connection:%s",
+                      connection->Desc().c_str());
   std::lock_guard<std::mutex> lock(client_mutex_);
   disconnected_clients_.erase(connection);
   return SUCCESS;
@@ -393,7 +398,7 @@ void HixlCSServer::FreeDeviceMem(void *&ptr) {
   }
   auto rt_ret = aclrtFree(ptr);
   if (rt_ret != ACL_SUCCESS) {
-    HIXL_LOGE(FAILED, "Failed to free device memory, ret:%d", rt_ret);
+    HIXL_LOGW("Failed to free device memory, ptr:%p, ret:%d", ptr, static_cast<int32_t>(rt_ret));
   }
   ptr = nullptr;
 }
@@ -451,7 +456,7 @@ Status HixlCSServer::Finalize() {
 Status HixlCSServer::RegisterMem(const char *mem_tag, const CommMem *mem, MemHandle *mem_handle) {
   auto ctx_guard = GetContextGuard();
   (void)ctx_guard;
-  HIXL_EVENT("[HixlServer] register mem start, addr:%p, size:%lu bytes, type:%d", mem->addr, mem->size,
+  HIXL_EVENT("[HixlServer] register mem start, addr:%p, size:%" PRIu64 " bytes, type:%d", mem->addr, mem->size,
              static_cast<int32_t>(mem->type));
   auto all_handles = endpoint_store_.GetAllEndpointHandles();
   HIXL_CHK_BOOL_RET_STATUS(all_handles.size() > 0, PARAM_INVALID, "no endpoint is available");
@@ -461,8 +466,10 @@ Status HixlCSServer::RegisterMem(const char *mem_tag, const CommMem *mem, MemHan
     HIXL_CHECK_NOTNULL(endpoint);
     has_ub_endpoint = has_ub_endpoint || IsUbEndpoint(endpoint->GetEndpoint().protocol);
   }
-  HIXL_CHK_BOOL_RET_STATUS(!has_ub_endpoint || IsValidMemType(mem->type), PARAM_INVALID, "invalid mem type:%d",
-                           static_cast<int32_t>(mem->type));
+  HIXL_CHK_BOOL_RET_STATUS(!has_ub_endpoint || IsValidMemType(mem->type), PARAM_INVALID,
+                           "invalid mem type:%d, valid types are HOST(%d) or DEVICE(%d)",
+                           static_cast<int32_t>(mem->type), static_cast<int32_t>(COMM_MEM_TYPE_HOST),
+                           static_cast<int32_t>(COMM_MEM_TYPE_DEVICE));
 
   std::vector<EndpointMemInfo> ep_mem_infos;
   HIXL_DISMISSABLE_GUARD(rollback_guard,
@@ -474,17 +481,21 @@ Status HixlCSServer::RegisterMem(const char *mem_tag, const CommMem *mem, MemHan
       continue;
     }
     MemHandle ep_mem_handle = nullptr;
-    HIXL_CHK_STATUS_RET(endpoint->RegisterMem(mem_tag, *mem, ep_mem_handle), "Failed to register mem.");
+    HIXL_CHK_STATUS_RET(endpoint->RegisterMem(mem_tag, *mem, ep_mem_handle),
+                        "Failed to register mem, addr:%p, size:%" PRIu64 " bytes, type:%d", mem->addr, mem->size,
+                        static_cast<int32_t>(mem->type));
     EndpointMemInfo ep_mem_info{};
     ep_mem_info.endpoint_handle = handle;
     ep_mem_info.mem_handle = ep_mem_handle;
     ep_mem_infos.emplace_back(ep_mem_info);
   }
-  HIXL_CHK_BOOL_RET_STATUS(!ep_mem_infos.empty(), PARAM_INVALID, "no endpoint matches mem type:%d for register mem",
-                           static_cast<int32_t>(mem->type));
+  HIXL_CHK_BOOL_RET_STATUS(!ep_mem_infos.empty(), PARAM_INVALID,
+                           "no endpoint matches mem type:%d for register mem, valid types are HOST(%d) or DEVICE(%d)",
+                           static_cast<int32_t>(mem->type), static_cast<int32_t>(COMM_MEM_TYPE_HOST),
+                           static_cast<int32_t>(COMM_MEM_TYPE_DEVICE));
   *mem_handle = ep_mem_infos[0].mem_handle;
-  HIXL_EVENT("[HixlServer] register mem success, addr:%p, size:%lu bytes, type:%d, handle:%p", mem->addr, mem->size,
-             static_cast<int32_t>(mem->type), *mem_handle);
+  HIXL_EVENT("[HixlServer] register mem success, addr:%p, size:%" PRIu64 " bytes, type:%d, handle:%p", mem->addr,
+             mem->size, static_cast<int32_t>(mem->type), *mem_handle);
   HIXL_DISMISS_GUARD(rollback_guard);
   std::lock_guard<std::mutex> lock(reg_mutex_);
   reg_mems_[ep_mem_infos[0].mem_handle] = std::move(ep_mem_infos);
@@ -527,7 +538,9 @@ Status HixlCSServer::SendCreateChannelStatusMsg(const CtrlMsgPluginPtr &connecti
   rc = memcpy_s(frame + offset, kFrameSize - offset, &resp, sizeof(resp));
   HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "Call api:memcpy_s failed for CreateChannelResp, ret=%d, size=%zu bytes",
                            static_cast<int32_t>(rc), sizeof(resp));
-  HIXL_CHK_STATUS_RET(connection->Send(frame, static_cast<uint64_t>(kFrameSize)));
+  HIXL_CHK_STATUS_RET(connection->Send(frame, static_cast<uint64_t>(kFrameSize)),
+                      "Failed to send create channel status msg, connection:%s, size:%zu bytes",
+                      connection->Desc().c_str(), kFrameSize);
   return SUCCESS;
 }
 
@@ -538,7 +551,8 @@ Status HixlCSServer::SendCreateChannelResp(const CtrlMsgPluginPtr &connection, c
 Status HixlCSServer::SendChannelHandshakeResp(const CtrlMsgPluginPtr &connection, Status result, bool done,
                                               const std::vector<uint8_t> &payload) {
   HIXL_CHK_BOOL_RET_STATUS(payload.size() <= kMaxChannelHandshakePayloadBytes, PARAM_INVALID,
-                           "ChannelHandshakeResp payload too large, size=%zu", payload.size());
+                           "ChannelHandshakeResp payload too large, size=%zu bytes, limit=%u bytes", payload.size(),
+                           kMaxChannelHandshakePayloadBytes);
   ChannelHandshakeHeader handshake_hdr{};
   handshake_hdr.result = result;
   handshake_hdr.done = done ? 1U : 0U;
@@ -550,22 +564,26 @@ Status HixlCSServer::SendChannelHandshakeResp(const CtrlMsgPluginPtr &connection
   const size_t total_size = sizeof(header) + sizeof(msg_type) + sizeof(handshake_hdr) + payload.size();
   std::vector<uint8_t> frame(total_size);
   size_t offset = 0U;
-  HIXL_CHK_BOOL_RET_STATUS(memcpy_s(frame.data() + offset, total_size - offset, &header, sizeof(header)) == EOK, FAILED,
-                           "memcpy_s CtrlMsgHeader failed");
+  errno_t rc = memcpy_s(frame.data() + offset, total_size - offset, &header, sizeof(header));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "memcpy_s CtrlMsgHeader failed, rc:%d, size:%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(header));
   offset += sizeof(header);
-  HIXL_CHK_BOOL_RET_STATUS(memcpy_s(frame.data() + offset, total_size - offset, &msg_type, sizeof(msg_type)) == EOK,
-                           FAILED, "memcpy_s CtrlMsgType failed");
+  rc = memcpy_s(frame.data() + offset, total_size - offset, &msg_type, sizeof(msg_type));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "memcpy_s CtrlMsgType failed, rc:%d, size:%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(msg_type));
   offset += sizeof(msg_type);
-  HIXL_CHK_BOOL_RET_STATUS(
-      memcpy_s(frame.data() + offset, total_size - offset, &handshake_hdr, sizeof(handshake_hdr)) == EOK, FAILED,
-      "memcpy_s ChannelHandshakeHeader failed");
+  rc = memcpy_s(frame.data() + offset, total_size - offset, &handshake_hdr, sizeof(handshake_hdr));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "memcpy_s ChannelHandshakeHeader failed, rc:%d, size:%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(handshake_hdr));
   offset += sizeof(handshake_hdr);
   if (!payload.empty()) {
-    HIXL_CHK_BOOL_RET_STATUS(
-        memcpy_s(frame.data() + offset, total_size - offset, payload.data(), payload.size()) == EOK, FAILED,
-        "memcpy_s ChannelHandshakeResp payload failed");
+    rc = memcpy_s(frame.data() + offset, total_size - offset, payload.data(), payload.size());
+    HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "memcpy_s ChannelHandshakeResp payload failed, rc:%d, size:%zu bytes",
+                             static_cast<int32_t>(rc), payload.size());
   }
-  HIXL_CHK_STATUS_RET(connection->Send(frame.data(), static_cast<uint64_t>(frame.size())));
+  HIXL_CHK_STATUS_RET(connection->Send(frame.data(), static_cast<uint64_t>(frame.size())),
+                      "Failed to send channel handshake resp, connection:%s, size:%zu bytes",
+                      connection->Desc().c_str(), frame.size());
   return SUCCESS;
 }
 
@@ -574,9 +592,15 @@ Status HixlCSServer::SendMatchEndpointResp(const CtrlMsgPluginPtr &connection, c
   header.magic = kMagicNumber;
   header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + sizeof(MatchEndpointResp));
   CtrlMsgType msg_type = CtrlMsgType::kMatchEndpointResp;
-  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))));
-  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))));
-  HIXL_CHK_STATUS_RET(connection->Send(&resp, static_cast<uint64_t>(sizeof(resp))));
+  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))),
+                      "Failed to send match endpoint resp header, connection:%s, size:%zu bytes",
+                      connection->Desc().c_str(), sizeof(header));
+  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))),
+                      "Failed to send match endpoint resp type, connection:%s, size:%zu bytes",
+                      connection->Desc().c_str(), sizeof(msg_type));
+  HIXL_CHK_STATUS_RET(connection->Send(&resp, static_cast<uint64_t>(sizeof(resp))),
+                      "Failed to send match endpoint resp body, connection:%s, size:%zu bytes",
+                      connection->Desc().c_str(), sizeof(resp));
   return SUCCESS;
 }
 
@@ -584,11 +608,14 @@ Status HixlCSServer::MatchEndpointMsg(const CtrlMsgPluginPtr &connection, const 
   HIXL_DISMISSABLE_GUARD(failed, ([connection, this]() {
                            MatchEndpointResp resp{};
                            resp.result = FAILED;
-                           HIXL_CHK_STATUS(SendMatchEndpointResp(connection, resp));
+                           HIXL_CHK_STATUS(SendMatchEndpointResp(connection, resp),
+                                           "Failed to send match endpoint error resp, connection:%s",
+                                           connection->Desc().c_str());
                          }));
   HIXL_CHECK_NOTNULL(msg);
   HIXL_CHK_BOOL_RET_STATUS(msg_len == sizeof(MatchEndpointReq), PARAM_INVALID,
-                           "invalid msg len:%lu of match endpoint, must = %zu", msg_len, sizeof(MatchEndpointReq));
+                           "invalid msg len:%" PRIu64 " bytes of match endpoint, expected:%zu bytes", msg_len,
+                           sizeof(MatchEndpointReq));
   const auto &req = *reinterpret_cast<const MatchEndpointReq *>(msg);
   EndpointHandle handle = nullptr;
   auto ep = endpoint_store_.MatchEndpoint(req.dst, handle);
@@ -642,10 +669,11 @@ Status HixlCSServer::PrepareChannelCreation(const CtrlMsgPluginPtr &connection, 
                                             PairPermitContext &ctx) {
   HIXL_CHECK_NOTNULL(msg);
   HIXL_CHK_BOOL_RET_STATUS(msg_len == sizeof(CreateChannelReq), PARAM_INVALID,
-                           "invalid msg len:%lu of create channel, must = %zu", msg_len, sizeof(CreateChannelReq));
+                           "invalid msg len:%" PRIu64 " bytes of create channel, expected:%zu bytes", msg_len,
+                           sizeof(CreateChannelReq));
   const auto &req = *reinterpret_cast<const CreateChannelReq *>(msg);
   HIXL_CHK_BOOL_RET_STATUS(req.qos == kQosUnset || req.qos <= kQosMax, PARAM_INVALID,
-                           "invalid req qos:%u of create channel, must in range= [%u, %u] or unset", req.qos, kQosMin,
+                           "invalid req qos:%u of create channel, must be in range [%u, %u] or unset", req.qos, kQosMin,
                            kQosMax);
   HIXL_CHK_BOOL_RET_STATUS(req.timeout_ms <= static_cast<uint32_t>(INT32_MAX), PARAM_INVALID,
                            "invalid req timeout_ms:%u of create channel, max supported:%d ms", req.timeout_ms,
@@ -674,9 +702,9 @@ Status HixlCSServer::PrepareChannelCreation(const CtrlMsgPluginPtr &connection, 
         connection->Desc().c_str());
     if (uses_handshake) {
       HIXL_CHK_BOOL_RET_STATUS(channel_handshake_deadlines_.size() < kMaxPendingHandshakes, RESOURCE_EXHAUSTED,
-                               "Pending channel handshake limit reached, limit:%zu, connection:%s. Check: 1) number of "
-                               "concurrent connections to this server.",
-                               kMaxPendingHandshakes, connection->Desc().c_str());
+                               "Pending channel handshake limit reached, current:%zu, limit:%zu, connection:%s. "
+                               "Check: 1) number of concurrent connections to this server.",
+                               channel_handshake_deadlines_.size(), kMaxPendingHandshakes, connection->Desc().c_str());
       channel_handshake_deadlines_[connection] =
           std::chrono::steady_clock::now() + std::chrono::seconds(kChannelHandshakeTimeoutSec);
       pending_channel_handshakes_.store(channel_handshake_deadlines_.size(), std::memory_order_release);
@@ -832,7 +860,8 @@ Status HixlCSServer::CreateChannelAfterPrepare(PairPermitContext &ctx, Status &f
   HIXL_DISMISS_GUARD(reserve_guard);
   suppress_resp = true;
   HIXL_CHK_STATUS_RET(SendCreateChannelResp(ctx.connection, CreateChannelResp{SUCCESS}),
-                      "Failed to send create channel resp");
+                      "Failed to send create channel resp, connection=%s, channel_index=%" PRIu64,
+                      ctx.connection->Desc().c_str(), ctx.channel_desc.channel_index);
   HIXL_LOGI("CreateChannel success, channel_index=%" PRIu64, ctx.channel_desc.channel_index);
   return SUCCESS;
 }
@@ -843,7 +872,10 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
   HIXL_DISMISSABLE_GUARD(failed, ([connection, this, &fail_status]() {
                            HIXL_LOGW("CreateChannel failed, send error response, connection=%s, fail_status=%u",
                                      connection->Desc().c_str(), static_cast<uint32_t>(fail_status));
-                           HIXL_CHK_STATUS(SendCreateChannelResp(connection, CreateChannelResp{fail_status}));
+                           HIXL_CHK_STATUS(SendCreateChannelResp(connection, CreateChannelResp{fail_status}),
+                                           "Failed to send create channel error resp, connection=%s, "
+                                           "fail_status=%u",
+                                           connection->Desc().c_str(), static_cast<uint32_t>(fail_status));
                          }));
   PairPermitContext ctx{connection, nullptr, {}, 0U};
   const Status prep_ret = PrepareChannelCreation(connection, msg, msg_len, ctx);
@@ -860,69 +892,14 @@ Status HixlCSServer::CreateChannel(const CtrlMsgPluginPtr &connection, const cha
 }
 
 Status HixlCSServer::HandleChannelHandshake(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {
+  std::vector<uint8_t> in_payload;
   std::vector<uint8_t> out_payload;
   bool done = false;
   bool concurrent_in_flight = false;
-
-  auto run = [this, &connection, msg, msg_len, &out_payload, &done, &concurrent_in_flight]() -> Status {
-    HIXL_CHECK_NOTNULL(msg);
-    HIXL_CHK_BOOL_RET_STATUS(msg_len >= sizeof(ChannelHandshakeHeader), PARAM_INVALID,
-                             "ChannelHandshakeReq too short, msg_len=%" PRIu64, msg_len);
-    ChannelHandshakeHeader hdr{};
-    const errno_t rc = memcpy_s(&hdr, sizeof(hdr), msg, sizeof(hdr));
-    HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "memcpy_s ChannelHandshakeHeader failed, rc=%d",
-                             static_cast<int32_t>(rc));
-    HIXL_CHK_BOOL_RET_STATUS(hdr.payload_len <= kMaxChannelHandshakePayloadBytes &&
-                                 sizeof(ChannelHandshakeHeader) + static_cast<uint64_t>(hdr.payload_len) == msg_len,
-                             PARAM_INVALID, "ChannelHandshakeReq payload_len mismatch, header=%u, msg_len=%" PRIu64,
-                             hdr.payload_len, msg_len);
-    const auto *payload_begin = reinterpret_cast<const uint8_t *>(msg + sizeof(hdr));
-    const std::vector<uint8_t> in_payload(payload_begin, payload_begin + hdr.payload_len);
-
-    EndpointHandle ep_handle = nullptr;
-    ChannelHandle channel_handle = 0UL;
-    {
-      std::lock_guard<std::mutex> lock(chn_mutex_);
-      if (channel_handshakes_in_flight_.count(connection) != 0U) {
-        concurrent_in_flight = true;
-        HIXL_LOGE(ALREADY_CONNECTED, "Control connection already advancing a channel handshake");
-        return ALREADY_CONNECTED;
-      }
-      const auto chn_it = channels_.find(connection);
-      HIXL_CHK_BOOL_RET_STATUS(chn_it != channels_.end(), PARAM_INVALID,
-                               "ChannelHandshakeReq received before CreateChannel");
-      HIXL_CHK_BOOL_RET_STATUS(channel_handshake_deadlines_.count(connection) != 0U, PARAM_INVALID,
-                               "Control connection has no active channel handshake");
-      ep_handle = chn_it->second.endpoint_handle;
-      channel_handle = chn_it->second.channel_handle;
-      channel_handshakes_in_flight_.insert(connection);
-    }
-    ScopeGuard in_flight_guard([this, &connection]() {
-      {
-        std::lock_guard<std::mutex> lock(chn_mutex_);
-        channel_handshakes_in_flight_.erase(connection);
-      }
-      chn_cv_.notify_all();
-    });
-
-    const auto ep = endpoint_store_.GetEndpoint(ep_handle);
-    HIXL_CHK_BOOL_RET_STATUS(ep != nullptr && ep->Capabilities().uses_channel_handshake, PARAM_INVALID,
-                             "ChannelHandshakeReq targets an invalid endpoint");
-    const auto channel = ep->GetChannel(channel_handle);
-    HIXL_CHECK_NOTNULL(channel);
-    auto ctx_guard = GetContextGuard();
-    (void)ctx_guard;
-    HIXL_CHK_STATUS_RET(channel->StepServerHandshake(in_payload, out_payload, done));
-    if (done) {
-      std::lock_guard<std::mutex> lock(chn_mutex_);
-      if (channel_handshake_deadlines_.erase(connection) > 0U) {
-        pending_channel_handshakes_.store(channel_handshake_deadlines_.size(), std::memory_order_release);
-      }
-    }
-    return SUCCESS;
-  };
-
-  const Status result = run();
+  Status result = ParseChannelHandshakePayload(msg, msg_len, in_payload);
+  if (result == SUCCESS) {
+    result = AdvanceChannelHandshake(connection, in_payload, out_payload, done, concurrent_in_flight);
+  }
   if (concurrent_in_flight) {
     // 另一个 worker 正在同连接上推进握手，避免并发 Send 导致帧交错，直接清理连接。
     CleanupClient(connection);
@@ -935,6 +912,76 @@ Status HixlCSServer::HandleChannelHandshake(const CtrlMsgPluginPtr &connection, 
     CleanupClient(connection);
   }
   return sent == SUCCESS ? result : sent;
+}
+
+Status HixlCSServer::ParseChannelHandshakePayload(const char *msg, uint64_t msg_len, std::vector<uint8_t> &in_payload) {
+  HIXL_CHECK_NOTNULL(msg);
+  HIXL_CHK_BOOL_RET_STATUS(msg_len >= sizeof(ChannelHandshakeHeader), PARAM_INVALID,
+                           "ChannelHandshakeReq too short, msg_len=%" PRIu64 " bytes, min=%zu bytes", msg_len,
+                           sizeof(ChannelHandshakeHeader));
+  ChannelHandshakeHeader hdr{};
+  const errno_t rc = memcpy_s(&hdr, sizeof(hdr), msg, sizeof(hdr));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "memcpy_s ChannelHandshakeHeader failed, rc=%d",
+                           static_cast<int32_t>(rc));
+  HIXL_CHK_BOOL_RET_STATUS(hdr.payload_len <= kMaxChannelHandshakePayloadBytes &&
+                               sizeof(ChannelHandshakeHeader) + static_cast<uint64_t>(hdr.payload_len) == msg_len,
+                           PARAM_INVALID,
+                           "ChannelHandshakeReq payload_len invalid, payload_len=%u bytes, msg_len=%" PRIu64
+                           " bytes, max=%u bytes",
+                           hdr.payload_len, msg_len, kMaxChannelHandshakePayloadBytes);
+  const auto *payload_begin = reinterpret_cast<const uint8_t *>(msg + sizeof(hdr));
+  in_payload.assign(payload_begin, payload_begin + hdr.payload_len);
+  return SUCCESS;
+}
+
+Status HixlCSServer::AdvanceChannelHandshake(const CtrlMsgPluginPtr &connection, const std::vector<uint8_t> &in_payload,
+                                             std::vector<uint8_t> &out_payload, bool &done,
+                                             bool &concurrent_in_flight) {
+  EndpointHandle ep_handle = nullptr;
+  ChannelHandle channel_handle = 0UL;
+  {
+    std::lock_guard<std::mutex> lock(chn_mutex_);
+    if (channel_handshakes_in_flight_.count(connection) != 0U) {
+      concurrent_in_flight = true;
+      HIXL_LOGE(ALREADY_CONNECTED, "Control connection already advancing a channel handshake, connection:%s",
+                connection->Desc().c_str());
+      return ALREADY_CONNECTED;
+    }
+    const auto chn_it = channels_.find(connection);
+    HIXL_CHK_BOOL_RET_STATUS(chn_it != channels_.end(), PARAM_INVALID,
+                             "ChannelHandshakeReq received before CreateChannel, connection:%s",
+                             connection->Desc().c_str());
+    HIXL_CHK_BOOL_RET_STATUS(channel_handshake_deadlines_.count(connection) != 0U, PARAM_INVALID,
+                             "Control connection has no active channel handshake, connection:%s",
+                             connection->Desc().c_str());
+    ep_handle = chn_it->second.endpoint_handle;
+    channel_handle = chn_it->second.channel_handle;
+    channel_handshakes_in_flight_.insert(connection);
+  }
+  ScopeGuard in_flight_guard([this, &connection]() {
+    {
+      std::lock_guard<std::mutex> lock(chn_mutex_);
+      channel_handshakes_in_flight_.erase(connection);
+    }
+    chn_cv_.notify_all();
+  });
+  const auto ep = endpoint_store_.GetEndpoint(ep_handle);
+  HIXL_CHK_BOOL_RET_STATUS(ep != nullptr && ep->Capabilities().uses_channel_handshake, PARAM_INVALID,
+                           "ChannelHandshakeReq targets an invalid endpoint, endpoint_handle:%p", ep_handle);
+  const auto channel = ep->GetChannel(channel_handle);
+  HIXL_CHECK_NOTNULL(channel);
+  auto ctx_guard = GetContextGuard();
+  (void)ctx_guard;
+  HIXL_CHK_STATUS_RET(channel->StepServerHandshake(in_payload, out_payload, done),
+                      "Failed to advance server channel handshake, channel_handle=%" PRIu64 ", ep_handle:%p",
+                      channel_handle, ep_handle);
+  if (done) {
+    std::lock_guard<std::mutex> lock(chn_mutex_);
+    if (channel_handshake_deadlines_.erase(connection) > 0U) {
+      pending_channel_handshakes_.store(channel_handshake_deadlines_.size(), std::memory_order_release);
+    }
+  }
+  return SUCCESS;
 }
 
 HixlCSServer::TrackChannelResult HixlCSServer::TrackChannelIfConnected(const CtrlMsgPluginPtr &connection,
@@ -1005,9 +1052,15 @@ Status HixlCSServer::SendRemoteMemResp(const CtrlMsgPluginPtr &connection, const
   HIXL_LOGD("remote mem serialize success, connection:%s, size:%zu bytes", connection->Desc().c_str(), msg_str.size());
   header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + msg_str.size());
   CtrlMsgType msg_type = CtrlMsgType::kGetRemoteMemResp;
-  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))));
-  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))));
-  HIXL_CHK_STATUS_RET(connection->Send(msg_str.c_str(), static_cast<uint64_t>(msg_str.size())));
+  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))),
+                      "Failed to send remote mem resp header, connection:%s, size:%zu bytes",
+                      connection->Desc().c_str(), sizeof(header));
+  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))),
+                      "Failed to send remote mem resp type, connection:%s, size:%zu bytes", connection->Desc().c_str(),
+                      sizeof(msg_type));
+  HIXL_CHK_STATUS_RET(connection->Send(msg_str.c_str(), static_cast<uint64_t>(msg_str.size())),
+                      "Failed to send remote mem resp body, connection:%s, size:%zu bytes", connection->Desc().c_str(),
+                      msg_str.size());
   return SUCCESS;
 }
 
@@ -1015,21 +1068,25 @@ Status HixlCSServer::ExportMem(const CtrlMsgPluginPtr &connection, const char *m
   HIXL_DISMISSABLE_GUARD(failed, ([connection, this]() {
                            GetRemoteMemResp resp{};
                            resp.result = FAILED;
-                           HIXL_CHK_STATUS(SendRemoteMemResp(connection, resp));
+                           HIXL_CHK_STATUS(SendRemoteMemResp(connection, resp),
+                                           "Failed to send remote mem error resp, connection:%s",
+                                           connection->Desc().c_str());
                          }));
   HIXL_CHECK_NOTNULL(msg);
-  HIXL_CHK_BOOL_RET_STATUS(msg_len == sizeof(GetRemoteMemReq), PARAM_INVALID, "invalid msg len:%lu of get remote mem",
-                           msg_len);
+  HIXL_CHK_BOOL_RET_STATUS(msg_len == sizeof(GetRemoteMemReq), PARAM_INVALID,
+                           "invalid msg len:%" PRIu64 " bytes of get remote mem, expected:%zu bytes", msg_len,
+                           sizeof(GetRemoteMemReq));
   const auto req = reinterpret_cast<const GetRemoteMemReq *>(msg);
   EndpointHandle handle = reinterpret_cast<EndpointHandle>(static_cast<uintptr_t>(req->dst_ep_handle));
   HIXL_CHECK_NOTNULL(handle);
   auto ep = endpoint_store_.GetEndpoint(handle);
   HIXL_CHECK_NOTNULL(ep);
   GetRemoteMemResp resp{};
-  HIXL_CHK_STATUS_RET(ep->ExportMem(resp.mem_descs), "Failed to export mem");
+  HIXL_CHK_STATUS_RET(ep->ExportMem(resp.mem_descs), "Failed to export mem, endpoint_handle:%p", handle);
   resp.result = SUCCESS;
   HIXL_DISMISS_GUARD(failed);
-  HIXL_CHK_STATUS_RET(SendRemoteMemResp(connection, resp), "Failed to send remote mem resp.");
+  HIXL_CHK_STATUS_RET(SendRemoteMemResp(connection, resp), "Failed to send remote mem resp, connection:%s",
+                      connection->Desc().c_str());
   return SUCCESS;
 }
 
@@ -1091,7 +1148,9 @@ Status HixlCSServer::ExportRemoteMem(const std::vector<MemHandle> &handles, std:
     for (const auto *mem : registered) {
       nlohmann::json entry;
       uint64_t addr = 0U;
-      HIXL_CHK_STATUS_RET(BuildRemoteMemEntry(*mem, addr, entry, max_desc_len), "[HixlServer] export mem desc failed");
+      const MemHandle mem_handle = mem->empty() ? nullptr : mem->front().mem_handle;
+      HIXL_CHK_STATUS_RET(BuildRemoteMemEntry(*mem, addr, entry, max_desc_len),
+                          "[HixlServer] export mem desc failed, mem_handle:%p", mem_handle);
       entries.emplace_back(addr, std::move(entry));
     }
     // Stable: a memory registered under two handles keeps the entry met first in the table or handle order.
@@ -1375,7 +1434,8 @@ void HixlCSServer::ExpireHandshakes() {
 
 Status HixlCSServer::AcceptClient() {
   CtrlMsgPluginPtr connection;
-  HIXL_CHK_STATUS_RET(listener_connection_->Accept(connection), "Failed to accept connection");
+  HIXL_CHK_STATUS_RET(listener_connection_->Accept(connection), "Failed to accept connection, ip:%s, port:%u",
+                      ip_.c_str(), port_);
   if (connection == nullptr) {
     return SUCCESS;
   }
@@ -1383,13 +1443,15 @@ Status HixlCSServer::AcceptClient() {
       std::chrono::steady_clock::now() + std::chrono::milliseconds(CtrlMsgPlugin::kServerHandshakeTimeoutMs);
   HIXL_DISMISSABLE_GUARD(rollback, ([this, connection]() { CloseClientSocket(connection); }));
   HIXL_CHK_BOOL_RET_STATUS(!tls_enabled_ || pending_handshakes_.size() < kMaxPendingHandshakes, RESOURCE_EXHAUSTED,
-                           "Pending TLS handshake limit reached, limit:%zu", kMaxPendingHandshakes);
-  HIXL_CHK_STATUS_RET(connection->SetTcpNoDelay(), "Failed to set TCP_NODELAY");
-  HIXL_CHK_STATUS_RET(connection->SetTcpKeepAlive(), "Failed to set TCP keepalive");
+                           "Pending TLS handshake limit reached, current:%zu, limit:%zu", pending_handshakes_.size(),
+                           kMaxPendingHandshakes);
+  HIXL_CHK_STATUS_RET(connection->SetTcpNoDelay(), "Failed to set TCP_NODELAY, fd:%d", connection->Fd());
+  HIXL_CHK_STATUS_RET(connection->SetTcpKeepAlive(), "Failed to set TCP keepalive, fd:%d", connection->Fd());
   HIXL_CHK_STATUS_RET(connection->SetSendTimeout(CtrlMsgPlugin::kDefaultCtrlTimeoutMs),
                       "Failed to set SO_SNDTIMEO, fd:%d, timeout:%u ms", connection->Fd(),
                       CtrlMsgPlugin::kDefaultCtrlTimeoutMs);
-  HIXL_CHK_STATUS_RET(connection->AddToEpoll(epoll_fd_), "Failed to register connection with epoll");
+  HIXL_CHK_STATUS_RET(connection->AddToEpoll(epoll_fd_), "Failed to register connection with epoll, fd:%d",
+                      connection->Fd());
   const int32_t fd = connection->Fd();
   pending_handshakes_.emplace(fd, PendingHandshake{connection, deadline});
   HIXL_CHK_STATUS_RET(AdvanceHandshake(fd), "Failed to initialize server TLS handshake, fd:%d", fd);

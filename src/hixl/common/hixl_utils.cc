@@ -89,19 +89,22 @@ Status GetHccnOutput(const std::string &command, std::string &result) {
 Status ParseDeviceLinkStatus(const std::string &output, bool &is_up) {
   is_up = false;
   const auto status_pos = output.find(kLinkStatusPrefix);
-  HIXL_CHK_BOOL_RET_STATUS(status_pos != std::string::npos, FAILED, "Failed to find link status in hccn_tool output");
+  HIXL_CHK_BOOL_RET_STATUS(status_pos != std::string::npos, FAILED,
+                           "Failed to find link status prefix:%s in hccn_tool output", kLinkStatusPrefix);
   std::istringstream iss(output.substr(status_pos + std::strlen(kLinkStatusPrefix)));
   std::string status;
   iss >> status;
   HIXL_CHK_BOOL_RET_STATUS(status == kLinkStatusUp || status == kLinkStatusDown, FAILED,
-                           "Invalid link status returned by hccn_tool");
+                           "Invalid link status returned by hccn_tool, status:%s, expected:%s or %s", status.c_str(),
+                           kLinkStatusUp, kLinkStatusDown);
   is_up = status == kLinkStatusUp;
   return SUCCESS;
 }
 
 Status QueryDeviceLinkStatus(const std::string &hccn_tool_path, int32_t phy_device_id, bool &is_up) {
   is_up = false;
-  HIXL_CHK_BOOL_RET_STATUS(phy_device_id >= 0, PARAM_INVALID, "Invalid phy_device_id:%d", phy_device_id);
+  HIXL_CHK_BOOL_RET_STATUS(phy_device_id >= 0, PARAM_INVALID, "Invalid phy_device_id:%d, expected phy_device_id >= 0",
+                           phy_device_id);
   const std::string command = hccn_tool_path + " -i " + std::to_string(phy_device_id) + " " + kHccnToolLinkQuery;
   std::string output;
   HIXL_CHK_STATUS_RET(GetHccnOutput(command, output), "Failed to execute hccn_tool link query, phy_device_id:%d",
@@ -131,7 +134,8 @@ Status QueryIpAddressFromHccnTool(const std::string &hccn_tool_path, uint32_t ph
   ip.clear();
   const std::string command = hccn_tool_path + " -i " + std::to_string(phy_device_id) + " " + query_option;
   std::string output;
-  HIXL_CHK_STATUS_RET(GetHccnOutput(command, output), "Getting hccn output failed.");
+  HIXL_CHK_STATUS_RET(GetHccnOutput(command, output), "Failed to get hccn_tool output, phy_device_id:%u, query:%s",
+                      phy_device_id, query_option.c_str());
   ExtractIpAddress(output, ip);
   return SUCCESS;
 }
@@ -143,13 +147,13 @@ Status GetIpAddressFromHccnTool(uint32_t phy_device_id, std::string &ip) {
     return SUCCESS;
   }
   HIXL_CHK_STATUS_RET(QueryIpAddressFromHccnTool(hccn_tool_path, phy_device_id, kHccnToolIpv4Query, ip),
-                      "Getting IPv4 address from hccn_tool failed.");
+                      "Failed to get IPv4 address from hccn_tool, phy_device_id:%u", phy_device_id);
   if (ip.empty()) {
     HIXL_CHK_STATUS_RET(QueryIpAddressFromHccnTool(hccn_tool_path, phy_device_id, kHccnToolIpv6Query, ip),
-                        "Getting IPv6 address from hccn_tool failed.");
+                        "Failed to get IPv6 address from hccn_tool, phy_device_id:%u", phy_device_id);
   }
   if (ip.empty()) {
-    HIXL_LOGW("Please make sure device ip is set correctly.");
+    HIXL_LOGW("Device ip is empty, phy_device_id:%u, please make sure device ip is set correctly.", phy_device_id);
   }
   return SUCCESS;
 }
@@ -165,9 +169,11 @@ Status ReadDeviceIpFromHccnConf(std::ifstream &file, const std::string &target_k
 
     const auto address_val = Split(line, '=');
     HIXL_CHK_BOOL_RET_STATUS(address_val.size() == kValidHccnConfItemNum, FAILED,
-                             "address format is invalid: %s, expect %s${device_ip}", line.c_str(), target_key.c_str());
+                             "Invalid address line:%s, expected format:%s${device_ip}", line.c_str(),
+                             target_key.c_str());
     device_ip = address_val.back();
-    HIXL_CHK_STATUS_RET(CheckIp(device_ip), "device ip:%s is invalid.", device_ip.c_str());
+    HIXL_CHK_STATUS_RET(CheckIp(device_ip), "Invalid device ip:%s, expected valid IPv4/IPv6 address",
+                        device_ip.c_str());
     return SUCCESS;
   }
   return SUCCESS;
@@ -267,8 +273,9 @@ Status GetPeerIp(int32_t fd, std::string &peer_ip) {
                            "Call api:getpeername failed, fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
   const bool is_v4 = (peer_addr.ss_family == AF_INET);
   const bool is_v6 = (peer_addr.ss_family == AF_INET6);
-  HIXL_CHK_BOOL_RET_STATUS(is_v4 || is_v6, PARAM_INVALID, "Unsupported peer address family:%d, fd:%d.",
-                           static_cast<int32_t>(peer_addr.ss_family), fd);
+  HIXL_CHK_BOOL_RET_STATUS(is_v4 || is_v6, PARAM_INVALID,
+                           "Unsupported peer address family:%d, expected:%d(AF_INET) or %d(AF_INET6), fd:%d.",
+                           static_cast<int32_t>(peer_addr.ss_family), AF_INET, AF_INET6, fd);
   char ip_buf[INET6_ADDRSTRLEN] = {0};
   const void *addr_src =
       is_v4 ? static_cast<const void *>(&reinterpret_cast<const struct sockaddr_in *>(&peer_addr)->sin_addr)
@@ -284,24 +291,30 @@ Status GetDeviceIp(int32_t phy_device_id, std::string &device_ip) {
   std::string candidate_ip;
   char resolved_path[PATH_MAX] = {};
   if (realpath(kHccnConfPath, resolved_path) != nullptr) {
-    HIXL_CHK_BOOL_RET_STATUS(access(resolved_path, F_OK) == 0, FAILED, "Cannot access file:%s, reason:%s",
-                             resolved_path, strerror(errno));
+    HIXL_CHK_BOOL_RET_STATUS(access(resolved_path, F_OK) == 0, FAILED, "Cannot access file:%s, errno:%d, error_msg:%s",
+                             resolved_path, errno, strerror(errno));
 
     std::ifstream file(resolved_path);
-    HIXL_CHK_BOOL_RET_STATUS(file.is_open(), FAILED, "Failed to open file:%s", kHccnConfPath);
+    HIXL_CHK_BOOL_RET_STATUS(file.is_open(), FAILED, "Failed to open file:%s, errno:%d, error_msg:%s", kHccnConfPath,
+                             errno, strerror(errno));
 
     const std::string ipv4_key = kHccnConfIpv4KeyPrefix + std::to_string(phy_device_id) + "=";
-    HIXL_CHK_STATUS_RET(ReadDeviceIpFromHccnConf(file, ipv4_key, candidate_ip), "Getting IPv4 address failed.");
+    HIXL_CHK_STATUS_RET(ReadDeviceIpFromHccnConf(file, ipv4_key, candidate_ip),
+                        "Failed to get IPv4 address from hccn.conf, phy_device_id:%d, file:%s", phy_device_id,
+                        resolved_path);
     if (candidate_ip.empty()) {
       const std::string ipv6_key = kHccnConfIpv6KeyPrefix + std::to_string(phy_device_id) + "=";
-      HIXL_CHK_STATUS_RET(ReadDeviceIpFromHccnConf(file, ipv6_key, candidate_ip), "Getting IPv6 address failed.");
+      HIXL_CHK_STATUS_RET(ReadDeviceIpFromHccnConf(file, ipv6_key, candidate_ip),
+                          "Failed to get IPv6 address from hccn.conf, phy_device_id:%d, file:%s", phy_device_id,
+                          resolved_path);
     }
   } else {
     HIXL_LOGI("%s does not exist, trying to use hccn_tool to get device_ip.", kHccnConfPath);
     HIXL_CHK_STATUS_RET(GetIpAddressFromHccnTool(static_cast<uint32_t>(phy_device_id), candidate_ip),
-                        "Getting ip from hccn tool failed.");
+                        "Failed to get ip from hccn_tool, phy_device_id:%d", phy_device_id);
     if (!candidate_ip.empty()) {
-      HIXL_CHK_STATUS_RET(CheckIp(candidate_ip), "device ip:%s is invalid.", candidate_ip.c_str());
+      HIXL_CHK_STATUS_RET(CheckIp(candidate_ip), "Invalid device ip:%s, expected valid IPv4/IPv6 address",
+                          candidate_ip.c_str());
     }
   }
 
@@ -376,9 +389,10 @@ Status ParseListenInfo(const std::string &listen_info, std::string &listen_ip, i
   HIXL_CHK_STATUS_RET(CheckIp(listen_ip), "IP is invalid: %s, listen info = %s", listen_ip.c_str(),
                       listen_info.c_str());
   if (listen_infos.size() > 1U) {
-    HIXL_CHK_STATUS_RET(ToNumber(listen_infos[1], listen_port), "Port:%s is invalid.", listen_infos[1].c_str());
-    HIXL_CHK_BOOL_RET_STATUS(listen_port <= kMaxTcpPort, PARAM_INVALID,
-                             "Port:%d is out of range, must be no greater than %d.", listen_port, kMaxTcpPort);
+    HIXL_CHK_STATUS_RET(ToNumber(listen_infos[1], listen_port), "Failed to parse port:%s, listen_info:%s",
+                        listen_infos[1].c_str(), listen_info.c_str());
+    HIXL_CHK_BOOL_RET_STATUS(listen_port <= kMaxTcpPort, PARAM_INVALID, "Port:%d is out of range, expected [1, %d].",
+                             listen_port, kMaxTcpPort);
   }
   return SUCCESS;
 }
@@ -509,7 +523,7 @@ TemporaryRtContext::TemporaryRtContext(aclrtContext context) {
     if (ret == ACL_SUCCESS) {
       needs_restore_ = (prev_context_ != nullptr);
     } else {
-      HIXL_CHK_ACL(ret, "aclrtSetCurrentContext failed, ctx=%p", context);
+      HIXL_CHK_ACL(ret, "Failed to set current aclrt context, ctx:%p", context);
     }
   }
 }
@@ -517,7 +531,8 @@ TemporaryRtContext::TemporaryRtContext(aclrtContext context) {
 TemporaryRtContext::~TemporaryRtContext() {
   if (needs_restore_) {
     HIXL_LOGD("Restore previous aclrt ctx:%p", prev_context_);
-    HIXL_CHK_STATUS(aclrtSetCurrentContext(prev_context_));
+    HIXL_CHK_STATUS(aclrtSetCurrentContext(prev_context_), "Failed to restore previous aclrt context, ctx:%p",
+                    prev_context_);
   }
 }
 
@@ -580,19 +595,23 @@ Status EnableTcpKeepAlive(int32_t fd) {
   }
   const int32_t keepalive = 1;
   if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepalive, sizeof(keepalive)) != 0) {
-    HIXL_LOGW("Failed to enable SO_KEEPALIVE on fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
+    HIXL_LOGW("Call api:setsockopt failed, option:SO_KEEPALIVE, fd:%d, errno:%d, error_msg:%s.", fd, errno,
+              strerror(errno));
     return FAILED;
   }
   if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &kTcpKeepIdleSec, sizeof(kTcpKeepIdleSec)) != 0) {
-    HIXL_LOGW("Failed to set TCP_KEEPIDLE on fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
+    HIXL_LOGW("Call api:setsockopt failed, option:TCP_KEEPIDLE, fd:%d, keep_idle:%d s, errno:%d, error_msg:%s.", fd,
+              kTcpKeepIdleSec, errno, strerror(errno));
     return FAILED;
   }
   if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &kTcpKeepIntvlSec, sizeof(kTcpKeepIntvlSec)) != 0) {
-    HIXL_LOGW("Failed to set TCP_KEEPINTVL on fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
+    HIXL_LOGW("Call api:setsockopt failed, option:TCP_KEEPINTVL, fd:%d, keep_intvl:%d s, errno:%d, error_msg:%s.", fd,
+              kTcpKeepIntvlSec, errno, strerror(errno));
     return FAILED;
   }
   if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &kTcpKeepCnt, sizeof(kTcpKeepCnt)) != 0) {
-    HIXL_LOGW("Failed to set TCP_KEEPCNT on fd:%d, errno:%d, error_msg:%s.", fd, errno, strerror(errno));
+    HIXL_LOGW("Call api:setsockopt failed, option:TCP_KEEPCNT, fd:%d, keep_cnt:%d, errno:%d, error_msg:%s.", fd,
+              kTcpKeepCnt, errno, strerror(errno));
     return FAILED;
   }
   return SUCCESS;

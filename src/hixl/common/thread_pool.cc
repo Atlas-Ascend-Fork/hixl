@@ -64,7 +64,7 @@ void ThreadPool::Destroy() {
       try {
         thd.join();
       } catch (...) {
-        HIXL_LOGW("[ThreadPool:%s] thread join exception", thread_name_prefix_.c_str());
+        HIXL_LOGW("[ThreadPool:%s] Failed to join thread", thread_name_prefix_.c_str());
       }
     }
   }
@@ -73,7 +73,7 @@ void ThreadPool::Destroy() {
       try {
         entry.thread.join();
       } catch (...) {
-        HIXL_LOGW("[ThreadPool:%s] temp thread join exception", thread_name_prefix_.c_str());
+        HIXL_LOGW("[ThreadPool:%s] Failed to join temp thread", thread_name_prefix_.c_str());
       }
     }
   }

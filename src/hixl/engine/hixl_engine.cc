@@ -45,6 +45,20 @@ struct TransferUseGuard {
   }
 };
 
+Status ValidateBufferPoolOption(const HixlOptions &options) {
+  const auto &raw = options.RawOptions();
+  const auto &hixl_bp_it = raw.find(hixl::OPTION_BUFFER_POOL);
+  const auto &adxl_bp_it = raw.find(adxl::OPTION_BUFFER_POOL);
+  auto bp_it = (hixl_bp_it != raw.cend()) ? hixl_bp_it : adxl_bp_it;
+  if (bp_it == raw.cend()) {
+    return SUCCESS;
+  }
+  HIXL_CHK_BOOL_RET_STATUS(std::string(bp_it->second.GetString()) == BUFFER_POOL_DISABLED, PARAM_INVALID,
+                           "Invalid option fields, OPTION_BUFFER_POOL for hixl engine only supports %s, got %s",
+                           BUFFER_POOL_DISABLED, bp_it->second.GetString());
+  return SUCCESS;
+}
+
 }  // namespace
 
 bool HixlEngine::IsInitialized() const {
@@ -105,7 +119,8 @@ Status HixlEngine::ExportLocalMD(std::string &md, const std::vector<MemHandle> &
     HIXL_CHK_STATUS_RET(server_.ExportRemoteMem(handles, engine_md.mem),
                         "[HixlEngine] Failed to export remote mem, local_engine:%s", local_engine_.c_str());
   }
-  HIXL_CHK_STATUS_RET(engine_md.Serialize(md), "[HixlEngine] Failed to serialize engine md.");
+  HIXL_CHK_STATUS_RET(engine_md.Serialize(md), "[HixlEngine] Failed to serialize engine md, local_engine:%s.",
+                      local_engine_.c_str());
   HIXL_CHK_BOOL_RET_STATUS(md.size() <= kMaxEngineMdSize, PARAM_INVALID,
                            "[HixlEngine] md is too large, size:%zu bytes, max:%zu bytes, local_engine:%s.", md.size(),
                            kMaxEngineMdSize, local_engine_.c_str());
@@ -117,7 +132,9 @@ Status HixlEngine::ExportLocalMD(std::string &md, const std::vector<MemHandle> &
 Status HixlEngine::ImportRemoteMD(const std::string &md, std::string &remote_engine) {
   HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to import remote md, engine is not initialized");
   EngineMd parsed;
-  HIXL_CHK_STATUS_RET(EngineMd::Deserialize(md, parsed), "[HixlEngine] Failed to deserialize remote md.");
+  HIXL_CHK_STATUS_RET(EngineMd::Deserialize(md, parsed),
+                      "[HixlEngine] Failed to deserialize remote md, local_engine:%s, md_size:%zu bytes.",
+                      local_engine_.c_str(), md.size());
   HIXL_CHK_BOOL_RET_STATUS(parsed.engine_name != local_engine_, PARAM_INVALID,
                            "[HixlEngine] Do not support importing self md, engine:%s.", local_engine_.c_str());
   remote_engine = parsed.engine_name;
@@ -147,29 +164,29 @@ Status HixlEngine::ImportRemoteMD(const std::string &md, std::string &remote_eng
 Status HixlEngine::Initialize(const HixlOptions &options) {
   HIXL_EVENT("[HixlEngine] initialize start, local_engine:%s", local_engine_.c_str());
   std::lock_guard<std::shared_mutex> lock(mutex_);
-  HIXL_CHK_STATUS_RET(options.CheckSupportedOptions(GetSupportedOptionKeys()), "[HixlEngine] Unsupported option");
-  enable_ubmem_ = options.EnableUbMem().value_or(false);
-  const auto &raw = options.RawOptions();
-  const auto &hixl_bp_it = raw.find(hixl::OPTION_BUFFER_POOL);
-  const auto &adxl_bp_it = raw.find(adxl::OPTION_BUFFER_POOL);
-  auto bp_it = (hixl_bp_it != raw.cend()) ? hixl_bp_it : adxl_bp_it;
-  if (bp_it != raw.cend()) {
-    HIXL_CHK_BOOL_RET_STATUS(std::string(bp_it->second.GetString()) == BUFFER_POOL_DISABLED, PARAM_INVALID,
-                             "Invalid option fields, OPTION_BUFFER_POOL for hixl engine only supports %s",
-                             BUFFER_POOL_DISABLED);
+  bool enable_ubmem = false;
+  const Status option_ret = ValidateInitializeOptions(options, enable_ubmem);
+  if (option_ret != SUCCESS) {
+    return option_ret;
   }
-  HIXL_CHK_BOOL_RET_STATUS(!IsInitialized(), FAILED, "[HixlEngine] Engine is already initialized");
+  enable_ubmem_ = enable_ubmem;
+  HIXL_CHK_BOOL_RET_STATUS(!IsInitialized(), FAILED, "[HixlEngine] Engine is already initialized, local_engine:%s",
+                           local_engine_.c_str());
   global_config_ = options.GlobalResourceCfgRef().value_or(GlobalResourceConfig{});
   HIXL_MAKE_GUARD(wipe_tls_key, ([this]() { global_config_.tls_config.WipeKey(); }));
-  HIXL_CHK_STATUS_RET(EngineMd::CheckEngineName(local_engine_), "[HixlEngine] Invalid local_engine:%s.",
+  HIXL_CHK_STATUS_RET(EngineMd::CheckEngineName(local_engine_),
+                      "[HixlEngine] Invalid local_engine:%s, expect named engine (1-255 bytes, no ':', '/', space, "
+                      "tab or control chars) or valid ${ip}:${port} address.",
                       local_engine_.c_str());
   std::string local_comm_res;
   HIXL_CHK_STATUS_RET(EndpointGenerator::BuildEndpointList(options, local_engine_, local_comm_res, endpoint_list_),
-                      "[HixlEngine] Failed to build endpoint list from options");
+                      "[HixlEngine] Failed to build endpoint list from options, local_engine:%s",
+                      local_engine_.c_str());
   HIXL_CHK_STATUS_RET(TlsManager::GetInstance().Initialize(global_config_.tls_config),
-                      "[HixlEngine] Failed to initialize TLS");
+                      "[HixlEngine] Failed to initialize TLS, local_engine:%s", local_engine_.c_str());
   HIXL_DISMISSABLE_GUARD(tls_guard, ([]() { TlsManager::GetInstance().Finalize(); }));
-  HIXL_CHK_STATUS_RET(aclrt_context_.CreateContext(), "[HixlEngine] Failed to create optional aclrt context");
+  HIXL_CHK_STATUS_RET(aclrt_context_.CreateContext(),
+                      "[HixlEngine] Failed to create optional aclrt context, local_engine:%s", local_engine_.c_str());
   auto with_context = aclrt_context_.GetContextGuard();
   HIXL_DISMISSABLE_GUARD(ctx_fail_guard, ([this]() {
                            (void)server_.Finalize();
@@ -184,7 +201,7 @@ Status HixlEngine::Initialize(const HixlOptions &options) {
   failover_enabled_ = route_config.failover_enable;
   HIXL_CHK_STATUS_RET(client_manager_.Initialize(auto_connect_, global_config_.channel_pool.max_channel,
                                                  failover_enabled_, route_config.failover_pause_seconds),
-                      "[HixlEngine] Failed to initialize client manager");
+                      "[HixlEngine] Failed to initialize client manager, local_engine:%s", local_engine_.c_str());
   HIXL_DISMISS_GUARD(ctx_fail_guard);
   HIXL_DISMISS_GUARD(tls_guard);
   is_initialized_ = true;
@@ -193,16 +210,29 @@ Status HixlEngine::Initialize(const HixlOptions &options) {
   return SUCCESS;
 }
 
+Status HixlEngine::ValidateInitializeOptions(const HixlOptions &options, bool &enable_ubmem) const {
+  const Status option_ret = options.CheckSupportedOptions(
+      GetSupportedOptionKeys(), "[HixlEngine] Unsupported option, local_engine:" + local_engine_ + ", ");
+  if (option_ret != SUCCESS) {
+    return option_ret;
+  }
+  enable_ubmem = options.EnableUbMem().value_or(false);
+  return ValidateBufferPoolOption(options);
+}
+
 Status HixlEngine::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_handle) {
-  HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to register mem, engine is not initialized");
+  HIXL_CHK_STATUS_RET(CheckInitialized(),
+                      "[HixlEngine] Failed to register mem, engine is not initialized, "
+                      "local_engine:%s",
+                      local_engine_.c_str());
   // MallocMem memory is DEVICE VMM memory; treat it as DEVICE so the RoCE host-register path is
   // not entered for addresses it allocated.
   if (type == MemType::MEM_HOST && UbMemAllocator::IsAllocatedByMallocMem(mem.addr)) {
     type = MemType::MEM_DEVICE;
     HIXL_LOGI("[HixlEngine] RegisterMem treats adxl::MallocMem address as DEVICE, addr:0x%lx", mem.addr);
   }
-  HIXL_EVENT("[HixlEngine] register mem start, local_engine:%s, type:%s, addr:0x%lx, len:%zu", local_engine_.c_str(),
-             MemTypeToString(type).c_str(), mem.addr, mem.len);
+  HIXL_EVENT("[HixlEngine] register mem start, local_engine:%s, type:%s, addr:0x%lx, len:%zu bytes",
+             local_engine_.c_str(), MemTypeToString(type).c_str(), mem.addr, mem.len);
   auto with_context = aclrt_context_.GetContextGuard();
   std::lock_guard<std::shared_mutex> lock(mutex_);
   HIXL_CHK_STATUS_RET(server_.RegisterMem(mem, type, mem_handle),
@@ -216,14 +246,14 @@ Status HixlEngine::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_
       (void)server_.DeregisterMem(mem_handle);
       HIXL_LOGE(push_ret,
                 "[HixlEngine] Failed to push registered memory to clients, rolled back, mem_handle:%p, type:%s, "
-                "addr:0x%lx",
-                mem_handle, MemTypeToString(type).c_str(), mem.addr);
+                "addr:0x%lx, len:%zu bytes",
+                mem_handle, MemTypeToString(type).c_str(), mem.addr, mem.len);
       mem_handle = nullptr;
       return push_ret;
     }
     mem_map_.emplace(mem_handle, mem_info);
   }
-  HIXL_EVENT("[HixlEngine] register mem success, local_engine:%s, type:%s, addr:0x%lx, len:%zu, handle:%p",
+  HIXL_EVENT("[HixlEngine] register mem success, local_engine:%s, type:%s, addr:0x%lx, len:%zu bytes, handle:%p",
              local_engine_.c_str(), MemTypeToString(type).c_str(), mem.addr, mem.len, mem_handle);
   return SUCCESS;
 }
@@ -237,28 +267,29 @@ Status HixlEngine::DeregisterMem(MemHandle mem_handle) {
     return SUCCESS;
   }
   const MemHandleInfo mem_info = it->second;
-  HIXL_EVENT("[HixlEngine] deregister mem start, local_engine:%s, type:%s, addr:0x%lx, len:%zu, handle:%p",
+  HIXL_EVENT("[HixlEngine] deregister mem start, local_engine:%s, type:%s, addr:0x%lx, len:%zu bytes, handle:%p",
              local_engine_.c_str(), MemTypeToString(mem_info.type).c_str(), mem_info.mem.addr, mem_info.mem.len,
              mem_handle);
   HIXL_CHK_STATUS_RET(client_manager_.DeregisterMem(mem_handle),
                       "[HixlEngine] Failed to deregister local memory for all clients, mem_handle:%p, type:%s, "
-                      "addr:0x%lx, len:%zu, local_engine:%s",
+                      "addr:0x%lx, len:%zu bytes, local_engine:%s",
                       mem_handle, MemTypeToString(mem_info.type).c_str(), mem_info.mem.addr, mem_info.mem.len,
                       local_engine_.c_str());
   HIXL_CHK_STATUS_RET(server_.DeregisterMem(mem_handle),
-                      "[HixlEngine] Failed to deregister server mem, mem_handle:%p, type:%s, addr:0x%lx, len:%zu, "
-                      "local_engine:%s",
+                      "[HixlEngine] Failed to deregister server mem, mem_handle:%p, type:%s, addr:0x%lx, "
+                      "len:%zu bytes, local_engine:%s",
                       mem_handle, MemTypeToString(mem_info.type).c_str(), mem_info.mem.addr, mem_info.mem.len,
                       local_engine_.c_str());
   mem_map_.erase(it);
-  HIXL_EVENT("[HixlEngine] deregister mem success, local_engine:%s, type:%s, addr:0x%lx, len:%zu, handle:%p",
+  HIXL_EVENT("[HixlEngine] deregister mem success, local_engine:%s, type:%s, addr:0x%lx, len:%zu bytes, handle:%p",
              local_engine_.c_str(), MemTypeToString(mem_info.type).c_str(), mem_info.mem.addr, mem_info.mem.len,
              mem_handle);
   return SUCCESS;
 }
 
 Status HixlEngine::Connect(const AscendString &remote_engine, int32_t timeout_in_millis) {
-  HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to connect, engine is not initialized");
+  HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to connect, engine is not initialized, local_engine:%s",
+                      local_engine_.c_str());
   HIXL_CHK_BOOL_RET_SPECIAL_STATUS(!enable_ubmem_ && (strcmp(local_engine_.c_str(), remote_engine.GetString()) == 0),
                                    PARAM_INVALID,
                                    "[HixlEngine] Do not support connection with self, please check remote engine. "
@@ -304,7 +335,8 @@ void HixlEngine::Disconnect() {
   auto with_context = aclrt_context_.GetContextGuard();
   Status ret = client_manager_.Finalize();
   if (ret != SUCCESS) {
-    HIXL_LOGE(FAILED, "[HixlEngine] Failed to disconnect with all clients, local_engine:%s", local_engine_.c_str());
+    HIXL_LOGE(ret, "[HixlEngine] Failed to disconnect with all clients, local_engine:%s, ret:%u", local_engine_.c_str(),
+              static_cast<uint32_t>(ret));
   } else {
     HIXL_EVENT("[HixlEngine] disconnect all success, local_engine:%s", local_engine_.c_str());
   }
@@ -330,10 +362,14 @@ Status HixlEngine::TransferSync(const AscendString &remote_engine, TransferOp op
     return ret;
   }
   if (ret != SUCCESS) {
-    HIXL_LOGE(ret, "[HixlEngine] Failed to TransferSync, local_engine:%s, remote_engine:%s, timeout:%d ms",
-              local_engine_.c_str(), remote_engine.GetString(), timeout_in_millis);
+    HIXL_LOGE(ret,
+              "[HixlEngine] Failed to TransferSync, local_engine:%s, remote_engine:%s, operation:%s, "
+              "op_descs size:%zu, timeout:%d ms",
+              local_engine_.c_str(), remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(),
+              timeout_in_millis);
     HIXL_CHK_STATUS_RET(HandleTransferFailure(remote_engine.GetString(), connect_timeout),
-                        "[HixlEngine] Failed to disconnect on error.");
+                        "[HixlEngine] Failed to disconnect on error, local_engine:%s, remote_engine:%s",
+                        local_engine_.c_str(), remote_engine.GetString());
     return ret;
   }
   HIXL_LOGI("[HixlEngine] Synchronous transmission succeeded, local_engine:%s, remote_engine:%s, timeout:%d ms",
@@ -358,10 +394,13 @@ Status HixlEngine::TransferAsync(const AscendString &remote_engine, TransferOp o
     return trans_status;
   }
   if (trans_status != SUCCESS) {
-    HIXL_LOGE(trans_status, "[HixlEngine] Failed to TransferAsync, local_engine:%s, remote_engine:%s",
-              local_engine_.c_str(), remote_engine.GetString());
+    HIXL_LOGE(trans_status,
+              "[HixlEngine] Failed to TransferAsync, local_engine:%s, remote_engine:%s, "
+              "operation:%s, op_descs size:%zu",
+              local_engine_.c_str(), remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size());
     HIXL_CHK_STATUS_RET(HandleTransferFailure(remote_engine, GetConnectTimeoutMs()),
-                        "[HixlEngine] Failed to disconnect on error.");
+                        "[HixlEngine] Failed to disconnect on error, local_engine:%s, remote_engine:%s",
+                        local_engine_.c_str(), remote_engine.GetString());
     return trans_status;
   }
   client_manager_.RegisterTransferReq(req, client_ptr, optional_args.user_data);
@@ -386,11 +425,14 @@ Status HixlEngine::GetTransferStatus(const TransferReq &req, TransferStatus &sta
     return PARAM_INVALID;
   }
   if (ret != SUCCESS) {
-    HIXL_LOGE(ret, "[HixlEngine] Failed to get status through client, local_engine:%s, req:%p, status:%d",
-              local_engine_.c_str(), req, static_cast<int32_t>(status));
+    HIXL_LOGE(ret,
+              "[HixlEngine] Failed to get status through client, local_engine:%s, remote_engine:%s, req:%p, "
+              "status:%d",
+              local_engine_.c_str(), client->GetRemoteEngine().c_str(), req, static_cast<int32_t>(status));
     client_manager_.EraseTransferReq(req);
     HIXL_CHK_STATUS_RET(HandleTransferFailure(AscendString(client->GetRemoteEngine().c_str()), GetConnectTimeoutMs()),
-                        "[HixlEngine] Failed to disconnect on error.");
+                        "[HixlEngine] Failed to disconnect on error, local_engine:%s, remote_engine:%s",
+                        local_engine_.c_str(), client->GetRemoteEngine().c_str());
     return ret;
   }
   if (status != TransferStatus::WAITING) {
@@ -429,8 +471,10 @@ Status HixlEngine::GetTransferStatus(const GetTransferStatusArgs &args, std::vec
     }
     if (ret != SUCCESS) {
       status = TransferStatus::FAILED;
-      HIXL_LOGE(ret, "[HixlEngine] Failed to get status through client, local_engine:%s, req:%p, status:%d",
-                local_engine_.c_str(), it.req, static_cast<int32_t>(status));
+      HIXL_LOGE(ret,
+                "[HixlEngine] Failed to get status through client, local_engine:%s, remote_engine:%s, req:%p, "
+                "status:%d",
+                local_engine_.c_str(), remote_engine.c_str(), it.req, static_cast<int32_t>(status));
       // failover keeps the engine's client, so its remaining requests are still polled instead of being failed.
       if (!failover_enabled_ && disconnected_engines.insert(remote_engine).second) {
         (void)AutoDisconnect(AscendString(remote_engine.c_str()), GetConnectTimeoutMs());
@@ -537,7 +581,9 @@ void HixlEngine::CopyMemInfoListLocked(std::vector<MemHandleInfo> &mem_info_list
 
 Status HixlEngine::AutoConnect(const AscendString &remote_engine, int32_t timeout_in_millis, ClientPtr &client_ptr,
                                bool &transfer_use) {
-  HIXL_CHK_STATUS_RET(CheckInitialized(), "[HixlEngine] Failed to auto connect, engine is not initialized");
+  HIXL_CHK_STATUS_RET(CheckInitialized(),
+                      "[HixlEngine] Failed to auto connect, engine is not initialized, local_engine:%s",
+                      local_engine_.c_str());
   if (!auto_connect_) {
     client_ptr = client_manager_.GetClientForUse(remote_engine.GetString(), transfer_use);
     HIXL_CHK_BOOL_RET_STATUS(client_ptr != nullptr, NOT_CONNECTED,

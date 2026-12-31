@@ -263,8 +263,8 @@ static void RegisterDeviceAbortCallback();
 Status TransferPool::Initialize(uint32_t pool_size, const GlobalConfig *config) {
   HIXL_LOGI("[TransferPool] Initialize start. device_id=%d pool_size=%u", device_id_, pool_size);
   if ((pool_size == 0U) || (pool_size > kMaxPoolSize)) {
-    HIXL_LOGE(PARAM_INVALID, "[TransferPool] Initialize invalid pool_size=%u (device_id=%d, max=%u)", pool_size,
-              device_id_, kMaxPoolSize);
+    HIXL_LOGE(PARAM_INVALID, "[TransferPool] Initialize invalid pool_size=%u (device_id=%d, valid range=[1, %u])",
+              pool_size, device_id_, kMaxPoolSize);
     return PARAM_INVALID;
   }
   SocType soc_type = SocType::kDefault;
@@ -275,7 +275,7 @@ Status TransferPool::Initialize(uint32_t pool_size, const GlobalConfig *config) 
   std::lock_guard<std::mutex> lock(mu_);
   if (inited_) {
     if (pool_size != pool_size_) {
-      HIXL_LOGE(PARAM_INVALID, "[TransferPool] Initialize pool_size mismatch. inited=%u got=%u (device_id=%d)",
+      HIXL_LOGE(PARAM_INVALID, "[TransferPool] Initialize pool_size mismatch. expected=%u got=%u (device_id=%d)",
                 pool_size_, pool_size, device_id_);
       return PARAM_INVALID;
     }
@@ -292,8 +292,10 @@ Status TransferPool::Initialize(uint32_t pool_size, const GlobalConfig *config) 
   pool_size_ = pool_size;
   ResetSlotsLocked(pool_size_);
   HIXL_DISMISSABLE_GUARD(init_rollback, [this]() { RollbackInitializeLocked(); });
-  HIXL_CHK_ACL_RET(aclrtCreateContext(&rts_context_, device_id_), "aclrtCreateContext rts_context_ failed");
-  HIXL_CHK_STATUS_RET(InitializeResourcesLocked(), "[TransferPool] InitializeResourcesLocked failed");
+  HIXL_CHK_ACL_RET(aclrtCreateContext(&rts_context_, device_id_),
+                   "[TransferPool] aclrtCreateContext rts_context_ failed, device_id=%d", device_id_);
+  HIXL_CHK_STATUS_RET(InitializeResourcesLocked(), "[TransferPool] InitializeResourcesLocked failed. device_id=%d",
+                      device_id_);
   HIXL_CHK_STATUS_RET(InitKernelArgsPoolLocked(config), "[TransferPool] init kernel args pool failed. device_id=%d",
                       device_id_);
   ref_cnt_ = 1U;
@@ -350,8 +352,10 @@ Status TransferPool::ConfigureKernelArgsPoolLocked(const GlobalConfig *config) {
     // Allocate and register the arena in the context its slots will use, so allocation and release agree.
     const hixl::TemporaryRtContext rts_guard(rts_context_);
     HIXL_CHK_STATUS_RET(kernel_args_pool_->Initialize(max_inflight_desc),
-                        "[TransferPool] init kernel args pool failed. device_id=%d max_inflight_desc=%d", device_id_,
-                        requested.max_inflight_desc);
+                        "[TransferPool] init kernel args pool failed. device_id=%d max_inflight_desc=%d "
+                        "valid range=[%d, %d] or %d to disable",
+                        device_id_, requested.max_inflight_desc, kInflightDescPerSlot, kMaxInflightDesc,
+                        kMaxInflightDescDisabled);
   }
   if (kernel_args_pool_->Enabled()) {
     kernel_args_mode_ = requested;
@@ -381,7 +385,8 @@ Status TransferPool::InitializeResourcesLocked() {
     return ret;
   }
   if (host_exception_enabled_) {
-    HIXL_CHK_STATUS_RET(EnsureFlagBlockLocked(), "[TransferPool] initialize completion flag block failed");
+    HIXL_CHK_STATUS_RET(EnsureFlagBlockLocked(), "[TransferPool] initialize completion flag block failed. device_id=%d",
+                        device_id_);
   }
   ret = InitAllSlotsLocked();
   if (ret != SUCCESS) {
@@ -419,7 +424,7 @@ static void RegisterDeviceAbortCallback() {
   std::call_once(g_abort_cb_once, []() {
     const aclError ret = aclrtSetDeviceTaskAbortCallback("hixl_transfer_pool", HixlDeviceAbortCallback, nullptr);
     if (ret != ACL_SUCCESS) {
-      HIXL_LOGW("[TransferPool] RegisterDeviceAbortCallback failed ret=%d", ret);
+      HIXL_LOGW("[TransferPool] Call api:aclrtSetDeviceTaskAbortCallback failed, ret=%d", static_cast<int32_t>(ret));
     }
   });
 }
@@ -559,7 +564,7 @@ void TransferPool::Finalize() {
 
 Status TransferPool::Acquire(SlotHandle *handle) {
   HIXL_LOGD("[TransferPool] Acquire start. device_id=%d", device_id_);
-  HIXL_CHECK_NOTNULL(handle);
+  HIXL_CHECK_NOTNULL(handle, "[TransferPool] Acquire handle is null, device_id=%d", device_id_);
   HIXL_CHK_BOOL_RET_STATUS(inited_.load(std::memory_order_acquire), FAILED,
                            "[TransferPool] Acquire failed: not initialized, device_id:%d", device_id_);
   if (device_abort_post_.load(std::memory_order_acquire)) {
@@ -614,7 +619,8 @@ void TransferPool::Release(const SlotHandle &handle, bool reset_completion_flag)
 
 void TransferPool::ReleaseSlot(const SlotHandle &handle, bool reset_completion_flag) {
   if (handle.slot_index >= pool_size_) {
-    HIXL_LOGW("[TransferPool] Release invalid slot index %u (device_id=%d)", handle.slot_index, device_id_);
+    HIXL_LOGW("[TransferPool] Release invalid slot index %u, valid range=[0, %u) (device_id=%d)", handle.slot_index,
+              pool_size_, device_id_);
     return;
   }
   Slot &slot = slots_[handle.slot_index];
@@ -653,7 +659,8 @@ void TransferPool::Abort(const SlotHandle &handle) {
     return;
   }
   if (handle.slot_index >= pool_size_) {
-    HIXL_LOGW("[TransferPool] Abort invalid slot index %u", handle.slot_index);
+    HIXL_LOGW("[TransferPool] Abort invalid slot index %u, valid range=[0, %u) (device_id=%d)", handle.slot_index,
+              pool_size_, device_id_);
     return;
   }
   // The abort rewrites the slot and returns it to circulation, which must not overlap a release of it.
@@ -698,6 +705,7 @@ Status TransferPool::GetAllSlots(std::vector<SlotHandle> &out) const {
   HIXL_LOGD("[TransferPool] GetAllSlots start. device_id=%d", device_id_);
   std::lock_guard<std::mutex> lock(mu_);
   if (!inited_) {
+    HIXL_LOGW("[TransferPool] GetAllSlots failed: pool is not initialized, device_id=%d", device_id_);
     return FAILED;
   }
   out.clear();
@@ -764,7 +772,10 @@ Status TransferPool::InitOneSlotLocked(Slot &slot, uint32_t slot_index) const {
   HIXL_CHK_STATUS_RET(EnsureContextLocked(slot), "[TransferPool] EnsureContextLocked failed");
   HIXL_CHK_STATUS_RET(EnsureDefaultStreamLocked(slot), "[TransferPool] EnsureDefaultStreamLocked failed");
   HIXL_CHK_STATUS_RET(EnsureThreadLocked(slot), "[TransferPool] EnsureThreadLocked failed");
-  HIXL_CHK_STATUS_RET(EnsureNotifyLocked(slot), "[TransferPool] EnsureNotifyLocked failed");
+  HIXL_CHK_STATUS_RET(EnsureNotifyLocked(slot, slot_index),
+                      "[TransferPool] EnsureNotifyLocked failed, slot:%u, "
+                      "device_id:%d",
+                      slot_index, device_id_);
   AssignSlotErrFlagLocked(slot, slot_index);
   return SUCCESS;
 }
@@ -774,7 +785,8 @@ Status TransferPool::ResolveNotifyAddressLocked(Slot &slot) const {
   slot.notify_len = 0U;
   HIXL_CHECK_NOTNULL(slot.notify, "[TransferPool] ResolveNotifyAddressLocked notify is null");
   HIXL_CHK_STATUS_RET(NotifyAddrResolver::Resolve(device_id_, slot.notify, slot.notify_addr, slot.notify_len),
-                      "[TransferPool] resolve notify address failed");
+                      "[TransferPool] resolve notify address failed. device_id=%d notify_id=%u", device_id_,
+                      slot.notify_id);
   HIXL_LOGD("[TransferPool] Resolved notify address. notify_id=%u addr=0x%llx len=%u", slot.notify_id,
             static_cast<unsigned long long>(slot.notify_addr), slot.notify_len);
   return SUCCESS;
@@ -796,7 +808,7 @@ void TransferPool::AbortSlotByIndexLocked(uint32_t slot_index, uint64_t launched
     HIXL_EVENT("[TransferPool] Slot task count mismatch on abort: slot=%u launched=%lu device_dispatched=%lu",
                slot_index, launched, dev_dispatched);
   }
-  DestroySlotContextForAbortLocked(slot);
+  DestroySlotContextForAbortLocked(slot, slot_index);
   // aclrtCreateContext makes the rebuilt slot current. Restore the caller's context even if reinitialization fails.
   const hixl::TemporaryRtContext restore_caller(nullptr);
   Status ret = ReinitSlotAfterAbortLocked(slot, slot_index);
@@ -886,9 +898,12 @@ Status TransferPool::DeleteSlotThreadContextForAbortLocked(Slot &slot, uint32_t 
   return sync_ret;
 }
 
-void TransferPool::DestroySlotContextForAbortLocked(Slot &slot) const {
+void TransferPool::DestroySlotContextForAbortLocked(Slot &slot, uint32_t slot_index) const {
   if (slot.ctx != nullptr) {
-    HIXL_CHK_ACL(aclrtDestroyContext(slot.ctx), "[TransferPool] aclrtDestroyContext failed for slot");
+    HIXL_CHK_ACL(aclrtDestroyContext(slot.ctx),
+                 "[TransferPool] aclrtDestroyContext failed for slot, slot:%u, "
+                 "device_id:%d",
+                 slot_index, device_id_);
     slot.ctx = nullptr;
     slot.stream = nullptr;
     slot.cb_aborted = false;
@@ -898,7 +913,7 @@ void TransferPool::DestroySlotContextForAbortLocked(Slot &slot) const {
 void TransferPool::CleanupSlotAfterAbortReinitFailureLocked(Slot &slot, uint32_t slot_index) const {
   ResetAbortSlotNotifyLocked(slot);
   (void)DeleteSlotThreadContextForAbortLocked(slot, slot_index);
-  DestroySlotContextForAbortLocked(slot);
+  DestroySlotContextForAbortLocked(slot, slot_index);
   // The slot keeps its bit, so it is neither handed out nor returned by a later release of its owner.
   slot.broken = true;
 }
@@ -928,17 +943,19 @@ void TransferPool::ReturnSlotToFreeListLocked(uint32_t slot_index) {
   slot_bits_.Release(slot_index);
 }
 
-Status TransferPool::EnsureNotifyLocked(Slot &slot) const {
+Status TransferPool::EnsureNotifyLocked(Slot &slot, uint32_t slot_index) const {
   if (slot.notify == nullptr) {
     ResetNotifyResourcesLocked(slot);
-    HIXL_CHK_STATUS_RET(CreateNotifyLocked(slot), "[TransferPool] CreateNotifyLocked failed");
+    HIXL_CHK_STATUS_RET(CreateNotifyLocked(slot, slot_index),
+                        "[TransferPool] CreateNotifyLocked failed, slot:%u, device_id:%d", slot_index, device_id_);
   }
   return SUCCESS;
 }
 
-void TransferPool::ResetNotifyResourcesLocked(Slot &slot) {
+void TransferPool::ResetNotifyResourcesLocked(Slot &slot) const {
   if (slot.notify != nullptr) {
-    HIXL_CHK_ACL(aclrtDestroyNotify(slot.notify));
+    HIXL_CHK_ACL(aclrtDestroyNotify(slot.notify), "[TransferPool] aclrtDestroyNotify slot notify failed. device_id=%d",
+                 device_id_);
     slot.notify = nullptr;
   }
   slot.notify_id = 0U;
@@ -946,10 +963,11 @@ void TransferPool::ResetNotifyResourcesLocked(Slot &slot) {
   slot.notify_len = 0U;
 }
 
-Status TransferPool::CreateNotifyLocked(Slot &slot) {
+Status TransferPool::CreateNotifyLocked(Slot &slot, uint32_t slot_index) const {
   HIXL_CHK_ACL_RET(aclrtCreateNotify(&slot.notify, ACL_NOTIFY_DEVICE_USE_ONLY),
-                   "[TransferPool] aclrtCreateNotify failed");
-  HIXL_CHK_ACL_RET(aclrtGetNotifyId(slot.notify, &slot.notify_id), "[TransferPool] aclrtGetNotifyId failed");
+                   "[TransferPool] aclrtCreateNotify failed, slot:%u, device_id:%d", slot_index, device_id_);
+  HIXL_CHK_ACL_RET(aclrtGetNotifyId(slot.notify, &slot.notify_id),
+                   "[TransferPool] aclrtGetNotifyId failed, slot:%u, device_id:%d", slot_index, device_id_);
   HIXL_LOGD("[TransferPool] Created notify. notify_id=%u", slot.notify_id);
   return SUCCESS;
 }
@@ -961,7 +979,7 @@ void TransferPool::DeinitAllSlotsLocked() {
                     "[TransferPool] delete transfer contexts failed in DeinitAllSlotsLocked, device_id=%d", device_id_);
   }
   if (dev_const_one_ != nullptr) {
-    HIXL_CHK_ACL(aclrtFree(dev_const_one_));
+    HIXL_CHK_ACL(aclrtFree(dev_const_one_), "[TransferPool] aclrtFree dev_const_one_ failed. device_id=%d", device_id_);
     dev_const_one_ = nullptr;
     HIXL_LOGI("[TransferPool] released dev_const_one_ on device %d", device_id_);
   }
@@ -989,13 +1007,15 @@ void TransferPool::DeinitAllSlotsLocked() {
   atomic_ubmem_write_.store(nullptr, std::memory_order_release);
   if (kernel_bin_handle_ != nullptr) {
     const hixl::TemporaryRtContext rts_guard(rts_context_);
-    HIXL_CHK_ACL(aclrtBinaryUnLoad(kernel_bin_handle_));
+    HIXL_CHK_ACL(aclrtBinaryUnLoad(kernel_bin_handle_),
+                 "[TransferPool] aclrtBinaryUnLoad kernel binary failed. device_id=%d", device_id_);
     kernel_bin_handle_ = nullptr;
     device_func_handles_ = {};
   }
   if (rts_context_ != nullptr) {
     HIXL_LOGI("[TransferPool] destroying rts context %p", rts_context_);
-    HIXL_CHK_ACL(aclrtDestroyContext(rts_context_));
+    HIXL_CHK_ACL(aclrtDestroyContext(rts_context_),
+                 "[TransferPool] aclrtDestroyContext rts_context_ failed. device_id=%d", device_id_);
     rts_context_ = nullptr;
   }
   slots_.clear();
@@ -1008,7 +1028,8 @@ Status TransferPool::EnsureContextLocked(Slot &slot) const {
     return SUCCESS;
   }
   aclrtContext ctx = nullptr;
-  HIXL_CHK_ACL_RET(aclrtCreateContext(&ctx, device_id_));
+  HIXL_CHK_ACL_RET(aclrtCreateContext(&ctx, device_id_),
+                   "[TransferPool] aclrtCreateContext slot ctx failed. device_id=%d", device_id_);
   slot.ctx = ctx;
   return SUCCESS;
 }
@@ -1020,9 +1041,10 @@ Status TransferPool::EnsureDefaultStreamLocked(Slot &slot) const {
   HIXL_CHK_BOOL_RET_STATUS(slot.ctx != nullptr, FAILED, "[TransferPool] EnsureDefaultStreamLocked: slot.ctx is null");
   const hixl::TemporaryRtContext guard(slot.ctx);
   aclrtStream stream = nullptr;
-  HIXL_CHK_ACL_RET(aclrtCtxGetCurrentDefaultStream(&stream), "[TransferPool] aclrtCtxGetCurrentDefaultStream failed");
+  HIXL_CHK_ACL_RET(aclrtCtxGetCurrentDefaultStream(&stream),
+                   "[TransferPool] aclrtCtxGetCurrentDefaultStream failed. device_id=%d", device_id_);
   HIXL_CHK_ACL_RET(aclrtSetStreamFailureMode(stream, ACL_STOP_ON_FAILURE),
-                   "[TransferPool] aclrtSetStreamFailureMode failed");
+                   "[TransferPool] aclrtSetStreamFailureMode failed. device_id=%d", device_id_);
   slot.stream = stream;
   return SUCCESS;
 }
@@ -1046,17 +1068,18 @@ Status TransferPool::CreateUbMemStreamLocked(Slot &slot) const {
   const hixl::TemporaryRtContext guard(slot.ctx);
   aclrtStream stream = nullptr;
   HIXL_CHK_ACL_RET(aclrtCreateStreamWithConfig(&stream, 0U, ACL_STREAM_DEVICE_USE_ONLY),
-                   "[TransferPool] aclrtCreateStreamWithConfig ubmem stream failed");
+                   "[TransferPool] aclrtCreateStreamWithConfig ubmem stream failed. device_id=%d", device_id_);
   slot.ubmem_stream = stream;
   return SUCCESS;
 }
 
-void TransferPool::DestroyUbMemStreamLocked(Slot &slot) {
+void TransferPool::DestroyUbMemStreamLocked(Slot &slot) const {
   if (slot.ubmem_stream == nullptr) {
     return;
   }
   const hixl::TemporaryRtContext guard(slot.ctx);
-  HIXL_CHK_ACL(aclrtDestroyStream(slot.ubmem_stream), "[TransferPool] aclrtDestroyStream ubmem stream failed");
+  HIXL_CHK_ACL(aclrtDestroyStream(slot.ubmem_stream),
+               "[TransferPool] aclrtDestroyStream ubmem stream failed. device_id=%d", device_id_);
   slot.ubmem_stream = nullptr;
 }
 
@@ -1078,7 +1101,8 @@ Status TransferPool::EnsureUbMemStream(SlotHandle &handle) {
                            "[TransferPool] EnsureUbMemStream device_id mismatch. pool=%d handle=%d", device_id_,
                            handle.device_id);
   HIXL_CHK_BOOL_RET_STATUS(handle.slot_index < pool_size_, PARAM_INVALID,
-                           "[TransferPool] EnsureUbMemStream invalid slot index %u", handle.slot_index);
+                           "[TransferPool] EnsureUbMemStream invalid slot index %u, valid range=[0, %u) (device_id=%d)",
+                           handle.slot_index, pool_size_, device_id_);
   Slot &slot = slots_[handle.slot_index];
   HIXL_CHK_BOOL_RET_STATUS(slot_bits_.IsTaken(handle.slot_index), FAILED,
                            "[TransferPool] EnsureUbMemStream slot %u is not in use", handle.slot_index);
@@ -1093,11 +1117,12 @@ Status TransferPool::EnsureDevConstOneLocked() {
     return SUCCESS;
   }
   HIXL_CHK_ACL_RET(aclrtMalloc(&dev_const_one_, sizeof(uint64_t), ACL_MEM_MALLOC_NORMAL_ONLY),
-                   "[TransferPool] aclrtMalloc dev_const_one_ failed");
+                   "[TransferPool] aclrtMalloc dev_const_one_ failed. device_id=%d size=%zu bytes", device_id_,
+                   sizeof(uint64_t));
   constexpr uint64_t host_one = 1U;
   HIXL_CHK_ACL_RET(
       aclrtMemcpy(dev_const_one_, sizeof(uint64_t), &host_one, sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE),
-      "[TransferPool] aclrtMemcpy dev_const_one_ failed");
+      "[TransferPool] aclrtMemcpy dev_const_one_ failed. device_id=%d size=%zu bytes", device_id_, sizeof(uint64_t));
   HIXL_LOGI("[TransferPool] dev_const_one initialized at %p on device %d", dev_const_one_, device_id_);
   return SUCCESS;
 }
@@ -1105,22 +1130,29 @@ Status TransferPool::EnsureDevConstOneLocked() {
 Status TransferPool::AllocErrFlagHostMappedLocked(uint64_t total_size, uint32_t logic_dev_id) {
   err_flag_from_device_ = false;
   void *host_va = nullptr;
-  HIXL_CHK_ACL_RET(aclrtMallocHost(&host_va, total_size), "[TransferPool] aclrtMallocHost err_flag failed");
+  HIXL_CHK_ACL_RET(aclrtMallocHost(&host_va, total_size),
+                   "[TransferPool] aclrtMallocHost err_flag failed. device_id=%d size=%lu bytes", device_id_,
+                   total_size);
   HIXL_DISMISSABLE_GUARD(err_flag_guard, ([this, &host_va]() {
                            if (host_va != nullptr) {
-                             HIXL_CHK_ACL(aclrtFreeHost(host_va));
+                             HIXL_CHK_ACL(aclrtFreeHost(host_va),
+                                          "[TransferPool] aclrtFreeHost err_flag failed. device_id=%d", device_id_);
                              host_va = nullptr;
                            }
                            err_flag_host_base_ = nullptr;
                            err_flag_device_base_ = nullptr;
                          }));
-  HIXL_CHK_ACL_RET(aclrtMemset(host_va, total_size, 0, total_size), "[TransferPool] aclrtMemset err_flag failed");
+  HIXL_CHK_ACL_RET(aclrtMemset(host_va, total_size, 0, total_size),
+                   "[TransferPool] aclrtMemset err_flag failed. device_id=%d size=%lu bytes", device_id_, total_size);
 
   void *device_va = nullptr;
   const Status reg_ret =
       AscendHalProxy::HostRegister(host_va, total_size, kHostMemMapDevPcieTh, logic_dev_id, &device_va);
   if (reg_ret != SUCCESS) {
-    HIXL_LOGW("[TransferPool] halHostRegister HOST_MEM_MAP_DEV_PCIE_TH failed, continue without device mapping");
+    HIXL_LOGW(
+        "[TransferPool] halHostRegister HOST_MEM_MAP_DEV_PCIE_TH failed, continue without device mapping. "
+        "ret=%d size=%lu bytes device_id=%d logic_dev_id=%u",
+        static_cast<int32_t>(reg_ret), total_size, device_id_, logic_dev_id);
     return SUCCESS;
   }
 
@@ -1135,7 +1167,8 @@ Status TransferPool::AllocErrFlagDeviceMappedLocked(uint64_t total_size, uint32_
   void *device_va = nullptr;
   HIXL_DISMISSABLE_GUARD(err_flag_guard, ([this, &device_va]() {
                            if (device_va != nullptr) {
-                             HIXL_CHK_ACL(aclrtFree(device_va));
+                             HIXL_CHK_ACL(aclrtFree(device_va),
+                                          "[TransferPool] aclrtFree err_flag device failed. device_id=%d", device_id_);
                              device_va = nullptr;
                            }
                            err_flag_host_base_ = nullptr;
@@ -1143,13 +1176,18 @@ Status TransferPool::AllocErrFlagDeviceMappedLocked(uint64_t total_size, uint32_
                            err_flag_from_device_ = false;
                          }));
   HIXL_CHK_ACL_RET(aclrtMalloc(&device_va, total_size, static_cast<aclrtMemMallocPolicy>(ACL_MEM_TYPE_HIGH_BAND_WIDTH)),
-                   "[TransferPool] aclrtMalloc err_flag device failed");
-  HIXL_CHK_ACL_RET(aclrtMemset(device_va, total_size, 0, total_size), "[TransferPool] aclrtMemset err_flag failed");
+                   "[TransferPool] aclrtMalloc err_flag device failed. device_id=%d size=%lu bytes", device_id_,
+                   total_size);
+  HIXL_CHK_ACL_RET(aclrtMemset(device_va, total_size, 0, total_size),
+                   "[TransferPool] aclrtMemset err_flag failed. device_id=%d size=%lu bytes", device_id_, total_size);
 
   void *host_va = nullptr;
   const Status reg_ret = AscendHalProxy::HostRegister(device_va, total_size, kDevSvmMapHost, logic_dev_id, &host_va);
   if (reg_ret != SUCCESS) {
-    HIXL_LOGW("[TransferPool] halHostRegister DEV_SVM_MAP_HOST failed, continue without host mapping");
+    HIXL_LOGW(
+        "[TransferPool] halHostRegister DEV_SVM_MAP_HOST failed, continue without host mapping. "
+        "ret=%d size=%lu bytes device_id=%d logic_dev_id=%u",
+        static_cast<int32_t>(reg_ret), total_size, device_id_, logic_dev_id);
     return SUCCESS;
   }
 
@@ -1174,14 +1212,17 @@ Status TransferPool::EnsureErrFlagMemLocked() {
   // Same rule as the kernel argument arena.
   if (from_device) {
     HIXL_CHK_STATUS_RET(AllocErrFlagDeviceMappedLocked(total_size, static_cast<uint32_t>(logic_dev_id)),
-                        "[TransferPool] AllocErrFlagDeviceMappedLocked failed");
+                        "[TransferPool] AllocErrFlagDeviceMappedLocked failed. device_id=%d size=%lu bytes", device_id_,
+                        total_size);
   } else {
     HIXL_CHK_STATUS_RET(AllocErrFlagHostMappedLocked(total_size, static_cast<uint32_t>(logic_dev_id)),
-                        "[TransferPool] AllocErrFlagHostMappedLocked failed");
+                        "[TransferPool] AllocErrFlagHostMappedLocked failed. device_id=%d size=%lu bytes", device_id_,
+                        total_size);
   }
-  HIXL_LOGI("[TransferPool] err_flag block initialized. host=%p device_base=%p size=%lu device_id=%d from_device=%d",
-            err_flag_host_base_, err_flag_device_base_, total_size, device_id_,
-            static_cast<int32_t>(err_flag_from_device_));
+  HIXL_LOGI(
+      "[TransferPool] err_flag block initialized. host=%p device_base=%p size=%lu bytes device_id=%d "
+      "from_device=%d",
+      err_flag_host_base_, err_flag_device_base_, total_size, device_id_, static_cast<int32_t>(err_flag_from_device_));
   return SUCCESS;
 }
 
@@ -1203,10 +1244,12 @@ void TransferPool::FreeErrFlagMemLocked() {
   }
   if (err_flag_from_device_) {
     if (err_flag_device_base_ != nullptr) {
-      HIXL_CHK_ACL(aclrtFree(err_flag_device_base_));
+      HIXL_CHK_ACL(aclrtFree(err_flag_device_base_), "[TransferPool] aclrtFree err_flag device failed. device_id=%d",
+                   device_id_);
     }
   } else if (err_flag_host_base_ != nullptr) {
-    HIXL_CHK_ACL(aclrtFreeHost(err_flag_host_base_));
+    HIXL_CHK_ACL(aclrtFreeHost(err_flag_host_base_), "[TransferPool] aclrtFreeHost err_flag failed. device_id=%d",
+                 device_id_);
   }
   err_flag_host_base_ = nullptr;
   err_flag_device_base_ = nullptr;
@@ -1273,7 +1316,7 @@ void TransferPool::ResetSlotFlagLocked(Slot &slot) const {
 
 void TransferPool::FreeFlagBlockLocked() {
   if (flag_device_base_ != nullptr) {
-    HIXL_CHK_ACL(aclrtFree(flag_device_base_));
+    HIXL_CHK_ACL(aclrtFree(flag_device_base_), "[TransferPool] aclrtFree flag block failed. device_id=%d", device_id_);
   }
   flag_device_base_ = nullptr;
 }
@@ -1287,13 +1330,14 @@ Status TransferPool::EnsureDeviceKernelsLocked() {
   const hixl::TemporaryRtContext rts_guard(rts_context_);
   HIXL_CHK_STATUS_RET(hixl::LoadDeviceKernelAndGetHandles(kDeviceFuncGet, kDeviceFuncPut, kernel_bin_handle_,
                                                           device_func_handles_, kDeviceFuncSyncContext),
-                      "[TransferPool] LoadDeviceKernelAndGetHandles failed");
+                      "[TransferPool] LoadDeviceKernelAndGetHandles failed. device_id=%d", device_id_);
   HIXL_CHECK_NOTNULL(device_func_handles_.batch_get, "[TransferPool] batch get func is null");
   HIXL_CHECK_NOTNULL(device_func_handles_.batch_put, "[TransferPool] batch put func is null");
   HIXL_CHECK_NOTNULL(device_func_handles_.sync_transfer_context, "[TransferPool] sync transfer context func is null");
   atomic_batch_get_.store(device_func_handles_.batch_get, std::memory_order_release);
   atomic_batch_put_.store(device_func_handles_.batch_put, std::memory_order_release);
-  HIXL_CHK_STATUS_RET(LoadOptionalUbMemKernelsLocked(), "[TransferPool] LoadOptionalUbMemKernelsLocked failed");
+  HIXL_CHK_STATUS_RET(LoadOptionalUbMemKernelsLocked(),
+                      "[TransferPool] LoadOptionalUbMemKernelsLocked failed. device_id=%d", device_id_);
   return SUCCESS;
 }
 
@@ -1301,7 +1345,8 @@ Status TransferPool::LoadOptionalUbMemKernelsLocked() {
   std::vector<aclrtFuncHandle> handles;
   const Status ret = LoadDeviceKernelFunctions({kUbMemFuncRead, kUbMemFuncWrite}, kernel_bin_handle_, handles);
   if (ret != SUCCESS || handles.size() != 2U || handles[0U] == nullptr || handles[1U] == nullptr) {
-    HIXL_LOGW("[TransferPool] UbMem AICPU kernels are unavailable, device_id=%d", device_id_);
+    HIXL_LOGW("[TransferPool] UbMem AICPU kernels are unavailable, device_id=%d ret=%u handles=%zu", device_id_,
+              static_cast<uint32_t>(ret), handles.size());
     device_func_handles_.ubmem_batch_read = nullptr;
     device_func_handles_.ubmem_batch_write = nullptr;
     atomic_ubmem_read_.store(nullptr, std::memory_order_release);
@@ -1317,14 +1362,16 @@ Status TransferPool::LoadOptionalUbMemKernelsLocked() {
 
 Status TransferPool::LaunchSyncContextKernelLocked(std::vector<HixlTransferContextSyncEntry> &entries,
                                                    std::vector<uint32_t> &states, bool readback_entries) const {
-  HIXL_CHECK_NOTNULL(device_func_handles_.sync_transfer_context);
+  HIXL_CHECK_NOTNULL(device_func_handles_.sync_transfer_context,
+                     "[TransferPool] sync transfer context func is null when launching sync context kernel");
   HIXL_CHECK_NOTNULL(rts_context_, "[TransferPool] rts_context_ is null when launching sync context kernel");
-  HIXL_CHK_BOOL_RET_STATUS(!entries.empty(), PARAM_INVALID, "[TransferPool] sync context entries is empty");
+  HIXL_CHK_BOOL_RET_STATUS(!entries.empty(), PARAM_INVALID, "[TransferPool] sync context entries are empty");
   const hixl::TemporaryRtContext rts_guard(rts_context_);
   const size_t entry_bytes = entries.size() * sizeof(HixlTransferContextSyncEntry);
   void *dev_entries = nullptr;
   HIXL_CHK_ACL_RET(aclrtMalloc(&dev_entries, entry_bytes, ACL_MEM_MALLOC_NORMAL_ONLY),
-                   "[TransferPool] aclrtMalloc sync context entries failed");
+                   "[TransferPool] aclrtMalloc sync context entries failed. size=%zu bytes device_id=%d", entry_bytes,
+                   device_id_);
   HIXL_DISMISSABLE_GUARD(free_dev_entries, ([dev_entries]() {
                            HIXL_CHK_ACL(aclrtFree(dev_entries), "[TransferPool] aclrtFree sync context entries failed");
                          }));
@@ -1332,12 +1379,14 @@ Status TransferPool::LaunchSyncContextKernelLocked(std::vector<HixlTransferConte
   const size_t state_bytes = states.size() * sizeof(uint32_t);
   void *dev_states = nullptr;
   HIXL_CHK_ACL_RET(aclrtMalloc(&dev_states, state_bytes, ACL_MEM_MALLOC_NORMAL_ONLY),
-                   "[TransferPool] aclrtMalloc sync context states failed");
+                   "[TransferPool] aclrtMalloc sync context states failed. size=%zu bytes device_id=%d", state_bytes,
+                   device_id_);
   HIXL_DISMISSABLE_GUARD(free_dev_states, ([dev_states]() {
                            HIXL_CHK_ACL(aclrtFree(dev_states), "[TransferPool] aclrtFree sync context states failed");
                          }));
   HIXL_CHK_ACL_RET(aclrtMemcpy(dev_entries, entry_bytes, entries.data(), entry_bytes, ACL_MEMCPY_HOST_TO_DEVICE),
-                   "[TransferPool] aclrtMemcpy sync context entries H2D failed");
+                   "[TransferPool] aclrtMemcpy sync context entries H2D failed. size=%zu bytes device_id=%d",
+                   entry_bytes, device_id_);
   HixlTransferContextSyncParam param{};
   param.entry_list_addr = PtrToValue(dev_entries);
   param.state_list_addr = PtrToValue(dev_states);
@@ -1345,12 +1394,15 @@ Status TransferPool::LaunchSyncContextKernelLocked(std::vector<HixlTransferConte
   param.version = kHixlSyncParamVersion;
   param.host_exception_enabled = host_exception_enabled_;
   HIXL_CHK_STATUS_RET(LaunchSyncContextKernelOnStreamLocked(param),
-                      "[TransferPool] launch HixlSyncTransferContext kernel failed");
+                      "[TransferPool] launch HixlSyncTransferContext kernel failed. entries=%u device_id=%d",
+                      param.entry_num, device_id_);
   HIXL_CHK_ACL_RET(aclrtMemcpy(states.data(), state_bytes, dev_states, state_bytes, ACL_MEMCPY_DEVICE_TO_HOST),
-                   "[TransferPool] aclrtMemcpy sync context states D2H failed");
+                   "[TransferPool] aclrtMemcpy sync context states D2H failed. size=%zu bytes device_id=%d",
+                   state_bytes, device_id_);
   if (readback_entries) {
     HIXL_CHK_ACL_RET(aclrtMemcpy(entries.data(), entry_bytes, dev_entries, entry_bytes, ACL_MEMCPY_DEVICE_TO_HOST),
-                     "[TransferPool] aclrtMemcpy sync context entries D2H failed");
+                     "[TransferPool] aclrtMemcpy sync context entries D2H failed. size=%zu bytes device_id=%d",
+                     entry_bytes, device_id_);
   }
   HIXL_LOGD("[TransferPool] Launch HixlSyncTransferContext end. entries=%zu device_id=%d", entries.size(), device_id_);
   return SUCCESS;
@@ -1359,22 +1411,29 @@ Status TransferPool::LaunchSyncContextKernelLocked(std::vector<HixlTransferConte
 Status TransferPool::LaunchSyncContextKernelOnStreamLocked(HixlTransferContextSyncParam &param) const {
   aclrtArgsHandle args_handle = nullptr;
   HIXL_CHK_ACL_RET(aclrtKernelArgsInit(device_func_handles_.sync_transfer_context, &args_handle),
-                   "[TransferPool] aclrtKernelArgsInit HixlSyncTransferContext failed");
+                   "[TransferPool] aclrtKernelArgsInit HixlSyncTransferContext failed. device_id=%d", device_id_);
   aclrtParamHandle para_handle = nullptr;
   HIXL_CHK_ACL_RET(aclrtKernelArgsAppend(args_handle, &param, sizeof(HixlTransferContextSyncParam), &para_handle),
-                   "[TransferPool] aclrtKernelArgsAppend HixlSyncTransferContext failed");
-  HIXL_CHK_ACL_RET(aclrtKernelArgsFinalize(args_handle), "[TransferPool] aclrtKernelArgsFinalize failed");
+                   "[TransferPool] aclrtKernelArgsAppend HixlSyncTransferContext failed. entries=%u device_id=%d",
+                   param.entry_num, device_id_);
+  HIXL_CHK_ACL_RET(aclrtKernelArgsFinalize(args_handle),
+                   "[TransferPool] aclrtKernelArgsFinalize failed. entries=%u device_id=%d", param.entry_num,
+                   device_id_);
   aclrtStream stream = nullptr;
   HIXL_CHK_ACL_RET(aclrtCtxGetCurrentDefaultStream(&stream),
-                   "[TransferPool] aclrtCtxGetCurrentDefaultStream for HixlSyncTransferContext failed");
+                   "[TransferPool] aclrtCtxGetCurrentDefaultStream for HixlSyncTransferContext failed. device_id=%d",
+                   device_id_);
   constexpr uint32_t kBlockDim = 1U;
   HIXL_LOGD("[TransferPool] Launch HixlSyncTransferContext start. entries=%u stream=%p device_id=%d", param.entry_num,
             stream, device_id_);
   HIXL_CHK_ACL_RET(aclrtLaunchKernelWithConfig(device_func_handles_.sync_transfer_context, kBlockDim, stream, nullptr,
                                                args_handle, nullptr),
-                   "[TransferPool] aclrtLaunchKernelWithConfig HixlSyncTransferContext failed");
+                   "[TransferPool] aclrtLaunchKernelWithConfig HixlSyncTransferContext failed. entries=%u device_id=%d",
+                   param.entry_num, device_id_);
   HIXL_CHK_ACL_RET(aclrtSynchronizeStreamWithTimeout(stream, static_cast<int32_t>(kSyncContextKernelTimeoutMs)),
-                   "[TransferPool] aclrtSynchronizeStreamWithTimeout HixlSyncTransferContext failed");
+                   "[TransferPool] aclrtSynchronizeStreamWithTimeout HixlSyncTransferContext failed. timeout=%u ms "
+                   "device_id=%d",
+                   kSyncContextKernelTimeoutMs, device_id_);
   return SUCCESS;
 }
 
@@ -1386,21 +1445,24 @@ Status TransferPool::SyncContextsLocked(const std::vector<HixlTransferContextSyn
   HIXL_CHK_BOOL_RET_STATUS(device_func_handles_.sync_transfer_context != nullptr, FAILED,
                            "[TransferPool] sync context func is null");
   std::vector<HixlTransferContextSyncEntry> pending = entries;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kSyncContextRetryTimeoutMs);
+  const auto start = std::chrono::steady_clock::now();
+  const auto deadline = start + std::chrono::milliseconds(kSyncContextRetryTimeoutMs);
   std::vector<uint32_t> pending_states;
   while (!pending.empty()) {
     std::vector<HixlTransferContextSyncEntry> retry_entries;
     std::vector<uint32_t> retry_states;
     HIXL_CHK_STATUS_RET(
         RunSyncContextOnceLocked(pending, op, expect_state, retry_entries, retry_states, out_dispatched),
-        "[TransferPool] run sync context failed");
+        "[TransferPool] run sync context failed. op=%u pending=%zu device_id=%d", op, pending.size(), device_id_);
     pending.swap(retry_entries);
     pending_states.swap(retry_states);
     if (pending.empty()) {
       return SUCCESS;
     }
-    if (std::chrono::steady_clock::now() >= deadline) {
-      return HandleSyncContextTimeout(pending, pending_states, op);
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+      const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
+      return HandleSyncContextTimeout(pending, pending_states, op, static_cast<uint64_t>(elapsed_ms));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(kSyncContextRetryIntervalMs));
   }
@@ -1435,8 +1497,10 @@ Status TransferPool::CollectRetrySyncEntries(const std::vector<HixlTransferConte
       continue;
     }
     HIXL_CHK_BOOL_RET_STATUS(state == TRANSFER_THREAD_STATE_DELETING, FAILED,
-                             "[TransferPool] unexpected transfer context state:%u, thread:%lu, op:%u, expect:%u", state,
-                             static_cast<uint64_t>(entries[i].thread), op, expect_state);
+                             "[TransferPool] unexpected transfer context state:%u, thread:%lu, op:%u, expect:%u, "
+                             "expected_normal_state:%u",
+                             state, static_cast<uint64_t>(entries[i].thread), op, TRANSFER_THREAD_STATE_DELETING,
+                             expect_state);
     HixlTransferContextSyncEntry entry{};
     entry.thread = entries[i].thread;
     entry.op = op;
@@ -1449,16 +1513,27 @@ Status TransferPool::CollectRetrySyncEntries(const std::vector<HixlTransferConte
 }
 
 Status TransferPool::HandleSyncContextTimeout(const std::vector<HixlTransferContextSyncEntry> &pending,
-                                              const std::vector<uint32_t> &states, uint32_t op) const {
+                                              const std::vector<uint32_t> &states, uint32_t op,
+                                              uint64_t elapsed_ms) const {
   HIXL_CHK_BOOL_RET_STATUS(op == TRANSFER_CONTEXT_OP_DELETE, TIMEOUT,
-                           "[TransferPool] sync transfer context timeout, pending:%zu, op:%u, device_id:%d",
-                           pending.size(), op, device_id_);
-  for (size_t i = 0U; i < pending.size(); ++i) {
+                           "[TransferPool] sync transfer context timeout, pending:%zu, op:%u, elapsed:%lu ms, "
+                           "timeout:%u ms, device_id:%d",
+                           pending.size(), op, elapsed_ms, kSyncContextRetryTimeoutMs, device_id_);
+  constexpr size_t kMaxTimeoutDetailLogs = 4U;
+  const size_t detail_count = std::min(pending.size(), kMaxTimeoutDetailLogs);
+  for (size_t i = 0U; i < detail_count; ++i) {
     const uint32_t state = (i < states.size()) ? states[i] : TRANSFER_THREAD_STATE_DELETING;
-    HIXL_EVENT(
-        "[TransferPool] delete transfer context timeout after %u ms, force cleanup. thread=%lu state=%u device_id=%d",
+    HIXL_LOGD(
+        "[TransferPool] delete transfer context timeout after %u ms, force cleanup. "
+        "thread=%lu state=%u device_id=%d",
         kSyncContextRetryTimeoutMs, static_cast<uint64_t>(pending[i].thread), state, device_id_);
   }
+  if (pending.size() > detail_count) {
+    HIXL_LOGD("[TransferPool] delete transfer context timeout details omitted, omitted=%zu",
+              pending.size() - detail_count);
+  }
+  HIXL_EVENT("[TransferPool] delete transfer context timeout after %u ms, force cleanup. pending=%zu device_id=%d",
+             kSyncContextRetryTimeoutMs, pending.size(), device_id_);
   return SUCCESS;
 }
 
@@ -1511,12 +1586,13 @@ Status TransferPool::DestroySlotLocked(Slot &slot, bool sync_context) const {
   DestroyUbMemStreamLocked(slot);
   if (sync_context) {
     Status ret = SyncOneTransferContextLocked(slot, TRANSFER_CONTEXT_OP_DELETE, TRANSFER_THREAD_STATE_DELETED);
-    HIXL_CHK_STATUS(ret, "[TransferPool] delete transfer context failed before slot destroy");
+    HIXL_CHK_STATUS(ret, "[TransferPool] delete transfer context failed before slot destroy. device_id=%d", device_id_);
   }
   {
     hixl::TemporaryRtContext with_context(slot.ctx);
     if (slot.notify != nullptr) {
-      HIXL_CHK_ACL(aclrtDestroyNotify(slot.notify));
+      HIXL_CHK_ACL(aclrtDestroyNotify(slot.notify),
+                   "[TransferPool] aclrtDestroyNotify slot notify failed. device_id=%d", device_id_);
       slot.notify = nullptr;
       slot.notify_id = 0U;
       slot.notify_addr = 0U;
@@ -1535,7 +1611,8 @@ Status TransferPool::DestroySlotLocked(Slot &slot, bool sync_context) const {
   }
   if (slot.ctx != nullptr) {
     HIXL_LOGI("[TransferPool] destroying context %p", slot.ctx);
-    HIXL_CHK_ACL(aclrtDestroyContext(slot.ctx), "destroy context failed");
+    HIXL_CHK_ACL(aclrtDestroyContext(slot.ctx), "[TransferPool] aclrtDestroyContext slot ctx failed. device_id=%d",
+                 device_id_);
     slot.ctx = nullptr;
   }
   slot.stream = nullptr;

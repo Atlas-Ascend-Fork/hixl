@@ -59,18 +59,24 @@ Status HixlClient::Initialize(const std::vector<EndpointConfig> &local_endpoint_
   std::unique_lock<std::shared_mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(!local_endpoint_list.empty(), PARAM_INVALID, "The input local_endpoint_list is empty");
   connection_ = MakeShared<CtrlMsgPlugin>();
-  HIXL_CHECK_NOTNULL(connection_);
+  HIXL_CHECK_NOTNULL(connection_, "Failed to create control connection plugin, local_engine:%s, remote_engine:%s",
+                     local_engine_.c_str(), remote_engine_.c_str());
   HIXL_DISMISSABLE_GUARD(close_ctrl_socket, [this] { CloseCtrlSocket(); });
-  HIXL_CHK_STATUS_RET(connection_->Initialize(), "Failed to initialize control connection");
+  HIXL_CHK_STATUS_RET(connection_->Initialize(), "Failed to initialize control connection, peer_ip:%s, peer_port:%u",
+                      server_ip_.c_str(), server_port_);
   std::vector<EndpointConfig> remote_endpoint_list;
-  HIXL_CHK_STATUS_RET(connection_->Connect(server_ip_, server_port_, timeout_ms), "Connect socket failed");
+  HIXL_CHK_STATUS_RET(connection_->Connect(server_ip_, server_port_, timeout_ms),
+                      "Connect socket failed, peer_ip:%s, peer_port:%u, timeout:%u ms", server_ip_.c_str(),
+                      server_port_, timeout_ms);
   HIXL_CHK_STATUS_RET(connection_->SetTcpUserTimeout(kTcpUserTimeoutMs),
                       "Failed to set TCP_USER_TIMEOUT, peer_ip:%s, peer_port:%u", server_ip_.c_str(), server_port_);
   HIXL_CHK_STATUS_RET(SendEndpointInfoReq(connection_, CtrlMsgType::kGetEndpointInfoReq, timeout_ms),
                       "HixlClient send GetEndpointInfoReq failed, connection:%s", connection_->Desc().c_str());
   HIXL_CHK_STATUS_RET(RecvEndpointInfoResp(connection_, remote_endpoint_list, timeout_ms),
                       "HixlClient receive GetEndpointInfoResp failed, connection:%s", connection_->Desc().c_str());
-  HIXL_CHK_BOOL_RET_STATUS(!remote_endpoint_list.empty(), FAILED, "HixlClient received empty remote_endpoint_list");
+  HIXL_CHK_BOOL_RET_STATUS(!remote_endpoint_list.empty(), FAILED,
+                           "HixlClient received empty remote_endpoint_list, local_engine:%s, remote_engine:%s",
+                           local_engine_.c_str(), remote_engine_.c_str());
   std::vector<RoutePlan> plans;
   HIXL_CHK_STATUS_RET(
       EndpointMatcher::MatchRoutePlans(local_endpoint_list, remote_endpoint_list, plans, global_config_),
@@ -140,7 +146,11 @@ Status HixlClient::RecvEndpointInfoResp(const CtrlMsgPluginPtr &connection,
   HIXL_EVENT("[HixlClient] RecvEndpointInfoResp: receiving remote_endpoint_list body (%" PRIu64
              " bytes) from connection=%s begin",
              body_size, connection->Desc().c_str());
-  HIXL_CHK_STATUS_RET(connection->Recv(body.data(), static_cast<uint32_t>(body_size), timeout_ms));
+  HIXL_CHK_STATUS_RET(connection->Recv(body.data(), static_cast<uint32_t>(body_size), timeout_ms),
+                      "HixlClient receive endpoint info body failed, body_size:%" PRIu64
+                      " bytes, timeout:%u ms, "
+                      "connection:%s",
+                      body_size, timeout_ms, connection->Desc().c_str());
   HIXL_EVENT("[HixlClient] RecvEndpointInfoResp: receiving remote_endpoint_list body (%" PRIu64
              " bytes) from connection=%s success",
              body_size, connection->Desc().c_str());
@@ -162,7 +172,10 @@ Status HixlClient::RegisterMem(const std::vector<MemHandleInfo> &mem_info_list) 
   std::unique_lock<std::shared_mutex> lock(mutex_);
   HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
   for (const auto &mi : mem_info_list) {
-    HIXL_CHK_STATUS_RET(client_transport_->RegisterMem(mi));
+    HIXL_CHK_STATUS_RET(client_transport_->RegisterMem(mi),
+                        "HixlClient register memory failed, remote_engine:%s, mem_handle:%p, addr:0x%lx, "
+                        "len:%zu bytes",
+                        remote_engine_.c_str(), mi.mem_handle, mi.mem.addr, mi.mem.len);
   }
   if (is_connected_) {
     // 活链路上新增的注册：transport 已收到，传输通道需重连后才会拉取。失败推送不置脏。
@@ -281,7 +294,8 @@ Status HixlClient::Connect(uint32_t timeout_ms) {
   } else if (ret != SUCCESS) {
     CheckAliveAndLogLocked("connect");
   }
-  HIXL_CHK_STATUS_RET(ret, "HixlClient Connect failed");
+  HIXL_CHK_STATUS_RET(ret, "HixlClient Connect failed, local_engine:%s, remote_engine:%s, timeout_ms:%u",
+                      local_engine_.c_str(), remote_engine_.c_str(), timeout_ms);
   HIXL_DISMISS_GUARD(dump_guard);
   is_connected_ = true;
   HIXL_EVENT("[HixlClient] connect link success, local_engine:%s, remote_engine:%s, timeout_ms:%u",
@@ -295,9 +309,13 @@ Status HixlClient::TransferSync(const std::vector<TransferOpDesc> &op_descs, Tra
   Status ret = SUCCESS;
   {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "HixlClient TransferSync failed, op_descs is empty");
-    HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
-    HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected");
+    HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID,
+                             "HixlClient TransferSync failed, op_descs is empty, remote_engine:%s",
+                             remote_engine_.c_str());
+    HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized, remote_engine:%s",
+                             remote_engine_.c_str());
+    HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected, remote_engine:%s",
+                             remote_engine_.c_str());
     HIXL_DISMISSABLE_GUARD(dump_guard,
                            [this]() { client_transport_->Dump("transfer sync failed", DumpLogLevel::ERROR); });
     ret = client_transport_->TransferSync(op_descs, operation, timeout_ms);
@@ -318,9 +336,13 @@ Status HixlClient::TransferAsync(const std::vector<TransferOpDesc> &op_descs, Tr
   Status ret = SUCCESS;
   {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "HixlClient TransferAsync failed, op_descs is empty");
-    HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected");
-    HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized");
+    HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID,
+                             "HixlClient TransferAsync failed, op_descs is empty, remote_engine:%s",
+                             remote_engine_.c_str());
+    HIXL_CHK_BOOL_RET_STATUS(is_connected_, NOT_CONNECTED, "HixlClient is not connected, remote_engine:%s",
+                             remote_engine_.c_str());
+    HIXL_CHK_BOOL_RET_STATUS(client_transport_ != nullptr, FAILED, "HixlClient is not initialized, remote_engine:%s",
+                             remote_engine_.c_str());
     HIXL_DISMISSABLE_GUARD(dump_guard,
                            [this]() { client_transport_->Dump("transfer async failed", DumpLogLevel::ERROR); });
     HixlProfType prof_type = (operation == READ ? HixlProfType::HixlOpBatchRead : HixlProfType::HixlOpBatchWrite);
@@ -344,7 +366,8 @@ Status HixlClient::TransferAsync(const std::vector<TransferOpDesc> &op_descs, Tr
     }
   }
   CheckAliveAndLog(ret, "transfer async");
-  HIXL_CHK_STATUS_RET(ret, "HixlClient TransferAsync failed");
+  HIXL_CHK_STATUS_RET(ret, "HixlClient TransferAsync failed, local_engine:%s, remote_engine:%s", local_engine_.c_str(),
+                      remote_engine_.c_str());
   return ret;
 }
 
@@ -476,7 +499,9 @@ Status HixlClient::RecvNotifyAck(const CtrlMsgPluginPtr &connection, int32_t tim
   HIXL_CHK_BOOL_RET_STATUS(header.magic == kMagicNumber, PARAM_INVALID,
                            "Invalid magic for NotifyAck, expect:0x%X, actual:0x%X", kMagicNumber, header.magic);
   HIXL_CHK_BOOL_RET_STATUS(header.body_size > sizeof(CtrlMsgType) && header.body_size <= kMaxRecvRespBodySize,
-                           PARAM_INVALID, "Invalid body_size for NotifyAck, body_size:%lu", header.body_size);
+                           PARAM_INVALID,
+                           "Invalid body_size for NotifyAck, body_size:%" PRIu64 ", must be in (%zu, %" PRIu64 "]",
+                           header.body_size, sizeof(CtrlMsgType), kMaxRecvRespBodySize);
 
   const uint64_t body_size = header.body_size;
   std::vector<uint8_t> body(body_size);

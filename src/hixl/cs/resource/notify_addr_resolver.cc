@@ -21,9 +21,9 @@ constexpr rtDevResProcType_t kNotifyDevResProcType = RT_PROCESS_HCCP;
 constexpr rtDevResType_t kNotifyDevResType = RT_RES_TYPE_STARS_NOTIFY_RECORD;
 
 hixl::Status ResolveNotifyDeviceAddressByRuntime(aclrtNotify notify, uint64_t &notify_addr, uint32_t &notify_len) {
-  HIXL_CHECK_NOTNULL(notify);
+  HIXL_CHECK_NOTNULL(notify, "[NotifyResolver] ResolveNotifyDeviceAddressByRuntime notify is null");
   uint32_t notify_id = 0U;
-  HIXL_CHK_ACL_RET(aclrtGetNotifyId(notify, &notify_id), "[NotifyResolver] aclrtGetNotifyId failed");
+  HIXL_CHK_ACL_RET(aclrtGetNotifyId(notify, &notify_id), "[NotifyResolver] aclrtGetNotifyId failed, notify=%p", notify);
   rtDevResInfo res_info{};
   res_info.dieId = 0U;
   res_info.procType = kNotifyDevResProcType;
@@ -33,7 +33,8 @@ hixl::Status ResolveNotifyDeviceAddressByRuntime(aclrtNotify notify, uint64_t &n
   rtDevResAddrInfo addr_info{};
   addr_info.resAddress = &notify_addr;
   addr_info.len = &notify_len;
-  HIXL_CHK_ACL_RET(rtGetDevResAddress(&res_info, &addr_info), "[NotifyResolver] rtGetDevResAddress failed");
+  HIXL_CHK_ACL_RET(rtGetDevResAddress(&res_info, &addr_info),
+                   "[NotifyResolver] rtGetDevResAddress failed, notify_id=%u", notify_id);
   return hixl::SUCCESS;
 }
 }  // namespace
@@ -41,7 +42,7 @@ hixl::Status ResolveNotifyDeviceAddressByRuntime(aclrtNotify notify, uint64_t &n
 namespace hixl {
 
 Status NotifyAddrResolver::Resolve(int32_t device_id, aclrtNotify notify, uint64_t &notify_addr, uint32_t &notify_len) {
-  HIXL_CHECK_NOTNULL(notify);
+  HIXL_CHECK_NOTNULL(notify, "[NotifyResolver] Resolve notify is null, device_id=%d", device_id);
   notify_addr = 0U;
   notify_len = 0U;
   SocType soc_type = SocType::kDefault;

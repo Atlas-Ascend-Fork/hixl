@@ -44,7 +44,7 @@ struct LibDrvdsmiHostLoader {
   ~LibDrvdsmiHostLoader() {
     std::lock_guard<std::mutex> lock(mu);
     if (handle != nullptr) {
-      HIXL_LOGI("[DsmiProxy] LibDrvdsmiHostLoader destruct, dlclose %s", kLibDrvdsmiHostSo);
+      HIXL_LOGI("[DsmiProxy] Destroying LibDrvdsmiHostLoader, dlclose %s", kLibDrvdsmiHostSo);
       (void)dlclose(handle);
       handle = nullptr;
       dsmi_get_board_info = nullptr;
@@ -83,7 +83,7 @@ Status EnsureLibDrvdsmiHostLoaded() {
   ldr.dsmi_get_device_info = reinterpret_cast<DsmiGetDeviceInfoFn>(dlsym(dsmi_handle, "dsmi_get_device_info"));
   if (ldr.dsmi_get_device_info == nullptr) {
     const char *err = dlerror();
-    HIXL_LOGW("[DsmiProxy] dlsym dsmi_get_device_info failed, InterconType unavailable: %s",
+    HIXL_LOGW("[DsmiProxy] Call api:dlsym failed, symbol:dsmi_get_device_info, InterconType unavailable, error_msg:%s",
               err != nullptr ? err : "unknown error");
   }
   HIXL_DISMISS_GUARD(handle_guard);
@@ -114,7 +114,9 @@ Status DsmiProxy::GetInterconType(int32_t device_id, uint32_t &intercon_type) {
   LibDrvdsmiHostLoader &ldr = LibDrvdsmiHost();
   std::lock_guard<std::mutex> lock(ldr.mu);
   HIXL_CHK_BOOL_RET_STATUS(ldr.dsmi_get_device_info != nullptr, FAILED,
-                           "[DsmiProxy] dsmi_get_device_info symbol not available, cannot query InterconType");
+                           "[DsmiProxy] dsmi_get_device_info symbol is not available, cannot query InterconType, "
+                           "device_id:%d",
+                           device_id);
 
   DsmiSpodInfo spod_info{};
   uint32_t buf_size = static_cast<uint32_t>(sizeof(spod_info));
@@ -142,7 +144,9 @@ Status DsmiProxy::GetUbDevName(int32_t device_id, std::string &ub_dev_name) {
   LibDrvdsmiHostLoader &ldr = LibDrvdsmiHost();
   std::lock_guard<std::mutex> lock(ldr.mu);
   HIXL_CHK_BOOL_RET_STATUS(ldr.dsmi_get_device_info != nullptr, FAILED,
-                           "[DsmiProxy] dsmi_get_device_info symbol not available, cannot query UB dev name");
+                           "[DsmiProxy] dsmi_get_device_info symbol is not available, cannot query UB dev name, "
+                           "device_id:%d",
+                           device_id);
 
   ub_dev_name.resize(kUbDevNameMaxLen);
   uint32_t buf_size = static_cast<uint32_t>(kUbDevNameMaxLen);

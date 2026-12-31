@@ -112,7 +112,8 @@ Status TlsSession::HandshakeStep(int (*handshake_fn)(SSL *), TlsHandshakeState &
 
 Status TlsSession::DoHandshake(int (*handshake_fn)(SSL *), int32_t timeout_ms) {
   HIXL_CHK_BOOL_RET_STATUS(timeout_ms > 0, PARAM_INVALID,
-                           "[TlsSession] Invalid handshake timeout, fd:%d, timeout:%d ms", fd_, timeout_ms);
+                           "[TlsSession] Invalid handshake timeout, fd:%d, timeout:%d ms, expected > 0", fd_,
+                           timeout_ms);
   const auto start = std::chrono::steady_clock::now();
   const char *api = handshake_fn == SSL_accept ? "SSL_accept" : "SSL_connect";
   HIXL_LOGI("[TlsSession] Handshake started, api:%s, fd:%d, timeout:%d ms", api, fd_, timeout_ms);
@@ -164,12 +165,16 @@ Status TlsSession::GetPeerCertificateFingerprint(std::string &fingerprint) const
     return FAILED;
   }
   X509 *cert = SSL_get1_peer_certificate(ssl_);
-  HIXL_CHK_BOOL_RET_STATUS(cert != nullptr, FAILED, "TLS peer certificate is missing, fd:%d", fd_);
+  const std::string cert_error = cert != nullptr ? "" : OpensslErrorString();
+  HIXL_CHK_BOOL_RET_STATUS(cert != nullptr, FAILED, "TLS peer certificate is missing, fd:%d, openssl_error:%s", fd_,
+                           cert_error.c_str());
   unsigned char digest[EVP_MAX_MD_SIZE];
   unsigned int digest_len = 0;
   const int digest_ret = X509_digest(cert, EVP_sha256(), digest, &digest_len);
+  const std::string digest_error = digest_ret == 1 ? "" : OpensslErrorString();
   X509_free(cert);
-  HIXL_CHK_BOOL_RET_STATUS(digest_ret == 1, FAILED, "Call api:X509_digest failed, fd:%d", fd_);
+  HIXL_CHK_BOOL_RET_STATUS(digest_ret == 1, FAILED, "Call api:X509_digest failed, ret:%d, fd:%d, openssl_error:%s",
+                           digest_ret, fd_, digest_error.c_str());
   static constexpr char kHexDigits[] = "0123456789abcdef";
   fingerprint.reserve(static_cast<size_t>(digest_len) * 2U);
   for (unsigned int i = 0U; i < digest_len; ++i) {
@@ -193,7 +198,8 @@ Status TlsSession::Send(const void *buf, size_t len, uint32_t timeout_ms, int32_
   err_no = 0;
   HIXL_CHK_BOOL_RET_STATUS(IsUsable(), FAILED, "TLS session is not usable for send, fd:%d", fd_);
   HIXL_CHK_BOOL_RET_STATUS(len <= static_cast<size_t>(std::numeric_limits<int>::max()), PARAM_INVALID,
-                           "TLS write length exceeds int max, fd:%d, size:%zu bytes", fd_, len);
+                           "TLS write length exceeds int max, fd:%d, size:%zu bytes, max:%zu bytes", fd_, len,
+                           static_cast<size_t>(std::numeric_limits<int>::max()));
   bool write_started = false;
   HIXL_DISMISSABLE_GUARD(abandon_write, ([this, &write_started]() {
                            if (write_started) {
@@ -236,7 +242,8 @@ Status TlsSession::Send(const void *buf, size_t len, uint32_t timeout_ms, int32_
 Status TlsSession::Recv(void *buf, size_t len, uint32_t timeout_ms) {
   HIXL_CHK_BOOL_RET_STATUS(IsUsable(), FAILED, "TLS session is not usable for receive, fd:%d", fd_);
   HIXL_CHK_BOOL_RET_STATUS(len <= static_cast<size_t>(std::numeric_limits<int>::max()), PARAM_INVALID,
-                           "TLS read length exceeds int max, fd:%d, size:%zu bytes", fd_, len);
+                           "TLS read length exceeds int max, fd:%d, size:%zu bytes, max:%zu bytes", fd_, len,
+                           static_cast<size_t>(std::numeric_limits<int>::max()));
   auto *pos = static_cast<uint8_t *>(buf);
   auto nbytes = static_cast<int>(len);
   const auto start = std::chrono::steady_clock::now();
@@ -247,9 +254,7 @@ Status TlsSession::Recv(void *buf, size_t len, uint32_t timeout_ms) {
                              "elapsed:%ld ms, timeout:%u ms. Check: 1) peer process is still alive; "
                              "2) peer log for the first error.",
                              fd_, len, nbytes, static_cast<int64_t>(timeout_ms) - remaining_ms, timeout_ms);
-    int rc = 0;
-    int ssl_err = SSL_ERROR_NONE;
-    int saved_errno = 0;
+    int rc = 0, ssl_err = SSL_ERROR_NONE, saved_errno = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       HIXL_CHK_BOOL_RET_STATUS(!failed_, FAILED, "TLS session failed during receive, fd:%d", fd_);
@@ -291,7 +296,8 @@ Status TlsSession::RecvOnce(void *buf, size_t len, ssize_t &n) {
   HIXL_CHK_BOOL_RET_STATUS(ssl_ != nullptr && handshake_complete_ && !failed_, FAILED,
                            "TLS session is not usable for receive, fd:%d", fd_);
   HIXL_CHK_BOOL_RET_STATUS(len <= static_cast<size_t>(std::numeric_limits<int>::max()), PARAM_INVALID,
-                           "TLS read length exceeds int max, fd:%d, size:%zu bytes", fd_, len);
+                           "TLS read length exceeds int max, fd:%d, size:%zu bytes, max:%zu bytes", fd_, len,
+                           static_cast<size_t>(std::numeric_limits<int>::max()));
   ERR_clear_error();
   errno = 0;
   const int rc = SSL_read(ssl_, buf, static_cast<int>(len));
@@ -323,7 +329,8 @@ Status TlsSession::WriteOnce(const void *buf, size_t len, ssize_t &n, int &ssl_e
   HIXL_CHK_BOOL_RET_STATUS(ssl_ != nullptr && handshake_complete_ && !failed_, FAILED,
                            "TLS session is not usable for send, fd:%d", fd_);
   HIXL_CHK_BOOL_RET_STATUS(len <= static_cast<size_t>(std::numeric_limits<int>::max()), PARAM_INVALID,
-                           "TLS write length exceeds int max, fd:%d, size:%zu bytes", fd_, len);
+                           "TLS write length exceeds int max, fd:%d, size:%zu bytes, max:%zu bytes", fd_, len,
+                           static_cast<size_t>(std::numeric_limits<int>::max()));
   ERR_clear_error();
   errno = 0;
   const int rc = SSL_write(ssl_, buf, static_cast<int>(len));

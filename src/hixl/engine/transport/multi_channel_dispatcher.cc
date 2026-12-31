@@ -30,7 +30,7 @@ Status MultiChannelDispatcher::CreateHandles(const HixlClientDesc &desc, const H
   for (uint32_t i = 0U; i < worker_num; ++i) {
     HixlClientHandle handle = nullptr;
     HIXL_CHK_STATUS_RET(HixlCSClientCreate(&desc, &config, &handle),
-                        "MultiChannelDispatcher HixlCSClientCreate failed");
+                        "MultiChannelDispatcher HixlCSClientCreate failed, worker:%u", i);
     handles_.push_back(handle);
   }
   HIXL_CHK_STATUS_RET(InitPool(split_batch_size), "MultiChannelDispatcher InitPool failed");
@@ -99,7 +99,9 @@ Status MultiChannelDispatcher::SubmitSingleWorker(bool is_get, const std::vector
                       "MultiChannelDispatcher failed to allocate async transfer request token");
   CompleteHandle ch = nullptr;
   Status worker_ret = WorkerBatchAsyncCall(is_get, handles_.front(), ConvertDescs(descs), ch);
-  HIXL_CHK_STATUS_RET(worker_ret, "MultiChannelDispatcher single worker async submit failed");
+  HIXL_CHK_STATUS_RET(worker_ret,
+                      "MultiChannelDispatcher single worker async submit failed, desc_count:%zu, timeout_ms:%u",
+                      descs.size(), timeout_ms);
   HIXL_CHK_STATUS_RET(RecordAsyncWorkers(*req, {{0U, ch}}, token),
                       "MultiChannelDispatcher record single worker failed");
   return SUCCESS;

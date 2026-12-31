@@ -45,7 +45,7 @@ Status EndpointGeneratorV1::GenerateInfo(int32_t device_id, const std::string &l
                                          EndpointGeneratorV1::LocCommResInfo &loc_comm_res_info) {
   int32_t phy_device_id = 0;
   HIXL_CHK_ACL_RET(aclrtGetPhyDevIdByLogicDevId(device_id, &phy_device_id),
-                   "device_id:%d, failed to get physical device id", device_id);
+                   "failed to get physical device id, device_id=%d", device_id);
 
   loc_comm_res_info = {};
   loc_comm_res_info.version = kConfigVersion;
@@ -81,14 +81,15 @@ Status EndpointGeneratorV1::BuildNetInstanceId(int32_t device_id, const std::str
   if (soc_type == SocType::kGen2) {
     int64_t super_pod_id = 0;
     HIXL_CHK_ACL_RET(aclrtGetDeviceInfo(static_cast<uint32_t>(device_id), ACL_DEV_ATTR_SUPER_POD_ID, &super_pod_id),
-                     "device_id:%d, failed to get super pod id", device_id);
+                     "failed to get super pod id, device_id=%d", device_id);
     net_instance_id = std::to_string(super_pod_id);
     return SUCCESS;
   }
 
   HIXL_CHK_BOOL_RET_STATUS(soc_type == SocType::kGen1, PARAM_INVALID,
-                           "Unsupported soc_type:%d for auto-generated net_instance_id",
-                           static_cast<int32_t>(soc_type));
+                           "Unsupported soc_type:%d for auto-generated net_instance_id, expected soc_type:%d "
+                           "(SocType::kGen1)",
+                           static_cast<int32_t>(soc_type), static_cast<int32_t>(SocType::kGen1));
 
   return EndpointGenerator::GetHostIpFromLocalEngine(local_engine, listen_info, net_instance_id);
 }

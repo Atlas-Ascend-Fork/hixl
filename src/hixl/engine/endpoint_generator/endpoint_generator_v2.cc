@@ -116,8 +116,9 @@ Status GetUbgEidFromDcmi(uint32_t logic_id, std::string &eid) {
     HIXL_CHK_STATUS_RET(DcmiProxy::GetEidList(logic_id, static_cast<int32_t>(dev_index), eid_list, &eid_cnt),
                         "GetEidList failed, logic_id=%u, urma_dev_index=%u", logic_id, dev_index);
     HIXL_CHK_BOOL_RET_STATUS(eid_cnt >= 0 && eid_cnt <= kMaxEidPerUe, FAILED,
-                             "GetEidList returned invalid eid_cnt=%d, logic_id=%u, urma_dev_index=%u", eid_cnt,
-                             logic_id, dev_index);
+                             "GetEidList returned invalid eid_cnt=%d, expected range:[0, %d], logic_id=%u, "
+                             "urma_dev_index=%u",
+                             eid_cnt, kMaxEidPerUe, logic_id, dev_index);
     for (int32_t eid_index = 0; eid_index < eid_cnt; ++eid_index) {
       if (std::all_of(eid_list[eid_index].eid.raw, eid_list[eid_index].eid.raw + kDcmiUrmaEidSize,
                       [](uint8_t byte) { return byte == 0; })) {
@@ -144,7 +145,7 @@ Status GetUboeIp(std::string &ip) {
   uint32_t slot_id = 0;
   auto get_ret = DsmiProxy::GetDevSlotId(dev_logic_id, slot_id);
   if (get_ret != SUCCESS) {
-    HIXL_LOGW("can't find dev slot_id, use dev_logic_id instead, ret=%u, dev_logic_id=%d.", get_ret, dev_logic_id);
+    HIXL_LOGW("failed to get dev slot_id, use dev_logic_id instead, ret=%u, dev_logic_id=%d", get_ret, dev_logic_id);
     slot_id = static_cast<uint32_t>(dev_logic_id);
   }
   return GetBondIpAddress(dev_logic_id, slot_id, ip);
@@ -199,7 +200,8 @@ Status GenerateScaleOutEndpointByInterconType(int32_t user_dev_id, std::vector<E
   if (IsUbgInterconType(intercon_type)) {
     EndpointConfig ubg_endpoint{};
     if (GenDefaultUbgEndpointConfig(logic_dev_id, ubg_endpoint) != SUCCESS) {
-      HIXL_EVENT("[EndpointGeneratorV2] UB_RTP endpoint generation failed, skip ScaleOut, fallback to UB");
+      HIXL_LOGW("[EndpointGeneratorV2] UB_RTP not available, skip ScaleOut, fallback to UB, logic_dev_id=%d",
+                logic_dev_id);
       return SUCCESS;
     }
     endpoint_list.emplace_back(std::move(ubg_endpoint));
@@ -208,7 +210,8 @@ Status GenerateScaleOutEndpointByInterconType(int32_t user_dev_id, std::vector<E
   if (IsUboeInterconType(intercon_type)) {
     EndpointConfig uboe_endpoint{};
     if (GenDefaultUboeEndpointConfig(logic_dev_id, uboe_endpoint) != SUCCESS) {
-      HIXL_EVENT("[EndpointGeneratorV2] UBoE endpoint generation failed, skip ScaleOut, fallback to UB");
+      HIXL_LOGW("[EndpointGeneratorV2] UBoE not available, skip ScaleOut, fallback to UB, logic_dev_id=%d",
+                logic_dev_id);
       return SUCCESS;
     }
     endpoint_list.emplace_back(std::move(uboe_endpoint));
@@ -218,7 +221,10 @@ Status GenerateScaleOutEndpointByInterconType(int32_t user_dev_id, std::vector<E
     HIXL_EVENT("[EndpointGeneratorV2] InterconType=%u is RoCE, keep existing UB generation", intercon_type);
     return SUCCESS;
   }
-  HIXL_LOGE(FAILED, "Unsupported DSMI InterconType=%u for ScaleOut auto endpoint generation", intercon_type);
+  HIXL_LOGE(FAILED,
+            "Unsupported DSMI InterconType=%u for ScaleOut auto endpoint generation, user_dev_id=%d, "
+            "logic_dev_id=%d, supported range:[0, 4]",
+            intercon_type, user_dev_id, logic_dev_id);
   return FAILED;
 }
 
@@ -458,6 +464,20 @@ Status FilterAutoGenEndpoints(const std::vector<std::string> &protocol_desc, std
   return SUCCESS;
 }
 
+Status GenerateHostRoceOnlyEndpoints(const HixlOptions &options, int32_t device_id,
+                                     std::vector<EndpointConfig> &endpoint_list) {
+  HIXL_LOGI("[EndpointGeneratorV2] HCCL_INTRA_ROCE_ENABLE=1, generate Host RoCE only");
+  HIXL_CHK_STATUS_RET(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list),
+                      "[EndpointGeneratorV2] Host RoCE generation failed, device_id=%d", device_id);
+  return SUCCESS;
+}
+
+Status AppendOptionalHostRoceEndpoints(const HixlOptions &options, std::vector<EndpointConfig> &endpoint_list) {
+  if (!options.HasProtocolDesc(kRoceHostProtocolDesc)) {
+    return SUCCESS;
+  }
+  return HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list);
+}
 }  // namespace
 
 Status EndpointGeneratorV2::AutoGen(const HixlOptions &options, const std::string & /* local_engine */,
@@ -470,10 +490,7 @@ Status EndpointGeneratorV2::AutoGen(const HixlOptions &options, const std::strin
   HIXL_LOGI("[EndpointGeneratorV2] auto-generate: device_id=%d, phy_id=%d", device_id, phy_id);
   endpoint_list.clear();
   if (IsIntraRoceEnabled()) {
-    HIXL_LOGI("[EndpointGeneratorV2] HCCL_INTRA_ROCE_ENABLE=1, generate Host RoCE only");
-    HIXL_CHK_STATUS_RET(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list),
-                        "[EndpointGeneratorV2] Host RoCE generation failed");
-    return SUCCESS;
+    return GenerateHostRoceOnlyEndpoints(options, device_id, endpoint_list);
   }
 
   std::vector<std::string> protocol_desc = options.GetProtocolDesc();
@@ -488,25 +505,25 @@ Status EndpointGeneratorV2::AutoGen(const HixlOptions &options, const std::strin
                       "[EndpointGeneratorV2] device topo parse failed, phy_id=%d", phy_id);
   // ScaleOut does not use the device topo. A default-scene topo miss still reaches it.
   HIXL_CHK_STATUS_RET(GenAutoScaleOutEndpoints(device_id, protocol_desc, endpoint_list),
-                      "[EndpointGeneratorV2] ScaleOut generation failed");
+                      "[EndpointGeneratorV2] ScaleOut generation failed, device_id=%d, phy_id=%d", device_id, phy_id);
   size_t std_card_begin = 0U;
   size_t std_card_count = 0U;
   UbCtpAppendInput ub_input{phy_id, topo_data, needs, user_local_comm_res, snapshot, !topo_path.empty()};
   HIXL_CHK_STATUS_RET(AppendUbCtpEndpoints(ub_input, endpoint_list, std_card_begin, std_card_count),
-                      "[EndpointGeneratorV2] UB CTP generation failed");
+                      "[EndpointGeneratorV2] UB CTP generation failed, phy_id=%d", phy_id);
   // Empty protocol_desc sets needs.pcie. A named list generates PCIe only for pcie:device.
   if (needs.pcie) {
     HIXL_CHK_STATUS_RET(PcieEndpointGenerator::GeneratePcieEndpoints(phy_id, topo_data, endpoint_list),
-                        "[EndpointGeneratorV2] PCIe generation failed");
+                        "[EndpointGeneratorV2] PCIe generation failed, phy_id=%d", phy_id);
   }
-  if (options.HasProtocolDesc(kRoceHostProtocolDesc)) {
-    HIXL_CHK_STATUS_RET(HostRoceEndpointGenerator::GenerateHostRoceEndpoints(options, endpoint_list),
-                        "[EndpointGeneratorV2] Host RoCE generation failed");
-  }
+  HIXL_CHK_STATUS_RET(AppendOptionalHostRoceEndpoints(options, endpoint_list),
+                      "[EndpointGeneratorV2] Host RoCE generation failed, device_id=%d, phy_id=%d", device_id, phy_id);
   HIXL_CHK_STATUS_RET(AppendRequestedUbMemEndpoint(device_id, phy_id, protocol_desc, endpoint_list),
-                      "[EndpointGeneratorV2] ubmem endpoint generation failed");
+                      "[EndpointGeneratorV2] ubmem endpoint generation failed, device_id=%d, phy_id=%d", device_id,
+                      phy_id);
   HIXL_CHK_STATUS_RET(FilterAutoGenEndpoints(protocol_desc, endpoint_list, std_card_begin, std_card_count),
-                      "[EndpointGeneratorV2] FilterAutoGenEndpoints failed");
+                      "[EndpointGeneratorV2] FilterAutoGenEndpoints failed, device_id=%d, phy_id=%d", device_id,
+                      phy_id);
   return SUCCESS;
 }
 

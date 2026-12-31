@@ -58,11 +58,11 @@ struct SkipNicLog {
 
 void LogSkipNic(const SkipNicLog &log) {
   if (log.with_dcmi) {
-    HIXL_LOGE(PARAM_INVALID, "%s, user_device_id=%d, nic=%s, dcmi_ret=%d, topo_type=%d", log.msg, log.user_id, log.nic,
-              log.dcmi_ret, log.topo_type);
+    HIXL_LOGW("%s, user_device_id=%d, nic=%s, dcmi_ret=%d, topo_type=%d", log.msg, log.user_id, log.nic, log.dcmi_ret,
+              log.topo_type);
     return;
   }
-  HIXL_LOGE(PARAM_INVALID, "%s, user_device_id=%d, nic=%s", log.msg, log.user_id, log.nic);
+  HIXL_LOGW("%s, user_device_id=%d, nic=%s", log.msg, log.user_id, log.nic);
 }
 
 bool IsValidNicName(const nlohmann::json &name) {
@@ -76,19 +76,24 @@ bool IsValidNicName(const nlohmann::json &name) {
 Status ParseNpuKey(const std::string &key, int32_t &user_id) {
   const size_t prefix_len = std::char_traits<char>::length(kNpuKeyPrefix);
   HIXL_CHK_BOOL_RET_STATUS(key.size() > prefix_len && key.compare(0, prefix_len, kNpuKeyPrefix) == 0, PARAM_INVALID,
-                           "invalid nic topo key:%s", key.c_str());
+                           "invalid nic topo key:%s, expect prefix '%s' followed by decimal digits, e.g. npu:0",
+                           key.c_str(), kNpuKeyPrefix);
   const std::string digits = key.substr(prefix_len);
   HIXL_CHK_BOOL_RET_STATUS(std::isdigit(static_cast<unsigned char>(digits.front())) != 0, PARAM_INVALID,
-                           "invalid nic topo key:%s", key.c_str());
-  HIXL_CHK_BOOL_RET_STATUS(digits.front() != '0' || digits.size() == 1U, PARAM_INVALID, "invalid nic topo key:%s",
-                           key.c_str());
+                           "invalid nic topo key:%s, expect decimal digits after prefix '%s', e.g. npu:0", key.c_str(),
+                           kNpuKeyPrefix);
+  HIXL_CHK_BOOL_RET_STATUS(digits.front() != '0' || digits.size() == 1U, PARAM_INVALID,
+                           "invalid nic topo key:%s, expect decimal digits without leading zeros after prefix '%s'",
+                           key.c_str(), kNpuKeyPrefix);
   for (const char ch : digits) {
     HIXL_CHK_BOOL_RET_STATUS(std::isdigit(static_cast<unsigned char>(ch)) != 0, PARAM_INVALID,
-                             "invalid nic topo key:%s", key.c_str());
+                             "invalid nic topo key:%s, expect only decimal digits after prefix '%s'", key.c_str(),
+                             kNpuKeyPrefix);
   }
   const long value = std::strtol(digits.c_str(), nullptr, 10);
   HIXL_CHK_BOOL_RET_STATUS(value >= 0 && value <= static_cast<long>(INT32_MAX), PARAM_INVALID,
-                           "nic topo npu id out of range:%s", key.c_str());
+                           "nic topo npu id out of range, key:%s, value:%ld, valid range:[0, %d]", key.c_str(), value,
+                           INT32_MAX);
   user_id = static_cast<int32_t>(value);
   return SUCCESS;
 }
@@ -106,8 +111,8 @@ Status ReadNicTopoText(const std::string &path, std::string &text) {
                            "nic topo path is not a regular file:%s", canonical_path.c_str());
   HIXL_CHK_BOOL_RET_STATUS(
       static_cast<size_t>(file_stat.st_size) > 0 && static_cast<size_t>(file_stat.st_size) <= kMaxNicTopoFileBytes,
-      PARAM_INVALID, "nic topo file size is invalid, path:%s, size:%lld", canonical_path.c_str(),
-      static_cast<long long>(file_stat.st_size));
+      PARAM_INVALID, "nic topo file size is invalid, path:%s, size:%lld bytes, valid range:[1, %zu] bytes",
+      canonical_path.c_str(), static_cast<long long>(file_stat.st_size), kMaxNicTopoFileBytes);
   std::ifstream ifs(canonical_path);
   HIXL_CHK_BOOL_RET_STATUS(ifs.is_open(), PARAM_INVALID, "failed to open nic topo file, path:%s",
                            canonical_path.c_str());
@@ -118,14 +123,26 @@ Status ReadNicTopoText(const std::string &path, std::string &text) {
 
 Status ParseAffinityValue(const nlohmann::json &value, NicAffinityEntry &entry) {
   HIXL_CHK_BOOL_RET_STATUS(value.is_array() && value.size() == 2U, PARAM_INVALID,
-                           "nic affinity must be a two-element array");
+                           "nic affinity must be a two-element array, is_array:%d, actual size:%zu, expect size:2",
+                           static_cast<int32_t>(value.is_array()), value.size());
   HIXL_CHK_BOOL_RET_STATUS(value[0].is_array() && value[1].is_array(), PARAM_INVALID,
-                           "preferred and avail must be arrays");
+                           "preferred and avail must be arrays, preferred is_array:%d, avail is_array:%d",
+                           static_cast<int32_t>(value[0].is_array()), static_cast<int32_t>(value[1].is_array()));
   HIXL_CHK_BOOL_RET_STATUS(value[0].size() == 1U, PARAM_INVALID,
-                           "preferred nic list must contain exactly one name, size=%zu", value[0].size());
-  HIXL_CHK_BOOL_RET_STATUS(value[1].empty(), PARAM_INVALID, "avail nic list must be empty, size=%zu", value[1].size());
-  HIXL_CHK_BOOL_RET_STATUS(IsValidNicName(value[0][0]), PARAM_INVALID, "invalid preferred nic name");
-  entry.preferred.push_back(value[0][0].get<std::string>());
+                           "preferred nic list must contain exactly one name, actual size:%zu, expect size:1",
+                           value[0].size());
+  HIXL_CHK_BOOL_RET_STATUS(value[1].empty(), PARAM_INVALID,
+                           "avail nic list must be empty, actual size:%zu, expect size:0", value[1].size());
+  HIXL_CHK_BOOL_RET_STATUS(value[0][0].is_string(), PARAM_INVALID,
+                           "invalid preferred nic name, type:%s, expect string with length in [1, %zu]",
+                           value[0][0].type_name(), kMaxNicNameLen);
+  const std::string name = value[0][0].get<std::string>();
+  const std::string name_preview = name.size() > 32U ? name.substr(0, 32) + "..." : name;
+  HIXL_CHK_BOOL_RET_STATUS(IsValidNicName(value[0][0]), PARAM_INVALID,
+                           "invalid preferred nic name, name:%s, length:%zu bytes, "
+                           "expect non-empty string with length <= %zu",
+                           name_preview.c_str(), name.size(), kMaxNicNameLen);
+  entry.preferred.push_back(name);
   return SUCCESS;
 }
 
@@ -139,13 +156,15 @@ Status ParseNicTopoFile(const std::string &path, NicTopoData &topo) {
     HIXL_LOGE(PARAM_INVALID, "nic topo file is not json, path:%s, exception:%s", path.c_str(), e.what());
     return PARAM_INVALID;
   }
-  HIXL_CHK_BOOL_RET_STATUS(root.is_object(), PARAM_INVALID, "nic topo file must be a json object, path:%s",
-                           path.c_str());
+  HIXL_CHK_BOOL_RET_STATUS(root.is_object(), PARAM_INVALID,
+                           "nic topo file must be a json object, path:%s, actual type:%s, expect type:object",
+                           path.c_str(), root.type_name());
   topo.clear();
   for (auto it = root.begin(); it != root.end(); ++it) {
     int32_t user_id = 0;
     NicAffinityEntry entry;
-    HIXL_CHK_STATUS_RET(ParseNpuKey(it.key(), user_id), "invalid npu key:%s", it.key().c_str());
+    HIXL_CHK_STATUS_RET(ParseNpuKey(it.key(), user_id), "invalid npu key:%s, expect key like %s<id> with id in [0, %d]",
+                        it.key().c_str(), kNpuKeyPrefix, INT32_MAX);
     HIXL_CHK_STATUS_RET(ParseAffinityValue(it.value(), entry), "invalid nic affinity for key:%s", it.key().c_str());
     topo.emplace(user_id, std::move(entry));
   }
@@ -191,13 +210,20 @@ void FilterAffineNics(int32_t user_id, int32_t logic_id, std::vector<std::string
 
 void KeepNicsWithIpv4(int32_t user_id, std::vector<std::string> &nic_names) {
   std::vector<std::string> usable;
+  std::string skipped_nics;
+  size_t skipped_count = 0U;
   for (const auto &nic : nic_names) {
     std::string ip;
     if (IbverbsProxy::GetNicIpv4ByName(nic, ip) != SUCCESS) {
-      HIXL_LOGW("affine nic has no ipv4, skip this nic, user_device_id=%d, nic=%s", user_id, nic.c_str());
+      skipped_nics += (skipped_count == 0U ? "" : ",") + nic;
+      ++skipped_count;
       continue;
     }
     usable.push_back(nic);
+  }
+  if (skipped_count > 0U) {
+    HIXL_LOGW("affine nic has no ipv4, skip this nic, user_device_id=%d, skipped_count:%zu, nic_names:%s", user_id,
+              skipped_count, skipped_nics.c_str());
   }
   nic_names = std::move(usable);
 }
@@ -256,7 +282,7 @@ Status ResolveHostRoceNetInstanceId(int32_t logic_id, std::string &net_instance_
   uint32_t buf_size = sizeof(DcmiSpodInfo);
   const Status dcmi_ret = DcmiProxy::GetDeviceInfo(static_cast<uint32_t>(logic_id), kDcmiMainCmdChipInf,
                                                    kDcmiSubCmdSpodInfo, &spod_info, &buf_size);
-  HIXL_CHK_STATUS_RET(dcmi_ret, "Call api:DcmiProxy::GetDeviceInfo failed, ret=%d, logic_id=%d", dcmi_ret, logic_id);
+  HIXL_CHK_STATUS_RET(dcmi_ret, "Call api:DcmiProxy::GetDeviceInfo failed, ret=%u, logic_id=%d", dcmi_ret, logic_id);
   net_instance_id = std::string(kSuperPodNetInstancePrefix) + std::to_string(spod_info.super_pod_id);
   return SUCCESS;
 }
@@ -289,8 +315,8 @@ Status BuildAndAppendHostRoceEdges(const HostRoceBuildInput &input, std::vector<
       HIXL_LOGW("affine nic has no ipv4, skip this nic, user_device_id=%d, nic=%s", input.user_id, nic.c_str());
       continue;
     }
-    HIXL_EVENT("Selected host roce nic, user_device_id=%d, nic=%s, source=%s, ip=%s", input.user_id, nic.c_str(),
-               source, ip.c_str());
+    HIXL_LOGD("Selected host roce nic, user_device_id=%d, nic=%s, source=%s, ip=%s", input.user_id, nic.c_str(), source,
+              ip.c_str());
     created.push_back(MakeHostRoceEndpoint(ip, input.net_instance_id));
   }
   HIXL_CHK_BOOL_RET_STATUS(!created.empty(), PARAM_INVALID,

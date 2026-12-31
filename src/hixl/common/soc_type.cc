@@ -60,7 +60,7 @@ Status SocTypeUtil::GetSocType(SocType &soc_type) {
   const char *soc_name_cstr = aclrtGetSocName();
   HIXL_CHK_BOOL_RET_STATUS(soc_name_cstr != nullptr, FAILED, "aclrtGetSocName returned nullptr");
   const std::string soc_name(soc_name_cstr);
-  HIXL_CHK_BOOL_RET_STATUS(!soc_name.empty(), FAILED, "soc_name is empty");
+  HIXL_CHK_BOOL_RET_STATUS(!soc_name.empty(), FAILED, "soc_name returned by aclrtGetSocName is empty");
   soc_type = GetSocTypeByName(soc_name);
   HIXL_EVENT("[GetSocType] soc=%s, soc_type=%s", soc_name.c_str(), SocTypeToString(soc_type));
   return SUCCESS;

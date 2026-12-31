@@ -80,7 +80,8 @@ Status DeserializeMemInfoList(const std::string &json_str, std::vector<MemInfo> 
     HIXL_LOGE(PARAM_INVALID, "Failed to parse mem info json, exception:%s", e.what());
     return PARAM_INVALID;
   }
-  HIXL_CHK_BOOL_RET_STATUS(j.is_array(), PARAM_INVALID, "Invalid mem info json format, expect array");
+  HIXL_CHK_BOOL_RET_STATUS(j.is_array(), PARAM_INVALID, "Invalid mem info json format, expect array, got type:%s",
+                           j.type_name());
 
   mem_info_list.clear();
   for (const auto &item : j) {
@@ -198,10 +199,14 @@ Status UbClientTransport::RefreshRemoteState(uint32_t timeout_ms) {
   // no two threads access ctrl_connection_ concurrently.
   std::vector<MemInfo> remote_mem_info;
   HIXL_CHK_STATUS_RET(FetchRemoteMemInfo(ctrl_connection_, timeout_ms, remote_mem_info),
-                      "[UbClientTransport] Failed to fetch remote mem info");
+                      "[UbClientTransport] Failed to fetch remote mem info, local_engine:%s, remote_engine:%s, "
+                      "timeout:%u ms",
+                      local_engine_.c_str(), remote_engine_.c_str(), timeout_ms);
   // BuildRemoteSegmentsFromMemInfo 内部自持 remote_seg_mutex_，外层勿重复加锁
   HIXL_CHK_STATUS_RET(BuildRemoteSegmentsFromMemInfo(remote_mem_info),
-                      "[UbClientTransport] Failed to rebuild remote segments");
+                      "[UbClientTransport] Failed to rebuild remote segments, count:%zu, local_engine:%s, "
+                      "remote_engine:%s",
+                      remote_mem_info.size(), local_engine_.c_str(), remote_engine_.c_str());
   remote_mem_changed_ = false;
   return SUCCESS;
 }
@@ -219,8 +224,8 @@ Status UbClientTransport::ImportRemoteMem(const std::string &mem_json, uint32_t 
     if (refresh != SUCCESS) {
       HIXL_LOGW(
           "[UbClientTransport] peer memory table is not re-read after this import, it is re-read when the first "
-          "link connects, ret:%d",
-          refresh);
+          "link connects, ret:%u",
+          static_cast<uint32_t>(refresh));
     }
     return SUCCESS;
   }
@@ -349,7 +354,8 @@ Status UbClientTransport::Create(const TransportSessionArgs &args, const Transpo
                                  std::unique_ptr<UbClientTransport> &out) {
   out = MakeUnique<UbClientTransport>(std::map<CommType, HixlClientHandle>{}, args.local_engine, args.remote_engine,
                                       std::map<CommType, EndpointPair>{});
-  HIXL_CHECK_NOTNULL(out, "UbClientTransport create failed");
+  HIXL_CHECK_NOTNULL(out, "UbClientTransport create failed, local_engine:%s, remote_engine:%s",
+                     args.local_engine.c_str(), args.remote_engine.c_str());
 
   // 若后续步骤失败，通过 Finalize 释放已建资源，避免泄漏
   HIXL_DISMISSABLE_GUARD(finalize_guard, [&out]() {
@@ -370,7 +376,10 @@ Status UbClientTransport::Connect(uint32_t timeout_ms) {
   if (all_handles.empty()) {
     return FAILED;
   }
-  HIXL_CHK_STATUS_RET(RefreshRemoteState(timeout_ms), "[UbClientTransport] refresh remote state failed");
+  HIXL_CHK_STATUS_RET(RefreshRemoteState(timeout_ms),
+                      "[UbClientTransport] refresh remote state failed, local_engine:%s, remote_engine:%s, "
+                      "timeout:%u ms",
+                      local_engine_.c_str(), remote_engine_.c_str(), timeout_ms);
 
   // 非 lazy 模式：直接连接全部链路
   if (!lazy_mode_) {
@@ -427,8 +436,8 @@ Status UbClientTransport::EnsureLinksConnected(const std::vector<CommType> &type
     // still established on the last known table rather than refusing to take over.
     HIXL_LOGW(
         "[UbClientTransport] failed to refresh remote state before connecting the first link, using the last known "
-        "table, ret:%d",
-        refresh_ret);
+        "table, ret:%u",
+        static_cast<uint32_t>(refresh_ret));
   }
   return ConnectHandles(pending, timeout_ms);
 }
@@ -441,7 +450,9 @@ Status UbClientTransport::ConnectHandles(const std::map<CommType, std::vector<Hi
   std::map<CommType, size_t> worker_done;
   size_t task_num = 0U;
   OptionalAclrtContext context;
-  HIXL_CHK_STATUS_RET(context.GetCurrentContext(), "GetCurrentContext failed");
+  HIXL_CHK_STATUS_RET(context.GetCurrentContext(),
+                      "[UbClientTransport] GetCurrentContext failed, local_engine:%s, remote_engine:%s",
+                      local_engine_.c_str(), remote_engine_.c_str());
 
   for (const auto &[type, type_handles] : handles) {
     worker_total[type] = type_handles.size();
@@ -480,9 +491,12 @@ Status UbClientTransport::BuildRemoteSegmentsFromMemInfo(const std::vector<MemIn
     auto &seg = (info.type == MEM_DEVICE) ? device_seg : host_seg;
     if (seg == nullptr) {
       seg = MakeShared<Segment>(info.type);
-      HIXL_CHK_BOOL_RET_STATUS(seg != nullptr, FAILED, "Failed to create segment");
+      HIXL_CHK_BOOL_RET_STATUS(seg != nullptr, FAILED, "Failed to create segment, mem_type:%d",
+                               static_cast<int32_t>(info.type));
     }
-    HIXL_CHK_STATUS_RET(seg->AddRange(info.addr, info.size), "AddRange failed");
+    HIXL_CHK_STATUS_RET(seg->AddRange(info.addr, info.size),
+                        "Failed to add remote memory range, addr:0x%lx, size:%zu bytes",
+                        static_cast<unsigned long>(info.addr), info.size);
   }
   if (device_seg != nullptr) {
     remote_segments_.push_back(device_seg);
@@ -501,8 +515,9 @@ Status UbClientTransport::AddLocalRange(uintptr_t addr, uint64_t len, MemType ty
     return (*it)->AddRange(addr, len);
   }
   auto seg = MakeShared<Segment>(type);
-  HIXL_CHK_BOOL_RET_STATUS(seg != nullptr, FAILED, "Failed to create segment");
-  HIXL_CHK_STATUS_RET(seg->AddRange(addr, len));
+  HIXL_CHK_BOOL_RET_STATUS(seg != nullptr, FAILED, "Failed to create segment, mem_type:%d", static_cast<int32_t>(type));
+  HIXL_CHK_STATUS_RET(seg->AddRange(addr, len), "Failed to add local memory range, addr:0x%lx, len:%lu bytes",
+                      static_cast<unsigned long>(addr), len);
   local_segments_.push_back(seg);
   return SUCCESS;
 }
@@ -510,7 +525,10 @@ Status UbClientTransport::AddLocalRange(uintptr_t addr, uint64_t len, MemType ty
 void UbClientTransport::RemoveLocalRange(uintptr_t addr, uint64_t len, MemType type) {
   uint64_t end = 0U;
   if (ge::AddOverflow(addr, len, end)) {
-    HIXL_LOGW("Skip removing local range due to overflow, addr:0x%lx, len:%lu bytes", addr, len);
+    HIXL_LOGW(
+        "Skip removing local range due to overflow, addr:0x%lx, len:%lu bytes, "
+        "valid address space:[0x0, 0xffffffffffffffff]",
+        addr, len);
     return;
   }
   for (auto it = local_segments_.begin(); it != local_segments_.end();) {
@@ -581,7 +599,9 @@ Status UbClientTransport::RegisterMem(const MemHandleInfo &mem_info) {
   if (handle_to_mem_record_.find(mem_info.mem_handle) != handle_to_mem_record_.end()) {
     return SUCCESS;
   }
-  HIXL_CHK_STATUS_RET(AddLocalRange(mem.addr, mem.len, type));
+  HIXL_CHK_STATUS_RET(AddLocalRange(mem.addr, mem.len, type),
+                      "[UbClientTransport] AddLocalRange failed, addr:0x%lx, len:%lu bytes, type:%d",
+                      static_cast<unsigned long>(mem.addr), mem.len, static_cast<int32_t>(type));
   std::map<HixlClientHandle, MemHandle> addr_handles;
   for (auto ct : comm_types) {
     for (HixlClientHandle client : GetHandlesForType(ct)) {
@@ -592,8 +612,8 @@ Status UbClientTransport::RegisterMem(const MemHandleInfo &mem_info) {
                         "Rollback after RegisterMem failed, addr:0x%lx, failed_comm_type:%s", mem.addr,
                         CommTypeToString(ct));
         RemoveLocalRange(mem.addr, mem.len, type);
-        HIXL_CHK_STATUS_RET(ret, "Call api:HixlCSClientRegMem failed, addr:0x%lx, comm_type:%s", mem.addr,
-                            CommTypeToString(ct));
+        HIXL_CHK_STATUS_RET(ret, "Call api:HixlCSClientRegMem failed, addr:0x%lx, len:%zu bytes, comm_type:%s",
+                            mem.addr, mem.len, CommTypeToString(ct));
       }
       mem_handles_[ct].push_back(mh);
       addr_handles[client] = mh;
@@ -711,7 +731,10 @@ Status UbClientTransport::CheckTypesConnectedLocked(const std::map<CommType, std
 Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                         TransferReq &req) {
   std::map<CommType, std::vector<TransferOpDesc>> table;
-  HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table));
+  HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table),
+                      "[UbClientTransport] async transfer classify failed, local_engine:%s, remote_engine:%s, "
+                      "op_descs size:%zu",
+                      local_engine_.c_str(), remote_engine_.c_str(), op_descs.size());
   HIXL_CHK_BOOL_RET_STATUS(!table.empty(), PARAM_INVALID,
                            "[UbClientTransport] SubmitAsync failed, no sub request submitted");
 
@@ -733,7 +756,9 @@ Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_de
   }
   TransferReq token = nullptr;
   HIXL_CHK_STATUS_RET(TransferRequestManager::AllocateId(token),
-                      "[UbClientTransport] failed to allocate async transfer request token");
+                      "[UbClientTransport] failed to allocate async transfer request token, local_engine:%s, "
+                      "remote_engine:%s",
+                      local_engine_.c_str(), remote_engine_.c_str());
   SubReqList sub_reqs;
   sub_reqs.reserve(table.size());
   for (const auto &[type, descs] : table) {
@@ -752,7 +777,10 @@ Status UbClientTransport::TransferAsync(const std::vector<TransferOpDesc> &op_de
 Status UbClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_descs, TransferOp operation,
                                        uint32_t timeout_ms) {
   std::map<CommType, std::vector<TransferOpDesc>> table;
-  HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table));
+  HIXL_CHK_STATUS_RET(ClassifyTransfers(op_descs, table),
+                      "[UbClientTransport] sync transfer classify failed, local_engine:%s, remote_engine:%s, "
+                      "op_descs size:%zu",
+                      local_engine_.c_str(), remote_engine_.c_str(), op_descs.size());
 
   const auto sync_start = std::chrono::steady_clock::now();
   // Shared handle_mutex_ serializes only against lifecycle Disconnect/Finalize while allowing concurrent transfers.
@@ -761,7 +789,8 @@ Status UbClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_des
   if (!missing.empty()) {
     handle_lock.unlock();
     uint32_t remaining_ms = 0;
-    HIXL_CHK_STATUS_RET(ComputeRemainingMs(sync_start, timeout_ms, remaining_ms));
+    HIXL_CHK_STATUS_RET(ComputeRemainingMs(sync_start, timeout_ms, remaining_ms),
+                        "[UbClientTransport] ComputeRemainingMs failed, timeout:%u ms", timeout_ms);
     HIXL_CHK_STATUS_RET(
         EnsureLinksConnected(missing, remaining_ms),
         "[UbClientTransport] EnsureLinksConnected failed before sync submit, local_engine:%s, remote_engine:%s",
@@ -774,9 +803,12 @@ Status UbClientTransport::TransferSync(const std::vector<TransferOpDesc> &op_des
   }
   for (const auto &[type, descs] : table) {
     uint32_t remaining_ms = 0;
-    HIXL_CHK_STATUS_RET(ComputeRemainingMs(sync_start, timeout_ms, remaining_ms));
+    HIXL_CHK_STATUS_RET(ComputeRemainingMs(sync_start, timeout_ms, remaining_ms),
+                        "[UbClientTransport] ComputeRemainingMs failed, timeout:%u ms", timeout_ms);
     TransferReq sub_req = nullptr;
-    HIXL_CHK_STATUS_RET(SubmitDescsForType(type, descs, (operation != WRITE), remaining_ms, false, sub_req));
+    HIXL_CHK_STATUS_RET(SubmitDescsForType(type, descs, (operation != WRITE), remaining_ms, false, sub_req),
+                        "[UbClientTransport] sync submit failed for type:%s, desc_count:%zu, timeout:%u ms",
+                        CommTypeToString(type), descs.size(), remaining_ms);
   }
   return SUCCESS;
 }
@@ -918,9 +950,13 @@ Status UbClientTransport::ClassifyTransfers(const std::vector<TransferOpDesc> &o
     uint64_t local_end = 0U;
     uint64_t remote_end = 0U;
     HIXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(op.local_addr, op.len, local_end), PARAM_INVALID,
-                             "Local memory range overflow: start:0x%lx, len:0x%lx", op.local_addr, op.len);
+                             "Local memory range overflow: start:0x%lx, len:0x%lx bytes, "
+                             "valid address space:[0x0, 0xffffffffffffffff]",
+                             op.local_addr, op.len);
     HIXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(op.remote_addr, op.len, remote_end), PARAM_INVALID,
-                             "Remote memory range overflow: start:0x%lx, len:0x%lx", op.remote_addr, op.len);
+                             "Remote memory range overflow: start:0x%lx, len:0x%lx bytes, "
+                             "valid address space:[0x0, 0xffffffffffffffff]",
+                             op.remote_addr, op.len);
     MemType local_mem_type = MEM_DEVICE;
     HIXL_CHK_BOOL_RET_STATUS(
         GetMemType(local_segments_, op.local_addr, op.len, local_mem_type) == SUCCESS, PARAM_INVALID,

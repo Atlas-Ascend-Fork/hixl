@@ -62,13 +62,13 @@
   } while (false)
 
 // Check if the parameter is null. If yes, return PARAM_INVALID and record the error
-#define ADXL_CHECK_NOTNULL(val, ...)                                                          \
-  do {                                                                                        \
-    if ((val) == nullptr) {                                                                   \
-      REPORT_INNER_ERR_MSG("E19999", "Param:" #val " is nullptr, check invalid" __VA_ARGS__); \
-      LLMLOGE(adxl::PARAM_INVALID, "[Check][Param:" #val "]null is invalid" __VA_ARGS__);     \
-      return adxl::PARAM_INVALID;                                                             \
-    }                                                                                         \
+#define ADXL_CHECK_NOTNULL(val, ...)                                                            \
+  do {                                                                                          \
+    if ((val) == nullptr) {                                                                     \
+      REPORT_INNER_ERR_MSG("E19999", "Param:" #val " is nullptr, check invalid. " __VA_ARGS__); \
+      LLMLOGE(adxl::PARAM_INVALID, "[Check][Param:" #val "]null is invalid. " __VA_ARGS__);     \
+      return adxl::PARAM_INVALID;                                                               \
+    }                                                                                           \
   } while (false)
 
 // If expr is not SUCCESS, print the log and return the adxl ret

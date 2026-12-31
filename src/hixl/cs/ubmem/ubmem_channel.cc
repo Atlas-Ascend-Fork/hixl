@@ -39,18 +39,19 @@ UbMemChannel::~UbMemChannel() {
 }
 
 Status UbMemChannel::Initialize(const ChannelContext &ctx) {
-  HIXL_CHK_STATUS_RET(InitContext(ctx), "[UbMemChannel] InitContext failed");
+  HIXL_CHK_STATUS_RET(InitContext(ctx), "[UbMemChannel] InitContext failed, device_id=%d", ctx.device_id);
   if (ctx_.global_config->MaxTransferCountPerBatch() > kMaxFixedQueueTransferCountPerBatch) {
     HIXL_LOGE(PARAM_INVALID, "[UbMemChannel] max_transfer_count_per_batch=%u exceeds UB_MEM range [1, %u]",
               ctx_.global_config->MaxTransferCountPerBatch(), kMaxFixedQueueTransferCountPerBatch);
     return PARAM_INVALID;
   }
   SocType soc_type = SocType::kDefault;
-  HIXL_CHK_STATUS_RET(SocTypeUtil::GetSocType(soc_type), "[UbMemChannel] GetSocType for ubmem failed");
+  HIXL_CHK_STATUS_RET(SocTypeUtil::GetSocType(soc_type), "[UbMemChannel] GetSocType for ubmem failed, device_id=%d",
+                      ctx_.device_id);
   const UbMemStarsSqeFormat sqe_format = SqeFormatFromSocType(soc_type);
   HIXL_LOGI("[UbMemChannel] ubmem AICPU SQE format resolved, sqe_format=%u", static_cast<uint32_t>(sqe_format));
   engine_ = MakeUnique<UbMemEngine>(ctx_.device_id, *ctx_.global_config, local_endpoint_, sqe_format);
-  HIXL_CHECK_NOTNULL(engine_);
+  HIXL_CHECK_NOTNULL(engine_, "[UbMemChannel] Create UbMemEngine failed, device_id=%d", ctx_.device_id);
   return SUCCESS;
 }
 
@@ -84,11 +85,12 @@ Status UbMemChannel::Destroy() {
 Status UbMemChannel::RegMem(const char *mem_tag, const CommMem *mem, MemHandle *mem_handle) {
   HIXL_CHK_STATUS_RET(EnsureInitialized("RegMem"), "[UbMemChannel] EnsureInitialized failed");
   (void)mem_tag;
-  HIXL_CHECK_NOTNULL(mem);
-  HIXL_CHECK_NOTNULL(mem_handle);
+  HIXL_CHECK_NOTNULL(mem, "[UbMemChannel] RegMem mem is null");
+  HIXL_CHECK_NOTNULL(mem_handle, "[UbMemChannel] RegMem mem_handle is null");
   HIXL_CHK_BOOL_RET_STATUS(mem->addr != nullptr && mem->size > 0U, PARAM_INVALID,
-                           "[UbMemChannel] Invalid memory registration, mem_addr:%p, mem_size:%lu bytes", mem->addr,
-                           mem->size);
+                           "[UbMemChannel] Invalid memory registration, mem_addr:%p, mem_size:%lu bytes, "
+                           "expect mem_addr!=null and mem_size>0",
+                           mem->addr, mem->size);
   // On the ubmem path the server and the client may register the same physical memory, while ACL allows a
   // PA handle to be exported only once. The server side already exported it, so skip the client side
   // registration and hand back the address as the handle to keep the returned handle non-null.
@@ -113,20 +115,20 @@ Status UbMemChannel::SetRemoteMemInfo(const CommMem &trans_flag) {
 
 Status UbMemChannel::DoBatchTransferSync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                          uint32_t timeout_ms) {
-  HIXL_CHECK_NOTNULL(engine_);
+  HIXL_CHECK_NOTNULL(engine_, "[UbMemChannel] DoBatchTransferSync engine is null");
   return engine_->SubmitSync(is_get, list_num, desc_list, timeout_ms);
 }
 
 Status UbMemChannel::DoBatchTransferAsync(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                           void **complete_handle) {
-  HIXL_CHECK_NOTNULL(engine_);
+  HIXL_CHECK_NOTNULL(engine_, "[UbMemChannel] DoBatchTransferAsync engine is null");
   return engine_->SubmitAsync(is_get, list_num, desc_list, complete_handle);
 }
 
 Status UbMemChannel::QueryCompleteStatus(void *complete_handle, HixlCompleteStatus *status) {
-  HIXL_CHECK_NOTNULL(complete_handle);
-  HIXL_CHECK_NOTNULL(status);
-  HIXL_CHECK_NOTNULL(engine_);
+  HIXL_CHECK_NOTNULL(complete_handle, "[UbMemChannel] QueryCompleteStatus complete_handle is null");
+  HIXL_CHECK_NOTNULL(status, "[UbMemChannel] QueryCompleteStatus status is null");
+  HIXL_CHECK_NOTNULL(engine_, "[UbMemChannel] QueryCompleteStatus engine is null");
   const Status ret = engine_->CheckStatus(complete_handle, *status);
   if ((ret == SUCCESS || ret == FAILED) && *status == HixlCompleteStatus::HIXL_COMPLETE_STATUS_FAILED) {
     LatchTransferFailure(FAILED);

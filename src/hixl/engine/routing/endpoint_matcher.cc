@@ -398,11 +398,15 @@ Status EndpointMatcher::TryMatchGroup(const std::vector<EndpointConfig> &local,
     return a.plane < b.plane;
   });
   for (const auto &ep : sorted_local) {
-    HIXL_CHK_STATUS_RET(TryMatchH2rHLoopback(ep, remote, expected, count, pairs));
+    HIXL_CHK_STATUS_RET(TryMatchH2rHLoopback(ep, remote, expected, count, pairs),
+                        "[EndpointMatcher] TryMatchH2rHLoopback failed, plane:%s, expected:%zu", ep.plane.c_str(),
+                        expected.size());
     if (count == kMaxUbCsClientNum) {
       return SUCCESS;
     }
-    HIXL_CHK_STATUS_RET(TryMatchUb(ep, peers, expected, count, pairs));
+    HIXL_CHK_STATUS_RET(TryMatchUb(ep, peers, expected, count, pairs),
+                        "[EndpointMatcher] TryMatchUb failed, plane:%s, expected:%zu", ep.plane.c_str(),
+                        expected.size());
     if (count == kMaxUbCsClientNum) {
       return SUCCESS;
     }
@@ -512,9 +516,21 @@ Status EndpointMatcher::PrepareMatch(const std::vector<EndpointConfig> &local,
     }
   }
   HIXL_CHK_BOOL_RET_STATUS(!local.empty() && !remote.empty(), PARAM_INVALID,
-                           "EndpointMatcher requires non-empty local and remote endpoints");
-  HIXL_CHK_STATUS_RET(ValidateFm16DstEids(local), "EndpointMatcher invalid local FM16 dst_eid");
-  HIXL_CHK_STATUS_RET(ValidateFm16DstEids(remote), "EndpointMatcher invalid remote FM16 dst_eid");
+                           "EndpointMatcher requires non-empty local and remote endpoints, local_count:%zu, "
+                           "remote_count:%zu",
+                           local.size(), remote.size());
+  size_t invalid_index = 0U;
+  std::string invalid_eid;
+  HIXL_CHK_BOOL_RET_STATUS(!FindInvalidFm16DstEid(local, invalid_index, invalid_eid), PARAM_INVALID,
+                           "EndpointMatcher invalid local FM16 dst_eid, dst_eid=%s, expected npu:<topo id 0-15>, "
+                           "index:%zu, local_count:%zu",
+                           invalid_eid.c_str(), invalid_index, local.size());
+  invalid_index = 0U;
+  invalid_eid.clear();
+  HIXL_CHK_BOOL_RET_STATUS(!FindInvalidFm16DstEid(remote, invalid_index, invalid_eid), PARAM_INVALID,
+                           "EndpointMatcher invalid remote FM16 dst_eid, dst_eid=%s, expected npu:<topo id 0-15>, "
+                           "index:%zu, remote_count:%zu",
+                           invalid_eid.c_str(), invalid_index, remote.size());
   const bool cross_instance = IsCrossInstance(local, remote);
   HIXL_EVENT("EndpointMatcher select start, cross_instance:%d, local_net_instance:%s, remote_net_instance:%s",
              static_cast<int32_t>(cross_instance), local[0].net_instance_id.c_str(), remote[0].net_instance_id.c_str());

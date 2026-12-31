@@ -10,7 +10,9 @@
 
 #include "cs/message/mem_msg_handler.h"
 
+#include <cerrno>
 #include <cinttypes>
+#include <cstring>
 #include "nlohmann/json.hpp"
 #include "common/ctrl_msg.h"
 #include "common/ctrl_msg_plugin.h"
@@ -33,8 +35,9 @@ hixl::Status ExtractTypeAndJsonPtr(const std::vector<uint8_t> &body, hixl::CtrlM
   const void *src = static_cast<const void *>(body.data());
 
   errno_t rc = memcpy_s(&msg_type, sizeof(msg_type), src, sizeof(msg_type));
-  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, hixl::FAILED, "[HixlClient] memcpy_s msg_type failed, rc=%d",
-                           static_cast<int32_t>(rc));
+  HIXL_CHK_BOOL_RET_STATUS(rc == EOK, hixl::FAILED,
+                           "[HixlClient] Call api:memcpy_s failed for msg_type, ret=%d, size=%zu bytes",
+                           static_cast<int32_t>(rc), sizeof(msg_type));
 
   HIXL_LOGD("[HixlClient] Parsed MsgType: %d", static_cast<int32_t>(msg_type));
   HIXL_CHK_BOOL_RET_STATUS(msg_type == hixl::CtrlMsgType::kGetRemoteMemResp, hixl::PARAM_INVALID,
@@ -44,7 +47,7 @@ hixl::Status ExtractTypeAndJsonPtr(const std::vector<uint8_t> &body, hixl::CtrlM
   json_len = static_cast<size_t>(body_size - sizeof(hixl::CtrlMsgType));
   json_ptr = reinterpret_cast<const char *>(body.data() + sizeof(hixl::CtrlMsgType));
 
-  HIXL_LOGD("[HixlClient] Extracted JSON length: %zu", json_len);
+  HIXL_LOGD("[HixlClient] Extracted JSON length: %zu bytes", json_len);
   return hixl::SUCCESS;
 }
 
@@ -62,18 +65,21 @@ void FreeExportDesc(std::vector<hixl::HixlMemDesc> &descs) {
 hixl::Status RecvAndCheckHeader(const hixl::CtrlMsgPluginPtr &connection, uint64_t &body_size, uint32_t timeout_ms) {
   HIXL_LOGI("[HixlClient] RecvAndCheckHeader start. connection: %s", connection->Desc().c_str());
   hixl::CtrlMsgHeader header{};
-  HIXL_CHK_STATUS_RET(connection->Recv(&header, static_cast<uint32_t>(sizeof(header)), timeout_ms));
-  HIXL_EVENT("[HixlClient] RecvGetRemoteMemResp header ok. connection=%s, body_size=%" PRIu64,
+  HIXL_CHK_STATUS_RET(connection->Recv(&header, static_cast<uint32_t>(sizeof(header)), timeout_ms),
+                      "Failed to recv GetRemoteMemResp header. connection=%s, len=%zu bytes, timeout=%u ms",
+                      connection->Desc().c_str(), sizeof(header), timeout_ms);
+  HIXL_EVENT("[HixlClient] RecvGetRemoteMemResp header ok. connection=%s, body_size=%" PRIu64 " bytes",
              connection->Desc().c_str(), header.body_size);
-  HIXL_LOGD("[HixlClient] Header received. magic: 0x%X, body_size: %lu", header.magic, header.body_size);
+  HIXL_LOGD("[HixlClient] Header received. magic: 0x%X, body_size: %" PRIu64 " bytes", header.magic, header.body_size);
   HIXL_CHK_BOOL_RET_STATUS(header.magic == hixl::kMagicNumber, hixl::PARAM_INVALID,
                            "[HixlClient] Invalid magic in GetRemoteMemResp, expect:0x%X, actual:0x%X",
                            hixl::kMagicNumber, header.magic);
 
-  HIXL_CHK_BOOL_RET_STATUS(
-      header.body_size > sizeof(hixl::CtrlMsgType) && header.body_size <= kMaxGetRemoteMemBodySize, hixl::PARAM_INVALID,
-      "[HixlClient] Invalid body_size in GetRemoteMemResp, body_size=%" PRIu64 ", must be in (%zu, %" PRIu64 "]",
-      header.body_size, sizeof(hixl::CtrlMsgType), kMaxGetRemoteMemBodySize);
+  HIXL_CHK_BOOL_RET_STATUS(header.body_size > sizeof(hixl::CtrlMsgType) && header.body_size <= kMaxGetRemoteMemBodySize,
+                           hixl::PARAM_INVALID,
+                           "[HixlClient] Invalid body_size in GetRemoteMemResp, body_size=%" PRIu64
+                           " bytes, must be in (%zu, %" PRIu64 "] bytes",
+                           header.body_size, sizeof(hixl::CtrlMsgType), kMaxGetRemoteMemBodySize);
 
   body_size = header.body_size;
   return hixl::SUCCESS;
@@ -81,13 +87,17 @@ hixl::Status RecvAndCheckHeader(const hixl::CtrlMsgPluginPtr &connection, uint64
 
 hixl::Status RecvBody(const hixl::CtrlMsgPluginPtr &connection, uint64_t body_size, std::vector<uint8_t> &body,
                       uint32_t timeout_ms) {
-  HIXL_LOGI("[HixlClient] RecvBody start. body_size: %lu", body_size);
+  HIXL_LOGI("[HixlClient] RecvBody start. body_size: %" PRIu64 " bytes", body_size);
   body.resize(static_cast<size_t>(body_size));
-  HIXL_EVENT("[HixlClient] RecvGetRemoteMemResp body begin. connection=%s, body_size=%" PRIu64,
+  HIXL_EVENT("[HixlClient] RecvGetRemoteMemResp body begin. connection=%s, body_size=%" PRIu64 " bytes",
              connection->Desc().c_str(), body_size);
-  HIXL_CHK_STATUS_RET(connection->Recv(body.data(), static_cast<uint32_t>(body_size), timeout_ms));
-  HIXL_EVENT("[HixlClient] RecvGetRemoteMemResp body ok. connection=%s, body_size=%" PRIu64, connection->Desc().c_str(),
-             body_size);
+  HIXL_CHK_STATUS_RET(connection->Recv(body.data(), static_cast<uint32_t>(body_size), timeout_ms),
+                      "Failed to recv GetRemoteMemResp body. connection=%s, body_size=%" PRIu64
+                      " bytes, "
+                      "timeout=%u ms",
+                      connection->Desc().c_str(), body_size, timeout_ms);
+  HIXL_EVENT("[HixlClient] RecvGetRemoteMemResp body ok. connection=%s, body_size=%" PRIu64 " bytes",
+             connection->Desc().c_str(), body_size);
   return hixl::SUCCESS;
 }
 
@@ -157,15 +167,17 @@ hixl::Status FillExportDescFromJsonField(const nlohmann::json &j_export, hixl::H
   }
   void *buf = std::malloc(n);
   HIXL_CHK_BOOL_RET_STATUS(buf != nullptr, hixl::FAILED,
-                           "[HixlClient] Call api:malloc export_desc buffer failed, len:%zu bytes", n);
+                           "[HixlClient] Call api:malloc failed for export_desc buffer, len:%zu bytes, errno:%d, "
+                           "error_msg:%s",
+                           n, errno, strerror(errno));
   HIXL_DISMISSABLE_GUARD(buf_guard, ([buf]() { std::free(buf); }));
   uint8_t *dst = static_cast<uint8_t *>(buf);
   for (size_t i = 0; i < n; ++i) {
     HIXL_CHK_BOOL_RET_STATUS(j_export[i].is_number_integer(), hixl::PARAM_INVALID,
-                             "[HixlClient] export_desc[%zu] is not integer", i);
+                             "[HixlClient] export_desc[%zu] is not an integer", i);
     const int v = j_export[i].get<int>();
     HIXL_CHK_BOOL_RET_STATUS(v >= 0 && v <= UINT8_MAX, hixl::PARAM_INVALID,
-                             "[HixlClient] export_desc[%zu]:%d out of range [0,255]", i, v);
+                             "[HixlClient] export_desc[%zu]:%d is out of range, valid range is [0, 255]", i, v);
     dst[i] = static_cast<uint8_t>(v);
   }
   desc.export_desc = buf;
@@ -182,7 +194,7 @@ hixl::Status ParseOneMemDesc(const nlohmann::json &item, uint32_t idx, hixl::Hix
       return hixl::PARAM_INVALID;
     }
     CommMem mem{};
-    HIXL_CHK_STATUS_RET(ParseMemObject(item["mem"], mem));
+    HIXL_CHK_STATUS_RET(ParseMemObject(item["mem"], mem), "Failed to parse mem object in mem_descs[%u]", idx);
     out.mem = mem;
     out.tag = item["tag"].get<std::string>();
     if (item.contains("registered_dev_mem")) {
@@ -203,7 +215,7 @@ hixl::Status ParseMemDescsArray(const nlohmann::json &arr, std::vector<hixl::Hix
   HIXL_LOGD("[HixlClient] Parsing mem_descs array, size: %u", mem_num);
   HIXL_CHK_BOOL_RET_STATUS(mem_num <= kMaxGetRemoteMemNum, hixl::PARAM_INVALID,
                            "[HixlClient] mem_num too large in GetRemoteMemResp, mem_num=%u, max=%u", mem_num,
-                           kMaxUserRemoteMemNum);
+                           kMaxGetRemoteMemNum);
 
   mem_descs.clear();
   mem_descs.reserve(mem_num);
@@ -225,7 +237,7 @@ hixl::Status ParseMemDescsArray(const nlohmann::json &arr, std::vector<hixl::Hix
 }
 
 hixl::Status ParseGetRemoteMemJson(const char *json_ptr, size_t json_len, std::vector<hixl::HixlMemDesc> &mem_descs) {
-  HIXL_LOGD("[HixlClient] Parsing JSON from memory address %p, len %zu", json_ptr, json_len);
+  HIXL_LOGD("[HixlClient] Parsing JSON from memory address %p, len %zu bytes", json_ptr, json_len);
   nlohmann::json j;
   try {
     j = nlohmann::json::parse(json_ptr, json_ptr + json_len);
@@ -238,7 +250,8 @@ hixl::Status ParseGetRemoteMemJson(const char *json_ptr, size_t json_len, std::v
   }
 
   const nlohmann::json *arr = nullptr;
-  HIXL_CHK_STATUS_RET(ParseResultAndGetArray(j, arr));
+  HIXL_CHK_STATUS_RET(ParseResultAndGetArray(j, arr),
+                      "Failed to parse result and mem_descs from GetRemoteMemResp json");
 
   return ParseMemDescsArray(*arr, mem_descs);
 }
@@ -248,8 +261,9 @@ namespace hixl {
 
 Status MemMsgHandler::SendGetRemoteMemRequest(const CtrlMsgPluginPtr &connection, uint64_t endpoint_handle,
                                               uint32_t timeout_ms) {
-  HIXL_EVENT("[HixlClient] SendGetRemoteMemRequest start. connection: %s, endpoint_handle: %lu",
-             connection->Desc().c_str(), endpoint_handle);
+  HIXL_EVENT("[HixlClient] SendGetRemoteMemRequest start. connection: %s, endpoint_handle: %" PRIu64
+             ", timeout_ms: %u ms",
+             connection->Desc().c_str(), endpoint_handle, timeout_ms);
   const uint32_t send_timeout_ms = timeout_ms == 0U ? CtrlMsgPlugin::kDefaultCtrlTimeoutMs : timeout_ms;
   CtrlMsgHeader header{};
   header.magic = kMagicNumber;
@@ -260,9 +274,16 @@ Status MemMsgHandler::SendGetRemoteMemRequest(const CtrlMsgPluginPtr &connection
   GetRemoteMemReq body{};
   body.dst_ep_handle = endpoint_handle;
 
-  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header)), send_timeout_ms));
-  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type)), send_timeout_ms));
-  HIXL_CHK_STATUS_RET(connection->Send(&body, static_cast<uint64_t>(sizeof(body)), send_timeout_ms));
+  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header)), send_timeout_ms),
+                      "Failed to send GetRemoteMemReq header. connection=%s, len=%zu bytes, timeout=%u ms",
+                      connection->Desc().c_str(), sizeof(header), send_timeout_ms);
+  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type)), send_timeout_ms),
+                      "Failed to send GetRemoteMemReq msg_type. connection=%s, msg_type=%d, len=%zu bytes, "
+                      "timeout=%u ms",
+                      connection->Desc().c_str(), static_cast<int32_t>(msg_type), sizeof(msg_type), send_timeout_ms);
+  HIXL_CHK_STATUS_RET(connection->Send(&body, static_cast<uint64_t>(sizeof(body)), send_timeout_ms),
+                      "Failed to send GetRemoteMemReq body. connection=%s, len=%zu bytes, timeout=%u ms",
+                      connection->Desc().c_str(), sizeof(body), send_timeout_ms);
   HIXL_EVENT("[HixlClient] SendGetRemoteMemRequest success. connection=%s", connection->Desc().c_str());
   return SUCCESS;
 }
@@ -272,18 +293,29 @@ Status MemMsgHandler::RecvGetRemoteMemResponse(const CtrlMsgPluginPtr &connectio
   HIXL_EVENT("[HixlClient] RecvGetRemoteMemResponse start. connection: %s, timeout_ms: %u ms",
              connection->Desc().c_str(), timeout_ms);
   uint64_t body_size = 0;
-  HIXL_CHK_STATUS_RET(RecvAndCheckHeader(connection, body_size, timeout_ms));
+  HIXL_CHK_STATUS_RET(RecvAndCheckHeader(connection, body_size, timeout_ms),
+                      "Failed to recv GetRemoteMemResp header. connection=%s, timeout=%u ms",
+                      connection->Desc().c_str(), timeout_ms);
   std::vector<uint8_t> body;
-  HIXL_CHK_STATUS_RET(RecvBody(connection, body_size, body, timeout_ms));
+  HIXL_CHK_STATUS_RET(RecvBody(connection, body_size, body, timeout_ms),
+                      "Failed to recv GetRemoteMemResp body. connection=%s, body_size=%" PRIu64
+                      " bytes, "
+                      "timeout=%u ms",
+                      connection->Desc().c_str(), body_size, timeout_ms);
   CtrlMsgType msg_type{};
   const char *json_ptr = nullptr;
   size_t json_len = 0;
-  HIXL_CHK_STATUS_RET(ExtractTypeAndJsonPtr(body, msg_type, json_ptr, json_len));
+  HIXL_CHK_STATUS_RET(ExtractTypeAndJsonPtr(body, msg_type, json_ptr, json_len),
+                      "Failed to extract msg_type and JSON from GetRemoteMemResp body, body_size=%zu bytes",
+                      body.size());
   Status ret = ParseGetRemoteMemJson(json_ptr, json_len, mem_descs);
   if (ret == SUCCESS) {
     HIXL_EVENT("[HixlClient] RecvGetRemoteMemResponse success. Parsed %zu mem descriptors.", mem_descs.size());
   } else {
-    HIXL_LOGE(ret, "[HixlClient] RecvGetRemoteMemResponse failed during parsing.");
+    HIXL_LOGE(ret,
+              "[HixlClient] RecvGetRemoteMemResponse failed during parsing, ret:%u, timeout_ms:%u ms, "
+              "connection:%s",
+              ret, timeout_ms, connection->Desc().c_str());
   }
   return ret;
 }

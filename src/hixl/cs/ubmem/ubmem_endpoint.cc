@@ -103,7 +103,8 @@ Status UbMemEndpoint::EncodeShareHandles(const std::vector<ShareHandleInfo> &han
     }
     const std::string payload = items.dump();
     HIXL_CHK_BOOL_RET_STATUS(payload.size() <= std::numeric_limits<uint32_t>::max(), PARAM_INVALID,
-                             "[UbMemEndpoint] export_desc size %zu exceeds uint32 max", payload.size());
+                             "[UbMemEndpoint] export_desc size %zu bytes exceeds uint32 max %u bytes", payload.size(),
+                             std::numeric_limits<uint32_t>::max());
     void *buf = malloc(payload.size());
     HIXL_CHK_BOOL_RET_STATUS(buf != nullptr, FAILED, "[UbMemEndpoint] Call api:malloc failed, size:%zu bytes",
                              payload.size());
@@ -124,13 +125,15 @@ Status UbMemEndpoint::EncodeShareHandles(const std::vector<ShareHandleInfo> &han
 
 Status UbMemEndpoint::DecodeShareHandles(const void *export_desc, uint32_t export_len,
                                          std::vector<ShareHandleInfo> &handles) {
-  HIXL_CHECK_NOTNULL(export_desc);
-  HIXL_CHK_BOOL_RET_STATUS(export_len > 0U, PARAM_INVALID, "[UbMemEndpoint] empty export_desc");
+  HIXL_CHECK_NOTNULL(export_desc, "[UbMemEndpoint] DecodeShareHandles export_desc is null");
+  HIXL_CHK_BOOL_RET_STATUS(export_len > 0U, PARAM_INVALID, "[UbMemEndpoint] empty export_desc, export_len=%u bytes",
+                           export_len);
   handles.clear();
   try {
     const std::string payload(static_cast<const char *>(export_desc), export_len);
     const nlohmann::json items = nlohmann::json::parse(payload);
-    HIXL_CHK_BOOL_RET_STATUS(items.is_array(), PARAM_INVALID, "[UbMemEndpoint] export_desc is not a JSON array");
+    HIXL_CHK_BOOL_RET_STATUS(items.is_array(), PARAM_INVALID,
+                             "[UbMemEndpoint] export_desc is not a JSON array, export_len=%u bytes", export_len);
     for (const auto &item : items) {
       ShareHandleInfo info{};
       from_json(item, info);
@@ -156,19 +159,24 @@ void UbMemEndpoint::FreeExportDesc(void *&export_desc) {
 
 Status UbMemEndpoint::TranslateRemoteOpDescs(const UbMemRemoteIndex &index, uint32_t list_num,
                                              const HixlOneSideOpDesc *src, std::vector<HixlOneSideOpDesc> &dst) {
-  HIXL_CHECK_NOTNULL(src);
+  HIXL_CHECK_NOTNULL(src, "[UbMemEndpoint] TranslateRemoteOpDescs src descriptor list is null");
   dst.clear();
   for (uint32_t i = 0U; i < list_num; ++i) {
     const auto &op = src[i];
-    HIXL_CHK_BOOL_RET_STATUS(op.len > 0U, PARAM_INVALID, "[UbMemEndpoint] transfer size must be non-zero");
+    HIXL_CHK_BOOL_RET_STATUS(op.len > 0U, PARAM_INVALID,
+                             "[UbMemEndpoint] transfer size must be non-zero, index:%u, len:%zu bytes", i,
+                             static_cast<size_t>(op.len));
     size_t offset = 0U;
     const uintptr_t old_remote = reinterpret_cast<uintptr_t>(op.remote_buf);
     const uintptr_t old_local = reinterpret_cast<uintptr_t>(op.local_buf);
     HIXL_CHK_BOOL_RET_STATUS(
         old_remote <= std::numeric_limits<uintptr_t>::max() - op.len &&
             old_local <= std::numeric_limits<uintptr_t>::max() - op.len,
-        PARAM_INVALID, "[UbMemEndpoint] transfer address range overflows, local_addr:%lu, remote_addr:%lu, len:%zu",
-        static_cast<unsigned long>(old_local), static_cast<unsigned long>(old_remote), op.len);
+        PARAM_INVALID,
+        "[UbMemEndpoint] transfer address range overflows, index:%u, local_addr:%lu, remote_addr:%lu, len:%zu bytes, "
+        "expected local_addr + len <= max_valid_addr and remote_addr + len <= max_valid_addr, max_valid_addr:%lu",
+        i, static_cast<unsigned long>(old_local), static_cast<unsigned long>(old_remote), static_cast<size_t>(op.len),
+        static_cast<unsigned long>(std::numeric_limits<uintptr_t>::max() - op.len));
     while (offset < static_cast<size_t>(op.len)) {
       uintptr_t new_remote = 0;
       size_t available_len = 0;
@@ -246,6 +254,10 @@ Status UbMemEndpoint::EncodeRegExport(MemHandle mem_handle, ExportEntry &entry) 
 HcclResult UbMemEndpoint::MemReg(const char *mem_tag, const CommMem *mem, HcommMemHandle *mem_handle) {
   (void)mem_tag;
   if (mem == nullptr || mem_handle == nullptr) {
+    HIXL_LOGW(
+        "[UbMemEndpoint] MemReg invalid param, mem=%p, mem_handle=%p, "
+        "expected mem != nullptr and mem_handle != nullptr",
+        mem, mem_handle);
     return HCCL_E_PARA;
   }
   MemDesc desc{};
@@ -283,10 +295,15 @@ HcclResult UbMemEndpoint::MemUnreg(HcommMemHandle mem_handle) {
 
 HcclResult UbMemEndpoint::MemExport(HcommMemHandle mem_handle, void **mem_desc, uint32_t *mem_desc_len) {
   if (mem_desc == nullptr || mem_desc_len == nullptr) {
+    HIXL_LOGW(
+        "[UbMemEndpoint] MemExport invalid param, mem_desc=%p, mem_desc_len=%p, "
+        "expected mem_desc != nullptr and mem_desc_len != nullptr",
+        mem_desc, mem_desc_len);
     return HCCL_E_PARA;
   }
   auto it = exports_.find(mem_handle);
   if (it == exports_.end()) {
+    HIXL_LOGW("[UbMemEndpoint] MemExport mem_handle=%p is not exported", mem_handle);
     return HCCL_E_PARA;
   }
   *mem_desc = it->second.desc;
@@ -296,6 +313,10 @@ HcclResult UbMemEndpoint::MemExport(HcommMemHandle mem_handle, void **mem_desc, 
 
 HcclResult UbMemEndpoint::MemImport(const void *mem_desc, uint32_t desc_len, CommMem *out_mem) {
   if (mem_desc == nullptr || out_mem == nullptr) {
+    HIXL_LOGW(
+        "[UbMemEndpoint] MemImport invalid param, mem_desc=%p, out_mem=%p, "
+        "expected mem_desc != nullptr and out_mem != nullptr",
+        mem_desc, out_mem);
     return HCCL_E_PARA;
   }
   std::vector<ShareHandleInfo> handles;
@@ -315,6 +336,10 @@ HcclResult UbMemEndpoint::MemImport(const void *mem_desc, uint32_t desc_len, Com
 
 HcclResult UbMemEndpoint::MemUnimport(const void *mem_desc, uint32_t desc_len) {
   if (mem_desc == nullptr || desc_len == 0U) {
+    HIXL_LOGW(
+        "[UbMemEndpoint] MemUnimport invalid param, mem_desc=%p, desc_len=%u bytes, "
+        "expected mem_desc != nullptr and desc_len > 0",
+        mem_desc, desc_len);
     return HCCL_E_PARA;
   }
   std::vector<ShareHandleInfo> handles;
@@ -331,7 +356,7 @@ HcclResult UbMemEndpoint::MemUnimport(const void *mem_desc, uint32_t desc_len) {
 Status UbMemEndpoint::TranslateRemoteDescs(uint32_t list_num, const HixlOneSideOpDesc *src,
                                            std::vector<HixlOneSideOpDesc> &dst) {
   auto index = memory_.GetTranslationIndex();
-  HIXL_CHECK_NOTNULL(index);
+  HIXL_CHECK_NOTNULL(index, "[UbMemEndpoint] TranslateRemoteDescs translation index is null");
   return TranslateRemoteOpDescs(*index, list_num, src, dst);
 }
 

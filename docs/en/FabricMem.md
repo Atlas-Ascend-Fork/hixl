@@ -5,11 +5,11 @@ With the exponential growth of Large Language Model (LLM) parameter scales, infe
 
 The industry response is to build a **multi-level caching architecture**, using GPU memory as the L1 cache, distributed DRAM as the L2 cache, and SSD/NVMe as the L3 cache. Distributed KV Cache systems such as Mooncake are becoming mainstream choices. HIXL, as a transport backend, has already integrated with Mooncake, making efficient cross-superpod KV Cache transfer a core challenge.
 
-In DRAM-based distributed memory pools, traditional solutions rely on RoCE (RDMA over Converged Ethernet) networks, which deliver about 20GB/s of saturated bandwidth. In Atlas 800T A3 SuperPoD deployments, this becomes a significant performance bottleneck. To address this, HIXL provides the FabricMem mode, increasing intra-SuperPoD transfer bandwidth to the order of 100GB/s.
+In DRAM-based distributed memory pools, traditional solutions rely on RoCE (RDMA over Converged Ethernet) networks, which deliver about 20GB/s of saturated bandwidth. In Atlas A3 SuperPoD deployments, this becomes a significant performance bottleneck. To address this, HIXL provides the FabricMem mode, increasing intra-SuperPoD transfer bandwidth to the order of 100GB/s.
 
 ## Overall Solution
 
-In an Atlas 800T A3 SuperPoD, the DRAM memory of all compute nodes is uniformly addressed, allowing NPUs to directly access the remote node memory via high-speed HCCS links.
+In an Atlas A3 SuperPoD, the DRAM memory of all compute nodes is uniformly addressed, allowing NPUs to directly access the remote node memory via high-speed HCCS links.
 
 The core benefits of FabricMem are as follows:
 

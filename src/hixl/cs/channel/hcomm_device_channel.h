@@ -103,15 +103,22 @@ class HcommDeviceChannel : public HcommChannel {
   Status RegisterNotifyMemForAllSlots(const std::vector<TransferPool::SlotHandle> &slots);
 
  private:
+  void InitDeviceCompleteHandle(DeviceCompleteHandle &handle, void *host_flag, uint32_t flag_index, bool pooled_flag);
   Status TransferSyncInternal(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num, uint32_t timeout_ms);
   Status TransferAsyncInternal(bool is_get, const HixlOneSideOpDesc *desc_list, uint32_t list_num,
                                void **complete_handle);
   Status EnsureDeviceRemoteFlagInited();
   Status ValidateDeviceInputs(uint32_t list_num, const HixlOneSideOpDesc *desc_list) const;
   Status AcquireSharedSlot(std::shared_ptr<TransferPool::SlotHandle> &slot_out);
+  Status AcquireTransferSlot(std::shared_ptr<TransferPool::SlotHandle> &slot_out);
   void ReleaseSharedSlotRef(std::shared_ptr<TransferPool::SlotHandle> &slot_ref);
   Status ReleaseDevCompleteHandle(DeviceCompleteHandle *handle);
   Status AcquireCompletionFlag(void *&host_flag, uint32_t &flag_index, bool &pooled_flag) const;
+  Status AcquireTransferCompletionFlag(void *&host_flag, uint32_t &flag_index, bool &pooled_flag) const;
+  DeviceCompleteHandle *CreateCompleteHandle(std::shared_ptr<TransferPool::SlotHandle> &slot, void *host_flag,
+                                             uint32_t flag_index, bool pooled_flag);
+  Status LaunchTransfer(bool is_get, DeviceCompleteHandle &handle, uint32_t list_num,
+                        const HixlOneSideOpDesc *desc_list);
   // Return the resources of a handle once no kernel can run for it any more. A pooled completion flag and the
   // kernel arguments of a failed transfer go back only when the slot stream is stopped; otherwise they are parked
   // until later. slot_ctx is the context of the slot stream, which the runtime calls of these paths switch to.

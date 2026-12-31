@@ -44,14 +44,16 @@ class ThreadPool {
     using retType = decltype(func(args...));
     std::future<retType> fail_future;
     if (is_stopped_.load()) {
-      HIXL_LOGE(ge::FAILED, "[ThreadPool:%s] has been stopped", thread_name_prefix_.c_str());
+      HIXL_LOGE(ge::FAILED, "[ThreadPool:%s] commit task failed, thread pool has been stopped",
+                thread_name_prefix_.c_str());
       return fail_future;
     }
 
     const auto bindFunc = std::bind(std::forward<Func>(func), std::forward<Args>(args)...);
     const auto task = MakeShared<std::packaged_task<retType()>>(bindFunc);
     if (task == nullptr) {
-      HIXL_LOGE(ge::FAILED, "[ThreadPool:%s] make shared failed", thread_name_prefix_.c_str());
+      HIXL_LOGE(ge::FAILED, "[ThreadPool:%s] commit task failed, failed to allocate shared task state",
+                thread_name_prefix_.c_str());
       return fail_future;
     }
     std::future<retType> future = task->get_future();
@@ -61,7 +63,8 @@ class ThreadPool {
       std::unique_lock<std::mutex> lock{m_lock_};
       if (is_stopped_.load()) {
         lock.unlock();
-        HIXL_LOGE(ge::FAILED, "[ThreadPool:%s] has been stopped", thread_name_prefix_.c_str());
+        HIXL_LOGE(ge::FAILED, "[ThreadPool:%s] commit task failed, thread pool has been stopped",
+                  thread_name_prefix_.c_str());
         return fail_future;
       }
       tasks_.emplace([task]() { (*task)(); });

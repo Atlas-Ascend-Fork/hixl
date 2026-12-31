@@ -25,6 +25,7 @@
 #include "cs/host_roce/host_roce_endpoint.h"
 
 namespace hixl {
+struct HostRoceHandshake;
 class HostRoceChannel final : public Channel {
  public:
   explicit HostRoceChannel(Endpoint &endpoint);
@@ -122,6 +123,8 @@ class HostRoceChannel final : public Channel {
   };
 
   Status Configure(const ChannelDesc &desc, HostRoceConfig &config) const;
+  std::vector<uint8_t> BuildHandshakeResponse(const HostRoceHandshake &req) const;
+  Status HandleServerPrepare(const HostRoceHandshake &req, std::vector<uint8_t> &out_payload);
   Status DisconnectLocked();
   Status StepClientPrepareSentLocked(const std::vector<uint8_t> &in_payload, std::vector<uint8_t> &out_payload);
   Status StepClientNegotiatingLocked(const std::vector<uint8_t> &in_payload, std::vector<uint8_t> &out_payload);
@@ -178,6 +181,7 @@ class HostRoceChannel final : public Channel {
     kServerNegotiating,
     kDone,
   };
+  static const char *HandshakeStateName(HandshakeState state);
   HandshakeState handshake_state_{HandshakeState::kInit};
   uint64_t handshake_index_{0U};
   HostRocePeer client_server_feature_{};

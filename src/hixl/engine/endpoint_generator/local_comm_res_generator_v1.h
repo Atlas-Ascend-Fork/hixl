@@ -289,6 +289,15 @@ Status GenerateD2DEdges(const TopoData &topo_data, const std::map<int32_t, NpuRo
 bool IsNpuPlaceholderDstEid(const std::string &dst_eid);
 
 /**
+ * @brief Find the first invalid FM16 dst_eid in endpoint list
+ * @param [in] endpoint_list Endpoints to validate
+ * @param [out] index Index of the invalid dst_eid
+ * @param [out] dst_eid Invalid dst_eid value
+ * @return true when an invalid dst_eid is found
+ */
+bool FindInvalidFm16DstEid(const std::vector<EndpointConfig> &endpoint_list, size_t &index, std::string &dst_eid);
+
+/**
  * @brief Reject a device dst_eid that starts with npu: but is not npu:<topo id 0-15>
  * @param [in] endpoint_list Endpoints from generation or a user-supplied LocalCommRes
  * @return PARAM_INVALID when a dst_eid uses the npu: prefix with a non-canonical topo id
@@ -380,7 +389,9 @@ class TopoFileFinder {
    */
   static bool IsProductServer(uint32_t mainboard_id);
 
- private:
+  /**
+   * @brief Match the product form to its default topo file name
+   */
   static bool MatchProductForm(uint32_t mainboard_id, uint32_t super_pod_type, std::string &topo_file_name);
 };
 

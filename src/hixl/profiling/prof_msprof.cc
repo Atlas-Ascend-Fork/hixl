@@ -111,28 +111,28 @@ aclError RegisterProfType() {
 
 aclError UpdateDeviceList(const uint32_t *const device_id_list, const uint32_t device_nums, const bool add_device) {
   if (device_id_list == nullptr) {
-    HIXL_LOGE(ACL_ERROR_INVALID_PARAM, "[Hixl Profiling] Device_id_list is null, please check");
+    HIXL_LOGE(ACL_ERROR_INVALID_PARAM, "[Hixl Profiling] Device_id_list is null, device_nums:%u", device_nums);
     return ACL_ERROR_INVALID_PARAM;
   }
   for (size_t idx = 0U; idx < device_nums; idx++) {
     const uint32_t device_id = *(device_id_list + idx);
     if (add_device) {
       (void)g_device_list.insert(device_id);
-      HIXL_LOGI("[Hixl Profiling] Device id %u is successfully added in hixl profiling", device_id);
       continue;
     }
     (void)g_device_list.erase(device_id);
-    HIXL_LOGI("[Hixl Profiling] Device id %u is successfully deleted from hixl profiling", device_id);
   }
+  HIXL_LOGI("[Hixl Profiling] Updated device list, add:%s, device_nums:%u", add_device ? "true" : "false", device_nums);
   return ACL_SUCCESS;
 }
 
 aclError ProfInnerStart(const MsprofCommandHandle *const profiler_config) {
-  HIXL_LOGI("[Hixl Profiling] Start to execute profInnerStart");
+  HIXL_LOGI("[Hixl Profiling] Profiling start requested, dev_nums:%u", profiler_config->devNums);
   if (!g_prof_run.load(std::memory_order_relaxed)) {
     const aclError reg_ret = RegisterProfType();
     if (reg_ret != ACL_SUCCESS) {
-      HIXL_LOGE(ACL_ERROR_PROFILING_FAILURE, "[Hixl Profiling] Register prof type failed, ret:%d", reg_ret);
+      HIXL_LOGE(ACL_ERROR_PROFILING_FAILURE, "[Hixl Profiling] Failed to register profiling types, ret:%d",
+                static_cast<int32_t>(reg_ret));
       return ACL_ERROR_PROFILING_FAILURE;
     }
     g_prof_run.store(true, std::memory_order_release);
@@ -141,7 +141,7 @@ aclError ProfInnerStart(const MsprofCommandHandle *const profiler_config) {
 }
 
 aclError ProfInnerStop(const MsprofCommandHandle *const profiler_config) {
-  HIXL_LOGI("[Hixl Profiling] Start to execute profInnerStop");
+  HIXL_LOGI("[Hixl Profiling] Profiling stop requested, dev_nums:%u", profiler_config->devNums);
   const aclError remove_ret = UpdateDeviceList(profiler_config->devIdList, profiler_config->devNums, false);
   if (remove_ret != ACL_SUCCESS) {
     return remove_ret;
@@ -149,7 +149,7 @@ aclError ProfInnerStop(const MsprofCommandHandle *const profiler_config) {
   if (g_device_list.empty() && g_prof_run.load(std::memory_order_relaxed)) {
     g_prof_run.store(false, std::memory_order_release);
   }
-  HIXL_LOGI("[Hixl Profiling] Successfully execute ProfInnerStop");
+  HIXL_LOGI("[Hixl Profiling] Profiling stopped, remaining_dev_nums:%zu", g_device_list.size());
   return ACL_SUCCESS;
 }
 
@@ -166,16 +166,16 @@ aclError HandleProfSwitch(const MsprofCommandHandle *const profiler_config) {
 }
 
 aclError ProcessProfData(void *const data, const uint32_t len) {
-  HIXL_LOGI("[Hixl Profiling] Start to execute ProcessProfData");
+  HIXL_LOGI("[Hixl Profiling] Handling profiling command, data_len:%u bytes", len);
   const std::lock_guard<std::mutex> lk(g_prof_mutex);
   if (data == nullptr) {
-    HIXL_LOGE(ACL_ERROR_INVALID_PARAM, "[Hixl Profiling] Data is null, please check");
+    HIXL_LOGE(ACL_ERROR_INVALID_PARAM, "[Hixl Profiling] Profiling data is null, data_len:%u bytes", len);
     return ACL_ERROR_INVALID_PARAM;
   }
   constexpr size_t command_len = sizeof(MsprofCommandHandle);
   if (len < command_len) {
-    HIXL_LOGE(ACL_ERROR_INVALID_PARAM,
-              "[Hixl Profiling] [Check][Len]len[%u] is invalid, it should not be smaller than %zu", len, command_len);
+    HIXL_LOGE(ACL_ERROR_INVALID_PARAM, "[Hixl Profiling] Invalid data length, len:%u bytes, expected >= %zu bytes", len,
+              command_len);
     return ACL_ERROR_INVALID_PARAM;
   }
   return HandleProfSwitch(static_cast<MsprofCommandHandle *>(data));
@@ -183,16 +183,18 @@ aclError ProcessProfData(void *const data, const uint32_t len) {
 
 aclError HixlProfCtrlHandle(uint32_t data_type, void *data, uint32_t data_len) {
   if (data == nullptr) {
-    HIXL_LOGE(ACL_ERROR_INVALID_PARAM, "[Hixl Profiling] Data is null, please check");
+    HIXL_LOGE(ACL_ERROR_INVALID_PARAM,
+              "[Hixl Profiling] Profiling control data is null, data_type:%u, data_len:%u bytes", data_type, data_len);
     return ACL_ERROR_INVALID_PARAM;
   }
   if (data_type != kProfCtrlSwitch) {
-    HIXL_LOGI("[Hixl Profiling] get unsupported data_type %u while processing profiling data", data_type);
+    HIXL_LOGW("[Hixl Profiling] Unsupported profiling data_type:%u, expected:%u", data_type, kProfCtrlSwitch);
     return ACL_SUCCESS;
   }
   const aclError ret = ProcessProfData(data, data_len);
   if (ret != ACL_SUCCESS) {
-    HIXL_LOGE(ret, "[Hixl Profiling] [Process][ProfSwitch] Call api:ProcessProfData failed, result is %u", ret);
+    HIXL_LOGE(ret, "[Hixl Profiling] Call api:ProcessProfData failed, ret:%d, data_type:%u, data_len:%u bytes",
+              static_cast<int32_t>(ret), data_type, data_len);
   }
   return ret;
 }
@@ -203,7 +205,7 @@ class HixlRegProfCallback {
     const auto prof_ret = MsprofRegisterCallback(kHixlModuleId, &HixlProfCtrlHandle);
     if (prof_ret != 0) {
       HIXL_LOGE(ACL_ERROR_PROFILING_FAILURE,
-                "[Hixl Profiling] Call api:MsprofRegisterCallback failed, prof result = %d, module_id:%u", prof_ret,
+                "[Hixl Profiling] Call api:MsprofRegisterCallback failed, ret:%d, module_id:%u", prof_ret,
                 kHixlModuleId);
     }
   }

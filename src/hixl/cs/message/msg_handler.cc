@@ -122,7 +122,7 @@ Status MsgHandler::Initialize() {
   }
   running_ = true;
 
-  HIXL_CHK_STATUS_RET(ctx_.GetCurrentContext(), "GetCurrentContext failed");
+  HIXL_CHK_STATUS_RET(ctx_.GetCurrentContext(), "Failed to get current context for msg handler initialization");
   listener_ = std::thread([this]() { HandleMsg(); });
   return SUCCESS;
 }
@@ -156,10 +156,12 @@ MsgHandler::~MsgHandler() {
 }
 
 Status MsgHandler::HandleMsg(const CtrlMsgPluginPtr &connection, CtrlMsgPtr msg, MsgProcessor proc) {
-  HIXL_EVENT("[HixlServer] handle msg begin, msg type:%d, msg size:%zu", static_cast<int32_t>(msg->msg_type),
+  HIXL_EVENT("[HixlServer] handle msg begin, msg type:%d, msg size:%zu bytes", static_cast<int32_t>(msg->msg_type),
              msg->msg.size());
-  HIXL_CHK_STATUS_RET(proc(connection, msg->msg.c_str(), msg->msg.size()), "Failed to handle msg");
-  HIXL_EVENT("[HixlServer] handle msg success, msg type:%d, msg size:%zu", static_cast<int32_t>(msg->msg_type),
+  HIXL_CHK_STATUS_RET(proc(connection, msg->msg.c_str(), msg->msg.size()),
+                      "Failed to handle msg, msg type:%d, msg size:%zu bytes", static_cast<int32_t>(msg->msg_type),
+                      msg->msg.size());
+  HIXL_EVENT("[HixlServer] handle msg success, msg type:%d, msg size:%zu bytes", static_cast<int32_t>(msg->msg_type),
              msg->msg.size());
   return SUCCESS;
 }
@@ -167,7 +169,8 @@ Status MsgHandler::HandleMsg(const CtrlMsgPluginPtr &connection, CtrlMsgPtr msg,
 Status MsgHandler::RegisterMsgProcessor(CtrlMsgType msg_type, MsgProcessor msg_processor) {
   std::lock_guard<std::mutex> lock(processors_mutex_);
   const auto it = processors_.find(msg_type);
-  HIXL_CHK_BOOL_RET_STATUS(it == processors_.cend(), PARAM_INVALID, "msg_type:%d, has been registered.",
+  HIXL_CHK_BOOL_RET_STATUS(it == processors_.cend(), PARAM_INVALID,
+                           "Failed to register msg processor, msg_type:%d is already registered",
                            static_cast<int32_t>(msg_type));
   processors_[msg_type] = msg_processor;
   return SUCCESS;
@@ -189,7 +192,7 @@ void MsgHandler::DispatchQueuedMsg(QueuedMsg &&req) {
     std::lock_guard<std::mutex> lock(processors_mutex_);
     const auto it = processors_.find(msg->msg_type);
     if (it == processors_.cend()) {
-      HIXL_EVENT("[HixlServer] msg type:%d, not registered", static_cast<int32_t>(msg->msg_type));
+      HIXL_LOGW("[HixlServer] received unregistered msg type:%d, drop msg", static_cast<int32_t>(msg->msg_type));
       return;
     }
     proc = it->second;
@@ -200,11 +203,16 @@ void MsgHandler::DispatchQueuedMsg(QueuedMsg &&req) {
                         ReleaseInflightQuota(conn_key, accounted_bytes);
                       }
                     }));
-    HIXL_CHK_STATUS(ctx_.SetCurrentContext(), "SetCurrentContext failed");
+    const Status ctx_status = ctx_.SetCurrentContext();
+    if (ctx_status != SUCCESS) {
+      HIXL_LOGW("[HixlServer] Call ctx_.SetCurrentContext() failed, ret:%u, msg type:%d",
+                static_cast<uint32_t>(ctx_status), static_cast<int32_t>(msg->msg_type));
+    }
     (void)HandleMsg(connection, msg, proc);
   });
   if (!future.valid()) {
-    HIXL_LOGE(FAILED, "[HixlServer] ThreadPool::commit failed, msg type:%d", static_cast<int32_t>(msg->msg_type));
+    HIXL_LOGE(FAILED, "[HixlServer] Call api:ThreadPool::commit failed, msg type:%d, msg size:%zu bytes",
+              static_cast<int32_t>(msg->msg_type), msg->msg.size());
   } else {
     HIXL_DISMISS_GUARD(release_quota);
   }

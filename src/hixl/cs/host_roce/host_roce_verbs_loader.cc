@@ -54,7 +54,9 @@ HostRoceVerbsLibrary::~HostRoceVerbsLibrary() {
 
 Status HostRoceVerbsLibrary::Initialize() {
   library = dlopen("libibverbs.so.1", RTLD_NOW | RTLD_LOCAL);
-  HIXL_CHK_BOOL_RET_STATUS(library != nullptr, UNSUPPORTED, "[HostRoce] dlopen libibverbs.so.1 failed");
+  const char *open_error = library == nullptr ? dlerror() : nullptr;
+  HIXL_CHK_BOOL_RET_STATUS(library != nullptr, UNSUPPORTED, "[HostRoce] dlopen libibverbs.so.1 failed, error=%s",
+                           open_error != nullptr ? open_error : "unknown");
   const bool bound =
       BindSymbol(library, devices, "ibv_get_device_list") &&
       BindSymbol(library, free_devices, "ibv_free_device_list") && BindSymbol(library, name, "ibv_get_device_name") &&
@@ -65,7 +67,9 @@ Status HostRoceVerbsLibrary::Initialize() {
       BindSymbol(library, dereg_mr, "ibv_dereg_mr") && BindSymbol(library, create_cq, "ibv_create_cq") &&
       BindSymbol(library, destroy_cq, "ibv_destroy_cq") && BindSymbol(library, create_qp, "ibv_create_qp") &&
       BindSymbol(library, destroy_qp, "ibv_destroy_qp") && BindSymbol(library, modify_qp, "ibv_modify_qp");
-  HIXL_CHK_BOOL_RET_STATUS(bound, UNSUPPORTED, "[HostRoce] dlsym required libibverbs APIs failed");
+  const char *bind_error = bound ? nullptr : dlerror();
+  HIXL_CHK_BOOL_RET_STATUS(bound, UNSUPPORTED, "[HostRoce] dlsym required libibverbs APIs failed, library=%p, error=%s",
+                           static_cast<void *>(library), bind_error != nullptr ? bind_error : "unknown");
   Dl_info info{};
   const auto located = dladdr(reinterpret_cast<void *>(query_port), &info);
   HIXL_LOGI("[HostRoce] Loaded verbs library, query_port_path=%s, port_attr_bytes=%zu, device_attr_bytes=%zu",
@@ -124,8 +128,8 @@ void HostRoceVerbsLibrary::LoadExtend() {
   (void)version(&major, &minor, &patch);
   LogExtendedVersion(reinterpret_cast<void *>(version), major, minor, patch);
   if (major != kIbvExtendMajor || minor < kIbvExtendMinMinor) {
-    HIXL_LOGI("[HostRoce] Extend disabled, reason=incompatible_version, required_major=%u, minimum_minor=%u",
-              static_cast<uint32_t>(kIbvExtendMajor), static_cast<uint32_t>(kIbvExtendMinMinor));
+    HIXL_LOGI("[HostRoce] Extend disabled, reason=incompatible_version, actual=%u.%u.%u, required=%u.%u+", major, minor,
+              patch, static_cast<uint32_t>(kIbvExtendMajor), static_cast<uint32_t>(kIbvExtendMinMinor));
     close_extend_lib();
     return;
   }

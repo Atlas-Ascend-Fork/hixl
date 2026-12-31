@@ -10,6 +10,8 @@
 
 #include "engine/session/hixl_server.h"
 
+#include <limits>
+
 #include "utils/extern_math_util.h"
 
 #include "cs/hixl_cs_inner.h"
@@ -83,10 +85,26 @@ Status SerializeMemInfoList(const std::vector<MemInfo> &list, std::string &msg_s
   return SUCCESS;
 }
 
+Status SendResponseMsg(const CtrlMsgPluginPtr &connection, CtrlMsgType msg_type, const std::string &msg_str,
+                       const char *desc) {
+  CtrlMsgHeader header{};
+  header.magic = kMagicNumber;
+  header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + msg_str.size());
+  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))),
+                      "Failed to send %s header, connection:%s", desc, connection->Desc().c_str());
+  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))),
+                      "Failed to send %s msg_type, connection:%s", desc, connection->Desc().c_str());
+  HIXL_CHK_STATUS_RET(connection->Send(msg_str.c_str(), static_cast<uint64_t>(msg_str.size())),
+                      "Failed to send %s body, body_size:%zu bytes, connection:%s", desc, msg_str.size(),
+                      connection->Desc().c_str());
+  return SUCCESS;
+}
+
 Status ParseNotifyMsg(const char *msg, uint64_t msg_len, NotifyMsg &notify_msg) {
   HIXL_CHK_BOOL_RET_STATUS(msg != nullptr, PARAM_INVALID, "Invalid NotifyMsg json buffer: msg is nullptr");
   HIXL_CHK_BOOL_RET_STATUS(msg_len > 0U && msg_len <= kMaxNotifyJsonLen, PARAM_INVALID,
-                           "Invalid NotifyMsg json length:%lu B, expected in (0, %zu] B", msg_len, kMaxNotifyJsonLen);
+                           "Invalid NotifyMsg json length:%" PRIu64 " bytes, expected in (0, %zu] bytes", msg_len,
+                           kMaxNotifyJsonLen);
   size_t actual_depth = 0U;
   HIXL_CHK_BOOL_RET_STATUS(ValidateJsonNestingDepth(msg, msg_len, kMaxNotifyJsonDepth, actual_depth), PARAM_INVALID,
                            "NotifyMsg json nesting depth:%zu exceeds max:%zu", actual_depth, kMaxNotifyJsonDepth);
@@ -147,12 +165,12 @@ void RollbackNotify(std::vector<NotifyDesc> &queue, std::mutex &mutex, uint64_t 
   }
   std::lock_guard<std::mutex> lock(mutex);
   if (enqueue_seq != record.seq) {
-    HIXL_LOGW("Skip notify rollback because a later notify was enqueued, seq:%lu, current:%lu.", record.seq,
-              enqueue_seq);
+    HIXL_LOGW("Skip notify rollback because a later notify was enqueued, seq:%" PRIu64 ", current:%" PRIu64 ".",
+              record.seq, enqueue_seq);
     return;
   }
   if (queue.empty()) {
-    HIXL_LOGW("Skip notify rollback because the queue was already drained, seq:%lu.", record.seq);
+    HIXL_LOGW("Skip notify rollback because the queue was already drained, seq:%" PRIu64 ".", record.seq);
     return;
   }
   queue.pop_back();
@@ -170,9 +188,28 @@ Status SendNotifyAck(const CtrlMsgPluginPtr &connection, Status result) {
   header.magic = kMagicNumber;
   header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + ack_str.size());
   CtrlMsgType msg_type = CtrlMsgType::kNotifyAck;
-  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))));
-  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))));
-  HIXL_CHK_STATUS_RET(connection->Send(ack_str.c_str(), static_cast<uint64_t>(ack_str.size())));
+  HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))),
+                      "Failed to send NotifyAck header, connection:%s", connection->Desc().c_str());
+  HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))),
+                      "Failed to send NotifyAck msg_type, connection:%s", connection->Desc().c_str());
+  HIXL_CHK_STATUS_RET(connection->Send(ack_str.c_str(), static_cast<uint64_t>(ack_str.size())),
+                      "Failed to send NotifyAck body, body_size:%zu bytes, connection:%s", ack_str.size(),
+                      connection->Desc().c_str());
+  return SUCCESS;
+}
+Status BuildRegisterAddrInfo(const MemDesc &mem, MemType type, AddrInfo &cur_info) {
+  HIXL_CHK_BOOL_RET_STATUS(type == MemType::MEM_HOST || type == MemType::MEM_DEVICE, PARAM_INVALID,
+                           "Invalid mem type:%d in RegisterMem, expect MEM_HOST(%d) or MEM_DEVICE(%d), "
+                           "addr:0x%lx, len:%zu bytes.",
+                           static_cast<int32_t>(type), static_cast<int32_t>(MemType::MEM_HOST),
+                           static_cast<int32_t>(MemType::MEM_DEVICE), mem.addr, mem.len);
+  cur_info.start_addr = mem.addr;
+  HIXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(mem.addr, mem.len, cur_info.end_addr), PARAM_INVALID,
+                           "Address overflow in RegisterMem, addr:0x%lx, len:%zu bytes, "
+                           "expected addr + len <= 0x%lx bytes.",
+                           mem.addr, mem.len, std::numeric_limits<uintptr_t>::max());
+  cur_info.mem_type = type;
+  cur_info.local_only = mem.local_only;
   return SUCCESS;
 }
 }  // namespace
@@ -203,7 +240,8 @@ Status HixlServer::Initialize(const std::string &ip, int32_t port,
   server_desc.endpoint_list = endpoints;
   server_desc.endpoint_list_num = static_cast<uint32_t>(data_endpoint_config_list.size());
   HIXL_CHK_STATUS_RET(HixlCSServerCreate(&server_desc, &config, &server_handle_),
-                      "Failed to create hixl server, ip:%s, port:%d.", ip.c_str(), port);
+                      "Failed to create hixl server, ip:%s, port:%d, endpoint_count:%u.", ip.c_str(), port,
+                      server_desc.endpoint_list_num);
   HIXL_DISMISSABLE_GUARD(fail_guard, ([this]() {
                            if (server_handle_ != nullptr) {
                              (void)HixlCSServerDestroy(server_handle_);
@@ -224,23 +262,20 @@ Status HixlServer::ExportRemoteMem(const std::vector<MemHandle> &handles, std::s
 }
 
 Status HixlServer::GetListenPort(uint32_t &port) const {
-  HIXL_CHECK_NOTNULL(server_handle_);
+  HIXL_CHECK_NOTNULL(server_handle_, "HixlServer is not created");
   HIXL_CHK_STATUS_RET(HixlCSServerGetListenPort(server_handle_, &port), "Failed to get server listen port");
   return SUCCESS;
 }
 
 Status HixlServer::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_handle) {
-  HIXL_CHK_BOOL_RET_STATUS(type == MemType::MEM_HOST || type == MemType::MEM_DEVICE, PARAM_INVALID,
-                           "Invalid mem type:%d in RegisterMem, addr:0x%lx, len:%lu.", static_cast<int32_t>(type),
-                           mem.addr, mem.len);
   AddrInfo cur_info{};
-  cur_info.start_addr = mem.addr;
-  HIXL_CHK_BOOL_RET_STATUS(!ge::AddOverflow(mem.addr, mem.len, cur_info.end_addr), PARAM_INVALID,
-                           "Address overflow in RegisterMem, addr:0x%lx, len:%lu.", mem.addr, mem.len);
-  cur_info.mem_type = type;
-  cur_info.local_only = mem.local_only;
+  const Status info_ret = BuildRegisterAddrInfo(mem, type, cur_info);
+  if (info_ret != SUCCESS) {
+    return info_ret;
+  }
   std::lock_guard<std::mutex> lk(mtx_);
-  HIXL_CHECK_NOTNULL(server_handle_);
+  HIXL_CHECK_NOTNULL(server_handle_, "Failed to register mem, server is not created, addr:0x%lx, len:%zu bytes",
+                     mem.addr, mem.len);
 
   bool is_duplicate = false;
   MemHandle existing_handle = nullptr;
@@ -250,8 +285,8 @@ Status HixlServer::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_
     // A duplicated range must keep the same local_only to avoid inconsistent remote visibility.
     const AddrInfo &existing = handle_to_addr_.at(existing_handle);
     HIXL_CHK_BOOL_RET_STATUS(existing.local_only == cur_info.local_only, PARAM_INVALID,
-                             "Mem is already registered with a different local_only, addr:0x%lx, len:%lu, "
-                             "registered:%d, requested:%d.",
+                             "Mem is already registered with a different local_only, addr:0x%lx, "
+                             "len:%zu bytes, registered:%d, requested:%d.",
                              mem.addr, mem.len, static_cast<int32_t>(existing.local_only),
                              static_cast<int32_t>(cur_info.local_only));
     mem_handle = existing_handle;
@@ -273,7 +308,7 @@ Status HixlServer::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_
   hccl_mem.addr = reinterpret_cast<void *>(mem.addr);
   hccl_mem.size = mem.len;
   HIXL_CHK_STATUS_RET(HixlCSServerRegMem(server_handle_, nullptr, &hccl_mem, &mem_handle),
-                      "Failed to register mem, addr:0x%lx, size:%lu, type:%d.", mem.addr, mem.len,
+                      "Failed to register mem, addr:0x%lx, size:%zu bytes, type:%d.", mem.addr, mem.len,
                       static_cast<int32_t>(type));
   handle_to_addr_[mem_handle] = cur_info;
   return SUCCESS;
@@ -282,7 +317,7 @@ Status HixlServer::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_
 Status HixlServer::DeregisterMem(MemHandle mem_handle) {
   // 判断mem_handle是否存在
   std::lock_guard<std::mutex> lk(mtx_);
-  HIXL_CHECK_NOTNULL(server_handle_);
+  HIXL_CHECK_NOTNULL(server_handle_, "Failed to deregister mem, server is not created, mem_handle:%p", mem_handle);
   auto it = handle_to_addr_.find(mem_handle);
   if (it == handle_to_addr_.end()) {
     HIXL_LOGW("mem_handle:%p is not registered.", mem_handle);
@@ -324,12 +359,12 @@ Status HixlServer::RegisterCallbackProcessor(int32_t msg_type, CallbackProcessor
   MsgProcessor callback = [this, processor, msg_type](const CtrlMsgPluginPtr &connection, const char *msg,
                                                       uint64_t msg_len) -> Status {
     bool keep_connection = false;
-    HIXL_CHK_STATUS_RET(processor(connection, msg, msg_len, keep_connection), "Failed to process msg, type:%d",
-                        msg_type);
+    HIXL_CHK_STATUS_RET(processor(connection, msg, msg_len, keep_connection),
+                        "Failed to process msg, type:%d, msg_len:%" PRIu64 " bytes", msg_type, msg_len);
     return SUCCESS;
   };
   HIXL_CHK_STATUS_RET(HixlCSServerRegProc(server_handle_, static_cast<CtrlMsgType>(msg_type), callback),
-                      "Failed to register send endpoint info processor.");
+                      "Failed to register callback processor, msg_type:%d", msg_type);
   return SUCCESS;
 }
 
@@ -352,7 +387,8 @@ Status HixlServer::RegisterNotifyHandlers() {
 
 Status HixlServer::ProcessNotifyMsg(const CtrlMsgPluginPtr &connection, const char *msg, uint64_t msg_len) {
   NotifyMsg notify_msg{};
-  HIXL_CHK_STATUS_RET(ParseNotifyMsg(msg, msg_len, notify_msg), "Failed to parse NotifyMsg");
+  HIXL_CHK_STATUS_RET(ParseNotifyMsg(msg, msg_len, notify_msg), "Failed to parse NotifyMsg, msg_len:%" PRIu64 " bytes",
+                      msg_len);
   NotifyEnqueueRecord record;
   const Status result = EnqueueNotify(notify_messages_, notify_mutex_, notify_enqueue_seq_, notify_msg, record);
   const Status send_ret = SendNotifyAck(connection, result);
@@ -393,14 +429,7 @@ Status HixlServer::RegisterProcessors() {
     std::string msg_str;
     HIXL_CHK_STATUS_RET(EndpointGenerator::SerializeEndpointConfigList(data_endpoint_config_list_, msg_str),
                         "Failed to serialize endpoint config.");
-    CtrlMsgHeader header{};
-    header.magic = kMagicNumber;
-    header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + msg_str.size());
-    CtrlMsgType msg_type = CtrlMsgType::kGetEndpointInfoResp;
-    HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))));
-    HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))));
-    HIXL_CHK_STATUS_RET(connection->Send(msg_str.c_str(), static_cast<uint64_t>(msg_str.size())));
-    return SUCCESS;
+    return SendResponseMsg(connection, CtrlMsgType::kGetEndpointInfoResp, msg_str, "endpoint info");
   };
   HIXL_CHK_STATUS_RET(HixlCSServerRegProc(server_handle_, CtrlMsgType::kGetEndpointInfoReq, send_endpoint_cb),
                       "Failed to register send endpoint info processor.");
@@ -409,17 +438,9 @@ Status HixlServer::RegisterProcessors() {
                                          uint64_t msg_len) -> Status {
     (void)msg;
     (void)msg_len;
-    std::vector<MemInfo> mem_info = GetRegisteredMemInfo();
     std::string msg_str;
-    HIXL_CHK_STATUS_RET(SerializeMemInfoList(mem_info, msg_str), "Failed to serialize mem info list.");
-    CtrlMsgHeader header{};
-    header.magic = kMagicNumber;
-    header.body_size = static_cast<uint64_t>(sizeof(CtrlMsgType) + msg_str.size());
-    CtrlMsgType msg_type = CtrlMsgType::kGetMemInfoResp;
-    HIXL_CHK_STATUS_RET(connection->Send(&header, static_cast<uint64_t>(sizeof(header))));
-    HIXL_CHK_STATUS_RET(connection->Send(&msg_type, static_cast<uint64_t>(sizeof(msg_type))));
-    HIXL_CHK_STATUS_RET(connection->Send(msg_str.c_str(), static_cast<uint64_t>(msg_str.size())));
-    return SUCCESS;
+    HIXL_CHK_STATUS_RET(SerializeMemInfoList(GetRegisteredMemInfo(), msg_str), "Failed to serialize mem info list.");
+    return SendResponseMsg(connection, CtrlMsgType::kGetMemInfoResp, msg_str, "mem info");
   };
   HIXL_CHK_STATUS_RET(HixlCSServerRegProc(server_handle_, CtrlMsgType::kGetMemInfoReq, send_mem_info_cb),
                       "Failed to register send mem info processor.");

@@ -17,7 +17,8 @@ namespace hixl {
 Status Segment::AddRange(uint64_t start, uint64_t len) {
   // 检查地址溢出
   if (len > UINT64_MAX - start) {
-    HIXL_LOGE(PARAM_INVALID, "Address overflow, addr:%lu, len:%lu", start, len);
+    HIXL_LOGE(PARAM_INVALID, "Address overflow, addr:%lu, len:%lu bytes, expected addr + len <= %lu bytes", start, len,
+              UINT64_MAX);
     return PARAM_INVALID;
   }
   const uint64_t end = start + len;
@@ -37,7 +38,7 @@ Status Segment::AddRange(uint64_t start, uint64_t len) {
     return SUCCESS;
   }
   ranges_.insert(it, {start, end});
-  HIXL_LOGI("Add range success, start:%lu, end:%lu", start, end);
+  HIXL_LOGI("Range added, start:%lu, end:%lu", start, end);
   return SUCCESS;
 }
 
@@ -46,13 +47,13 @@ void Segment::RemoveRange(uint64_t start, uint64_t end) {
       std::lower_bound(ranges_.begin(), ranges_.end(), start,
                        [](const std::pair<uint64_t, uint64_t> &range, uint64_t val) { return range.first < val; });
   if (it == ranges_.end() || it->first > start) {
-    HIXL_LOGW("Range not found, start:%lu, end:%lu", start, end);
+    HIXL_LOGW("Range not found for removal, start:%lu, end:%lu", start, end);
     return;
   }
   for (; it != ranges_.end() && it->first == start; ++it) {
     if (it->second == end) {
       ranges_.erase(it);
-      HIXL_LOGI("Remove range %lu-%lu, left ranges size:%zu", start, end, ranges_.size());
+      HIXL_LOGI("Range removed, start:%lu, end:%lu, remaining ranges:%zu", start, end, ranges_.size());
       return;
     }
   }
@@ -61,7 +62,7 @@ void Segment::RemoveRange(uint64_t start, uint64_t end) {
 bool Segment::Contains(uint64_t start, uint64_t end) const {
   HIXL_LOGI("Check if segment contains range [%lu, %lu]", start, end);
   if (start > end) {
-    HIXL_LOGE(PARAM_INVALID, "Invalid range, start:%lu, end:%lu", start, end);
+    HIXL_LOGE(PARAM_INVALID, "Invalid range, start:%lu, end:%lu, expected start <= end", start, end);
     return false;
   }
   auto it =
@@ -85,7 +86,7 @@ bool Segment::Contains(uint64_t start, uint64_t end) const {
   }
 
   if (!covered_start) {
-    HIXL_LOGI("Range not found, start:%lu, end:%lu", start, end);
+    HIXL_LOGI("Segment does not contain range, start:%lu, end:%lu", start, end);
     return false;
   }
 

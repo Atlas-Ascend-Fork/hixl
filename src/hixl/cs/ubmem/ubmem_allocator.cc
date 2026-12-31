@@ -129,23 +129,24 @@ Status SetDeviceAccessForHostMappedVa(void *va_ptr, size_t size, int32_t device_
   int32_t access_device_id = device_id;
   if (!RuntimeSkipsUserToLogicConvert()) {
     HIXL_CHK_ACL_RET(aclrtGetLogicDevIdByUserDevId(device_id, &access_device_id),
-                     "Convert user device id to driver logical id failed.");
+                     "Convert user device id %d to driver logical id failed.", device_id);
   }
   aclrtMemAccessDesc desc{};
   desc.flags = ACL_RT_MEM_ACCESS_FLAGS_READWRITE;
   desc.location.type = ACL_MEM_LOCATION_TYPE_DEVICE;
   desc.location.id = static_cast<uint32_t>(access_device_id);
   HIXL_CHK_ACL_RET(aclrtMemSetAccess(va_ptr, size, &desc, kMemAccessDescCount),
-                   "Set fabric memory device access failed.");
+                   "Set fabric memory device access failed, va:%p, size:%zu bytes, device_id:%d.", va_ptr, size,
+                   access_device_id);
   return SUCCESS;
 }
 }  // namespace
 
 Status UbMemAllocator::MallocMem(MemType type, size_t size, void **ptr) {
   HIXL_CHK_BOOL_RET_STATUS(type == MemType::MEM_HOST || type == MemType::MEM_DEVICE, PARAM_INVALID,
-                           "Only support malloc host or device fabric memory.");
-  HIXL_CHK_BOOL_RET_STATUS(size > 0, PARAM_INVALID, "Fabric memory size should be greater than zero.");
-  HIXL_CHECK_NOTNULL(ptr);
+                           "Only support malloc host or device fabric memory, type:%d.", static_cast<int32_t>(type));
+  HIXL_CHK_BOOL_RET_STATUS(size > 0, PARAM_INVALID, "Fabric memory size must be > 0, size:%zu bytes.", size);
+  HIXL_CHECK_NOTNULL(ptr, "[UbMemAllocator] MallocMem output ptr is null");
 
   int32_t logic_device_id = 0;
   HIXL_CHK_ACL_RET(aclrtGetDevice(&logic_device_id), "Get current device failed.");
@@ -153,20 +154,23 @@ Status UbMemAllocator::MallocMem(MemType type, size_t size, void **ptr) {
   aclrtDrvMemHandle pa_handle = nullptr;
   uintptr_t virtual_addr = 0;
   HIXL_CHK_STATUS_RET(AllocatePhysicalMemory(type, size, logic_device_id, pa_handle),
-                      "Failed to allocate physical memory.");
+                      "Failed to allocate physical memory, type:%d, size:%zu bytes, device_id:%d.",
+                      static_cast<int32_t>(type), size, logic_device_id);
   HIXL_DISMISSABLE_GUARD(
       free_pa_guard, ([&pa_handle]() { HIXL_CHK_ACL(aclrtFreePhysical(pa_handle), "Free physical memory failed."); }));
   HIXL_CHK_STATUS_RET(VirtualMemoryManager::GetInstance().ReserveMemory(size, virtual_addr),
-                      "Failed to reserve virtual memory.");
+                      "Failed to reserve virtual memory, size:%zu bytes.", size);
   HIXL_DISMISSABLE_GUARD(
       release_va_guard, ([&virtual_addr]() { (void)VirtualMemoryManager::GetInstance().ReleaseMemory(virtual_addr); }));
   const auto va_ptr = reinterpret_cast<void *>(virtual_addr);
-  HIXL_CHK_ACL_RET(aclrtMapMem(va_ptr, size, 0, pa_handle, 0), "Map fabric memory failed.");
-  HIXL_DISMISSABLE_GUARD(unmap_guard,
-                         ([va_ptr]() { HIXL_CHK_ACL(aclrtUnmapMem(va_ptr), "Unmap fabric memory failed."); }));
+  HIXL_CHK_ACL_RET(aclrtMapMem(va_ptr, size, 0, pa_handle, 0), "Map fabric memory failed, va:%p, size:%zu bytes.",
+                   va_ptr, size);
+  HIXL_DISMISSABLE_GUARD(
+      unmap_guard, ([va_ptr]() { HIXL_CHK_ACL(aclrtUnmapMem(va_ptr), "Unmap fabric memory failed, va:%p.", va_ptr); }));
   if (type == MemType::MEM_HOST) {
     HIXL_CHK_STATUS_RET(SetDeviceAccessForHostMappedVa(va_ptr, size, logic_device_id),
-                        "Failed to set device access for host fabric memory.");
+                        "Failed to set device access for host fabric memory, va:%p, size:%zu bytes, device_id:%d.",
+                        va_ptr, size, logic_device_id);
   }
 
   AddAllocation(virtual_addr, pa_handle);
@@ -174,7 +178,7 @@ Status UbMemAllocator::MallocMem(MemType type, size_t size, void **ptr) {
   HIXL_DISMISS_GUARD(unmap_guard);
   HIXL_DISMISS_GUARD(release_va_guard);
   HIXL_DISMISS_GUARD(free_pa_guard);
-  HIXL_LOGI("MallocUbMemory success, va:%lu, size:%zu.", virtual_addr, size);
+  HIXL_LOGI("MallocUbMemory success, va:%lu, size:%zu bytes.", virtual_addr, size);
   return SUCCESS;
 }
 
@@ -182,12 +186,12 @@ Status UbMemAllocator::FreeMem(void *ptr) {
   HIXL_CHK_BOOL_RET_STATUS(ptr != nullptr, PARAM_INVALID, "Fabric memory address cannot be nullptr.");
   const auto va_addr = reinterpret_cast<uintptr_t>(ptr);
   aclrtDrvMemHandle pa_handle = nullptr;
-  HIXL_CHK_STATUS_RET(GetPaHandleFromVa(va_addr, pa_handle), "Failed to get physical memory handle.");
+  HIXL_CHK_STATUS_RET(GetPaHandleFromVa(va_addr, pa_handle), "Failed to get physical memory handle, va:%lu.", va_addr);
 
   RemoveAllocation(va_addr);
-  HIXL_CHK_ACL(aclrtUnmapMem(ptr), "Unmap fabric memory failed.");
+  HIXL_CHK_ACL(aclrtUnmapMem(ptr), "Unmap fabric memory failed, va:%p.", ptr);
   (void)VirtualMemoryManager::GetInstance().ReleaseMemory(va_addr);
-  HIXL_CHK_ACL(aclrtFreePhysical(pa_handle), "Free physical memory failed.");
+  HIXL_CHK_ACL(aclrtFreePhysical(pa_handle), "Free physical memory failed, va:%lu, pa_handle:%p.", va_addr, pa_handle);
   HIXL_LOGI("FreeUbMemory success, va:%lu.", va_addr);
   return SUCCESS;
 }
@@ -195,13 +199,16 @@ Status UbMemAllocator::FreeMem(void *ptr) {
 Status UbMemAllocator::AllocatePhysicalMemory(MemType type, size_t total_size, int32_t logic_device_id,
                                               aclrtDrvMemHandle &handle) {
   HIXL_CHK_BOOL_RET_STATUS(type == MemType::MEM_HOST || type == MemType::MEM_DEVICE, PARAM_INVALID,
-                           "Invalid fabric memory type:%d.", static_cast<int32_t>(type));
+                           "Invalid fabric memory type:%d, only support MEM_HOST or MEM_DEVICE.",
+                           static_cast<int32_t>(type));
   aclrtPhysicalMemProp prop = BuildDefaultPhysicalMemProp();
   if (type == MemType::MEM_DEVICE) {
     prop.memAttr = ACL_HBM_MEM_HUGE;
     prop.location.type = ACL_MEM_LOCATION_TYPE_DEVICE;
     prop.location.id = logic_device_id;
-    HIXL_CHK_ACL_RET(aclrtMallocPhysical(&handle, total_size, &prop, 0), "Allocate device physical memory failed.");
+    HIXL_CHK_ACL_RET(aclrtMallocPhysical(&handle, total_size, &prop, 0),
+                     "Allocate device physical memory failed, size:%zu bytes, device_id:%d.", total_size,
+                     logic_device_id);
     return SUCCESS;
   }
 
@@ -214,9 +221,9 @@ Status UbMemAllocator::AllocatePhysicalMemory(MemType type, size_t total_size, i
     prop.memAttr = ACL_MEM_P2P_HUGE;
     prop.location.type = ACL_MEM_LOCATION_TYPE_HOST;
     prop.location.id = 0;
-    HIXL_LOGI("[UbMemAllocator] allocate A5 host physical memory, size:%zu, page:2M", total_size);
+    HIXL_LOGI("[UbMemAllocator] allocate host physical memory, size:%zu bytes, page:2M", total_size);
     HIXL_CHK_ACL_RET(aclrtMallocPhysical(&handle, total_size, &prop, 0),
-                     "[UbMemAllocator] allocate A5 host physical memory failed, size:%zu", total_size);
+                     "[UbMemAllocator] allocate host physical memory failed, size:%zu bytes, page:2M", total_size);
     return SUCCESS;
   }
 
@@ -225,16 +232,18 @@ Status UbMemAllocator::AllocatePhysicalMemory(MemType type, size_t total_size, i
   prop.memAttr = ACL_MEM_P2P_HUGE1G;
   prop.location.type = ACL_MEM_LOCATION_TYPE_HOST;
   prop.location.id = 0;
-  HIXL_LOGI("[UbMemAllocator] allocate A2/A3 host physical memory, size:%zu, page:1G", total_size);
+  HIXL_LOGI("[UbMemAllocator] allocate host physical memory, size:%zu bytes, page:1G", total_size);
   const aclError one_gig_ret = aclrtMallocPhysical(&handle, total_size, &prop, 0);
   if (one_gig_ret == ACL_SUCCESS) {
     return SUCCESS;
   }
-  HIXL_LOGI("[UbMemAllocator] 1G host page allocation failed, fall back to 2M page. size:%zu ret:%d", total_size,
-            static_cast<int32_t>(one_gig_ret));
+  HIXL_LOGW("[UbMemAllocator] allocate 1G host page failed, fall back to 2M host page, size:%zu bytes, ret:%d",
+            total_size, static_cast<int32_t>(one_gig_ret));
   prop.memAttr = ACL_MEM_P2P_HUGE;
-  HIXL_CHK_ACL_RET(aclrtMallocPhysical(&handle, total_size, &prop, 0),
-                   "[UbMemAllocator] allocate A2/A3 host physical memory failed, size:%zu", total_size);
+  HIXL_CHK_ACL_RET(
+      aclrtMallocPhysical(&handle, total_size, &prop, 0),
+      "[UbMemAllocator] allocate host physical memory failed, size:%zu bytes, page:2M (fallback from 1G page)",
+      total_size);
   return SUCCESS;
 }
 
@@ -265,7 +274,7 @@ Status UbMemAllocator::ExportToShareableHandle(uintptr_t va_addr, aclrtMemFabric
   HIXL_CHK_ACL_RET(
       aclrtMemExportToShareableHandleV2(it->second.pa_handle, ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION,
                                         ACL_MEM_SHARE_HANDLE_TYPE_FABRIC, &share_handle),
-      "Export fabric share handle failed.");
+      "Export fabric share handle failed, va:%lu.", va_addr);
   it->second.share_handle = share_handle;
   it->second.exported = true;
   return SUCCESS;
@@ -288,7 +297,8 @@ Status UbMemAllocator::GetOrExportForeignShareHandle(uintptr_t block_addr, size_
   }
   HIXL_CHK_ACL_RET(aclrtMemExportToShareableHandleV2(pa_handle, ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION,
                                                      ACL_MEM_SHARE_HANDLE_TYPE_FABRIC, &share_handle),
-                   "Export foreign fabric share handle failed, block_addr:%lu, block_len:%zu.", block_addr, block_len);
+                   "Export foreign fabric share handle failed, block_addr:%lu, block_len:%zu bytes.", block_addr,
+                   block_len);
   // Only a successful export is cached. A failed export leaves no entry so a later retry can export
   // again. The cache stores the handle bytes only and holds no PA reference.
   g_foreign_share_handles.emplace(key, share_handle);

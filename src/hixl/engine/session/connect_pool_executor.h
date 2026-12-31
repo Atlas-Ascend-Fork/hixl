@@ -51,6 +51,9 @@ class ConnectPoolExecutor {
 
  private:
   bool IsInitialized() const;
+  bool HasExecutableTask() const;
+  bool TryTakeTask(ConnectPoolExecutorTask &task);
+  void ExecuteTask(int32_t worker_id, const ConnectPoolExecutorTask &task);
 
   void WorkerHandler(const int32_t worker_id);
 

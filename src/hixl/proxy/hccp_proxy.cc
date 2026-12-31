@@ -40,7 +40,7 @@ struct LibRaLoader {
   ~LibRaLoader() {
     std::lock_guard<std::mutex> lock(mu);
     if (handle != nullptr) {
-      HIXL_LOGI("[HccpProxy] LibRaLoader destruct, dlclose %s", kLibRaSo);
+      HIXL_LOGI("[HccpProxy] Destroying LibRaLoader, dlclose %s", kLibRaSo);
       (void)dlclose(handle);
       handle = nullptr;
       ra_rdev_get_handle = nullptr;
@@ -89,7 +89,7 @@ Status RaGetNotifyBaseAddrWithRetry(RaGetNotifyBaseAddrFn fn, RdmaHandle rdma_ha
     const auto t_now = std::chrono::steady_clock::now();
     const int64_t elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t_now - t_start).count();
     if (ret == 0) {
-      HIXL_LOGI("[HccpProxy] RaGetNotifyBaseAddrWithRetry ok, ret=%d, elapsed_us=%lld", ret,
+      HIXL_LOGI("[HccpProxy] Call api:RaGetNotifyBaseAddrWithRetry succeeded, ret:%d, elapsed:%lld us", ret,
                 static_cast<long long>(elapsed_us));
       return SUCCESS;
     }
@@ -97,19 +97,22 @@ Status RaGetNotifyBaseAddrWithRetry(RaGetNotifyBaseAddrFn fn, RdmaHandle rdma_ha
                              "[HccpProxy] Call api:RaGetNotifyBaseAddr failed, ret:%d, elapsed:%lld us", ret,
                              static_cast<long long>(elapsed_us));
     HIXL_CHK_BOOL_RET_STATUS(t_now < deadline, FAILED,
-                             "[HccpProxy] Call api:RaGetNotifyBaseAddr timed out, elapsed:%lld us",
-                             static_cast<long long>(elapsed_us));
+                             "[HccpProxy] Call api:RaGetNotifyBaseAddr timed out, ret:%d, timeout:30 s, "
+                             "elapsed:%lld us",
+                             ret, static_cast<long long>(elapsed_us));
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 }
 
 Status ResolveRaNotifyPhyId(int32_t device_id, unsigned int &phy_id) {
-  HIXL_CHK_BOOL_RET_STATUS(device_id >= 0, PARAM_INVALID, "[HccpProxy] Ra path requires valid device_id, device_id:%d",
-                           device_id);
+  HIXL_CHK_BOOL_RET_STATUS(device_id >= 0, PARAM_INVALID,
+                           "[HccpProxy] Invalid device_id:%d, Ra path requires device_id >= 0", device_id);
   int32_t phy_device_id = 0;
   HIXL_CHK_ACL_RET(aclrtGetPhyDevIdByLogicDevId(device_id, &phy_device_id),
-                   "[HccpProxy] aclrtGetPhyDevIdByLogicDevId failed");
-  HIXL_CHK_BOOL_RET_STATUS(phy_device_id >= 0, PARAM_INVALID, "[HccpProxy] invalid phy_device_id:%d", phy_device_id);
+                   "[HccpProxy] Call api:aclrtGetPhyDevIdByLogicDevId failed, device_id:%d", device_id);
+  HIXL_CHK_BOOL_RET_STATUS(phy_device_id >= 0, PARAM_INVALID,
+                           "[HccpProxy] Invalid phy_device_id:%d, expected >= 0, device_id:%d", phy_device_id,
+                           device_id);
   phy_id = static_cast<unsigned int>(phy_device_id);
   return SUCCESS;
 }
@@ -133,11 +136,12 @@ Status CombineNotifyDeviceVa(unsigned int phy_id, unsigned long long base_va, ac
   uint64_t offset = 0ULL;
   const rtError_t rt_ret = rtNotifyGetAddrOffset(reinterpret_cast<rtNotify_t>(notify), &offset);
   HIXL_CHK_BOOL_RET_STATUS(rt_ret == RT_ERROR_NONE, FAILED,
-                           "[HccpProxy] Call api:rtNotifyGetAddrOffset failed, ret:0x%X",
-                           static_cast<uint32_t>(rt_ret));
+                           "[HccpProxy] Call api:rtNotifyGetAddrOffset failed, ret:0x%X, expected:0x0, phy_id:%u",
+                           static_cast<uint32_t>(rt_ret), phy_id);
   HIXL_CHK_BOOL_RET_STATUS(base_va <= (UINT64_MAX - offset), FAILED,
-                           "[HccpProxy] notify VA overflow, base:0x%llx, offset:0x%llx",
-                           static_cast<unsigned long long>(base_va), static_cast<unsigned long long>(offset));
+                           "[HccpProxy] Notify VA overflow, phy_id:%u, base:0x%llx, offset:0x%llx, max:0x%llx", phy_id,
+                           static_cast<unsigned long long>(base_va), static_cast<unsigned long long>(offset),
+                           static_cast<unsigned long long>(UINT64_MAX));
   notify_addr = static_cast<uint64_t>(base_va) + offset;
   HIXL_LOGI("[HccpProxy] Ra notify: phy_id=%u base=0x%llx offset=0x%llx va=0x%llx len=%u", phy_id,
             static_cast<unsigned long long>(base_va), static_cast<unsigned long long>(offset),
@@ -149,20 +153,25 @@ Status CombineNotifyDeviceVa(unsigned int phy_id, unsigned long long base_va, ac
 Status HccpProxy::RaGetNotifyAddrLen(int32_t device_id, aclrtNotify notify, uint64_t &notify_addr,
                                      uint32_t &notify_len) {
   unsigned int phy_id = 0U;
-  HIXL_CHK_STATUS_RET(ResolveRaNotifyPhyId(device_id, phy_id), "[HccpProxy] ResolveRaNotifyPhyId failed");
+  HIXL_CHK_STATUS_RET(ResolveRaNotifyPhyId(device_id, phy_id), "[HccpProxy] ResolveRaNotifyPhyId failed, device_id:%d",
+                      device_id);
   HIXL_CHK_STATUS_RET(EnsureLibRaLoaded(), "[HccpProxy] EnsureLibRaLoaded failed");
   RaRdevGetHandleFn get_handle_fn = nullptr;
   RaGetNotifyBaseAddrFn get_ba_fn = nullptr;
   LibRaCopyFnPtrs(&get_handle_fn, &get_ba_fn);
   RdmaHandle rdma_handle = nullptr;
-  HIXL_CHK_STATUS_RET(RaOpenRdev(phy_id, get_handle_fn, &rdma_handle), "[HccpProxy] RaOpenRdev failed");
+  HIXL_CHK_STATUS_RET(RaOpenRdev(phy_id, get_handle_fn, &rdma_handle), "[HccpProxy] RaOpenRdev failed, phy_id:%u",
+                      phy_id);
   unsigned long long base_va = 0ULL;
   unsigned long long total_size = 0ULL;
   HIXL_CHK_STATUS_RET(RaGetNotifyBaseAddrWithRetry(get_ba_fn, rdma_handle, &base_va, &total_size),
-                      "[HccpProxy] RaGetNotifyBaseAddrWithRetry failed");
+                      "[HccpProxy] RaGetNotifyBaseAddrWithRetry failed, phy_id:%u, base_va:0x%llx, "
+                      "total_size:%llu bytes",
+                      phy_id, static_cast<unsigned long long>(base_va), static_cast<unsigned long long>(total_size));
   (void)total_size;
   HIXL_CHK_STATUS_RET(CombineNotifyDeviceVa(phy_id, base_va, notify, notify_addr),
-                      "[HccpProxy] CombineNotifyDeviceVa failed");
+                      "[HccpProxy] CombineNotifyDeviceVa failed, phy_id:%u, base_va:0x%llx", phy_id,
+                      static_cast<unsigned long long>(base_va));
   notify_len = kNotifyRecordByteLengthRa;
   return SUCCESS;
 }

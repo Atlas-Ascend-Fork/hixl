@@ -14,6 +14,8 @@
 #include <cerrno>
 #include <cinttypes>
 #include <climits>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -62,11 +64,23 @@ const char *SafeDeviceName(const char *name) {
   return name != nullptr ? name : "unknown";
 }
 
-Status VerbsError(int ret, const char *api) {
+Status VerbsError(int ret, const char *api, const char *fmt = nullptr, ...) {
   if (ret == 0) {
     return SUCCESS;
   }
-  HIXL_LOGE(FAILED, "[HostRoce] Call api:%s failed, ret=%d, errno=%d", api, ret, errno);
+  if (fmt == nullptr) {
+    HIXL_LOGE(FAILED, "[HostRoce] Call api:%s failed, ret=%d, errno=%d", api, ret, errno);
+    return FAILED;
+  }
+  char detail[256] = {};
+  va_list args;
+  va_start(args, fmt);
+  const int32_t snprintf_ret = vsnprintf_truncated_s(detail, sizeof(detail), fmt, args);
+  va_end(args);
+  if (snprintf_ret < 0) {
+    detail[0] = '\0';
+  }
+  HIXL_LOGE(FAILED, "[HostRoce] Call api:%s failed, ret=%d, errno=%d, %s", api, ret, errno, detail);
   return FAILED;
 }
 struct Device final : HostRoceDevice {
@@ -110,7 +124,8 @@ struct Memory final : HostRoceMr {
   aclrtContext context{nullptr};
   ibv_mr *mr{nullptr};
   ~Memory() override {
-    if (mr == nullptr || VerbsError(device->api->dereg_mr(mr), "ibv_dereg_mr") == SUCCESS) {
+    if (mr == nullptr || VerbsError(device->api->dereg_mr(mr), "ibv_dereg_mr", "mr=%p, size=%" PRIu64 " bytes",
+                                    static_cast<void *>(mr), size) == SUCCESS) {
       return;
     }
     // Failed deregistration still owns a provider MR. Do not unpin its UB segment or close its PD.
@@ -124,7 +139,7 @@ struct Memory final : HostRoceMr {
     } catch (const std::exception &e) {
       // Best-effort leak on heap so Device (PD) and Segment (UB pin) are not destroyed while MR is live.
       (void)new (std::nothrow) Retained(std::move(device), std::move(segment), mr);
-      HIXL_LOGE(FAILED, "[HostRoce] Retain failed MR caught exception:%s, mr=%p", e.what(), static_cast<void *>(mr));
+      HIXL_LOGE(FAILED, "[HostRoce] Retain failed MR caught exception: %s, mr=%p", e.what(), static_cast<void *>(mr));
     }
   }
 };
@@ -137,10 +152,11 @@ struct Qp final : HostRoceQp {
   std::vector<ibv_send_wr> wr_scratch;
   ~Qp() override {
     if (qp != nullptr) {
-      (void)VerbsError(device->api->destroy_qp(qp), "ibv_destroy_qp");
+      const uint32_t qpn = qp->qp_num;
+      (void)VerbsError(device->api->destroy_qp(qp), "ibv_destroy_qp", "qpn=%u, qp=%p", qpn, static_cast<void *>(qp));
     }
     if (cq != nullptr) {
-      (void)VerbsError(device->api->destroy_cq(cq), "ibv_destroy_cq");
+      (void)VerbsError(device->api->destroy_cq(cq), "ibv_destroy_cq", "cq=%p", static_cast<void *>(cq));
     }
   }
 };
@@ -187,17 +203,22 @@ Status GenerateRandomPsn(uint32_t &psn) {
 }
 Status StopNativeQp(Qp &q) {
   if (q.qp != nullptr) {
+    const uint32_t qpn = q.qp->qp_num;
     if (q.state != IBV_QPS_RESET && q.state != IBV_QPS_ERR) {
       ibv_qp_attr attr{};
       attr.qp_state = IBV_QPS_ERR;
       (void)VerbsError(q.device->api->modify_qp(q.qp, &attr, IBV_QP_STATE), "ibv_modify_qp ERR");
       q.state = IBV_QPS_ERR;
     }
-    HIXL_CHK_STATUS_RET(VerbsError(q.device->api->destroy_qp(q.qp), "ibv_destroy_qp"));
+    const Status destroy_qp_ret =
+        VerbsError(q.device->api->destroy_qp(q.qp), "ibv_destroy_qp", "qpn=%u, qp=%p", qpn, static_cast<void *>(q.qp));
+    HIXL_CHK_STATUS_RET(destroy_qp_ret, "[HostRoce] Destroy QP failed, qpn=%u", qpn);
     q.qp = nullptr;
   }
   if (q.cq != nullptr) {
-    HIXL_CHK_STATUS_RET(VerbsError(q.device->api->destroy_cq(q.cq), "ibv_destroy_cq"));
+    const Status destroy_cq_ret =
+        VerbsError(q.device->api->destroy_cq(q.cq), "ibv_destroy_cq", "cq=%p", static_cast<void *>(q.cq));
+    HIXL_CHK_STATUS_RET(destroy_cq_ret, "[HostRoce] Destroy CQ failed, cq=%p", static_cast<void *>(q.cq));
     q.cq = nullptr;
   }
   return SUCCESS;
@@ -214,7 +235,10 @@ bool MatchGid(const std::string &ip, const ibv_gid &gid) {
 }
 bool IsRoceV2Gid(const char *name, uint8_t port, int index) {
   if (name == nullptr || name[0] == '\0' || std::strchr(name, '/') != nullptr) {
-    HIXL_LOGW("[HostRoce] Invalid RDMA device name for GID type lookup.");
+    HIXL_LOGW(
+        "[HostRoce] Invalid RDMA device name for GID type lookup, nic=%s, port=%u, index=%d, "
+        "expected non-empty name without '/'",
+        name != nullptr ? name : "(null)", static_cast<uint32_t>(port), index);
     return false;
   }
   const std::string path = std::string("/sys/class/infiniband/") + name + "/ports/" + std::to_string(port) +
@@ -255,8 +279,8 @@ Status FindPortGid(Device &d, const char *name, const std::string &ip, uint8_t p
     const auto error = errno;
     if (ret != 0) {
       if (query_errors++ == 0) {
-        HIXL_LOGW("[HostRoce] ibv_query_gid failed, nic=%s, port=%u, index=%d, ret=%d, errno=%d", name, port, i, ret,
-                  error);
+        HIXL_LOGW("[HostRoce] ibv_query_gid failed, nic=%s, port=%u, index=%d, ret=%d, errno=%d", name,
+                  static_cast<uint32_t>(port), i, ret, error);
       }
       continue;
     }
@@ -264,8 +288,9 @@ Status FindPortGid(Device &d, const char *name, const std::string &ip, uint8_t p
     if (!std::all_of(std::begin(gid.raw), std::end(gid.raw), [](uint8_t byte) { return byte == 0; })) {
       char value[INET6_ADDRSTRLEN]{};
       const auto *formatted = inet_ntop(AF_INET6, gid.raw, value, sizeof(value));
-      HIXL_LOGD("[HostRoce] GID candidate, nic=%s, port=%u, index=%d, gid=%s, target_ip=%s, matches=%d", name, port, i,
-                formatted != nullptr ? formatted : "invalid", ip.c_str(), static_cast<int>(matches));
+      HIXL_LOGD("[HostRoce] GID candidate, nic=%s, port=%u, index=%d, gid=%s, target_ip=%s, matches=%d", name,
+                static_cast<uint32_t>(port), i, formatted != nullptr ? formatted : "invalid", ip.c_str(),
+                static_cast<int>(matches));
     }
     if (!matches || !IsRoceV2Gid(name, port, i)) {
       continue;
@@ -275,12 +300,12 @@ Status FindPortGid(Device &d, const char *name, const std::string &ip, uint8_t p
     std::copy_n(gid.raw, kHostRoceGidBytes, d.local.gid.begin());
     d.local.mtu = attr.active_mtu;
     d.max_message_size = attr.max_msg_sz;
-    HIXL_LOGI("[HostRoce] Selected RoCEv2 GID, nic=%s, port=%u, gid_index=%d, ip=%s, mtu=%u, max_msg_sz=%u", name, port,
-              i, ip.c_str(), static_cast<uint32_t>(attr.active_mtu), attr.max_msg_sz);
+    HIXL_LOGI("[HostRoce] Selected RoCEv2 GID, nic=%s, port=%u, gid_index=%d, ip=%s, mtu=%u, max_msg_sz=%u bytes", name,
+              static_cast<uint32_t>(port), i, ip.c_str(), static_cast<uint32_t>(attr.active_mtu), attr.max_msg_sz);
     return SUCCESS;
   }
   HIXL_LOGI("[HostRoce] No matching GID on port, nic=%s, port=%u, target_ip=%s, gid_tbl_len=%d, query_errors=%u", name,
-            port, ip.c_str(), attr.gid_tbl_len, query_errors);
+            static_cast<uint32_t>(port), ip.c_str(), attr.gid_tbl_len, query_errors);
   return NOT_CONNECTED;
 }
 Status FindGid(Device &d, const char *name, const std::string &ip, const ibv_device_attr &attr) {
@@ -290,8 +315,8 @@ Status FindGid(Device &d, const char *name, const std::string &ip, const ibv_dev
     const auto ret =
         d.api->query_port(d.context, static_cast<uint8_t>(port), reinterpret_cast<_compat_ibv_port_attr *>(&p));
     const auto error = errno;
-    HIXL_LOGI("[HostRoce] Query port, nic=%s, port=%u, ret=%d, errno=%d, state=%u, link_layer=%u, gid_tbl_len=%d", name,
-              port, ret, error, static_cast<unsigned>(p.state), p.link_layer, p.gid_tbl_len);
+    HIXL_LOGD("[HostRoce] Query port, nic=%s, port=%u, ret=%d, errno=%d, state=%u, link_layer=%u, gid_tbl_len=%d", name,
+              port, ret, error, static_cast<unsigned>(p.state), static_cast<uint32_t>(p.link_layer), p.gid_tbl_len);
     if (ret != 0 || p.state != IBV_PORT_ACTIVE || p.link_layer != IBV_LINK_LAYER_ETHERNET) {
       continue;
     }
@@ -325,6 +350,9 @@ class NativeVerbs final : public HostRoceVerbs {
   Status InitializeQp(Qp &qp, const HostRoceConfig &config) const;
   Status ApplyQpFeature(const Qp &qp) const;
   Status RefreshGid(const Qp &qp, const ibv_port_attr &port, uint8_t &index) const;
+  void AttachPlaneCounter(const char *nic_name, const std::shared_ptr<Device> &d);
+  Status OpenAndQueryDevice(ibv_device *nic, const std::string &ip, std::shared_ptr<Device> &out,
+                            ibv_device_attr &attr);
   Status CreateDevice(ibv_device *nic, const std::string &ip, std::shared_ptr<Device> &out);
   Status SegmentFor(uint32_t user_device, uint64_t base, uint64_t size, std::shared_ptr<Segment> &segment);
   static Status AllocateFlushBuffers(HostRoceFlushResources &resources, uint32_t memory_device);
@@ -349,7 +377,8 @@ Status NativeVerbs::LoadPlanes(Device &device, const ibv_device_attr &attr) {
   // This is a provider check; UB versus PCIe memory routing is determined separately through ACL/HAL.
   const bool hrn_required = HostRoceVerbsLibrary::RequiresHrnPlanes(attr);
   HIXL_CHK_BOOL_RET_STATUS(!hrn_required || api_->plane_count != nullptr, UNSUPPORTED,
-                           "[HostRoce] HRN NIC requires roce_get_qp_num");
+                           "[HostRoce] Host RoCE NIC requires roce_get_qp_num, nic=%s",
+                           SafeDeviceName(api_->name(device.context->device)));
   if (api_->plane_count == nullptr) {
     return SUCCESS;
   }
@@ -358,16 +387,20 @@ Status NativeVerbs::LoadPlanes(Device &device, const ibv_device_attr &attr) {
   if (!hrn_required && (ret == EOPNOTSUPP || ret == -EOPNOTSUPP)) {
     return SUCCESS;
   }
-  HIXL_CHK_STATUS_RET(VerbsError(ret, "roce_get_qp_num"));
-  HIXL_CHK_BOOL_RET_STATUS(count >= 0 && count <= kMaxPlaneCount, UNSUPPORTED, "[HostRoce] Invalid plane count=%d",
-                           count);
+  const Status plane_count_ret =
+      VerbsError(ret, "roce_get_qp_num", "nic=%s", SafeDeviceName(api_->name(device.context->device)));
+  HIXL_CHK_STATUS_RET(plane_count_ret, "[HostRoce] Query Host RoCE plane count failed, nic=%s, ret=%d",
+                      SafeDeviceName(api_->name(device.context->device)), ret);
+  HIXL_CHK_BOOL_RET_STATUS(count >= 0 && count <= kMaxPlaneCount, UNSUPPORTED,
+                           "[HostRoce] Invalid plane count=%d, valid range is [0, %d]", count, kMaxPlaneCount);
   HIXL_CHK_BOOL_RET_STATUS(count == 0 || api_->set_plane != nullptr, UNSUPPORTED,
-                           "[HostRoce] HRN plane selection API is unavailable");
+                           "[HostRoce] Host RoCE plane selection API is unavailable, plane_count=%d", count);
   device.local.plane_count = static_cast<uint32_t>(count);
   return SUCCESS;
 }
 Status NativeVerbs::LoadOptional(Device &device, const ibv_device_attr &attr) {
-  HIXL_CHK_STATUS_RET(LoadPlanes(device, attr));
+  HIXL_CHK_STATUS_RET(LoadPlanes(device, attr), "[HostRoce] Load Host RoCE planes failed, nic=%s",
+                      SafeDeviceName(api_->name(device.context->device)));
   api_->LoadExtend();
   if (api_->extend != nullptr) {
     device.extended = api_->open_extend(device.context);
@@ -377,7 +410,16 @@ Status NativeVerbs::LoadOptional(Device &device, const ibv_device_attr &attr) {
   }
   return SUCCESS;
 }
-Status NativeVerbs::CreateDevice(ibv_device *nic, const std::string &ip, std::shared_ptr<Device> &out) {
+void NativeVerbs::AttachPlaneCounter(const char *nic_name, const std::shared_ptr<Device> &d) {
+  const auto key = std::string(nic_name) + ":" + std::to_string(d->port);
+  auto &counter = plane_counters_[key];
+  if (counter == nullptr) {
+    counter = std::make_shared<std::atomic<uint64_t>>(0);
+  }
+  d->next_plane = counter;
+}
+Status NativeVerbs::OpenAndQueryDevice(ibv_device *nic, const std::string &ip, std::shared_ptr<Device> &out,
+                                       ibv_device_attr &attr) {
   const char *nic_name = SafeDeviceName(api_->name(nic));
   auto d = std::make_shared<Device>();
   d->api = api_;
@@ -388,7 +430,6 @@ Status NativeVerbs::CreateDevice(ibv_device *nic, const std::string &ip, std::sh
     HIXL_LOGW("[HostRoce] ibv_open_device failed, nic=%s, errno=%d", nic_name, saved_errno);
     return NOT_CONNECTED;
   }
-  ibv_device_attr attr{};
   errno = 0;
   const int query_ret = api_->query_device(d->context, &attr);
   if (query_ret != 0) {
@@ -397,34 +438,44 @@ Status NativeVerbs::CreateDevice(ibv_device *nic, const std::string &ip, std::sh
     return NOT_CONNECTED;
   }
   HIXL_LOGI("[HostRoce] Query device, nic=%s, target_ip=%s, phys_port_cnt=%u, vendor_id=%u, vendor_part_id=%u",
-            nic_name, ip.c_str(), attr.phys_port_cnt, attr.vendor_id, attr.vendor_part_id);
+            nic_name, ip.c_str(), static_cast<uint32_t>(attr.phys_port_cnt), attr.vendor_id, attr.vendor_part_id);
+  out = std::move(d);
+  return SUCCESS;
+}
+
+Status NativeVerbs::CreateDevice(ibv_device *nic, const std::string &ip, std::shared_ptr<Device> &out) {
+  const char *nic_name = SafeDeviceName(api_->name(nic));
+  ibv_device_attr attr{};
+  std::shared_ptr<Device> d;
+  const Status open_ret = OpenAndQueryDevice(nic, ip, d, attr);
+  if (open_ret != SUCCESS) {
+    return open_ret;
+  }
   // A GID miss only rejects this candidate. Open reports when no device matches.
   const auto gid_status = FindGid(*d, nic_name, ip, attr);
   if (gid_status != SUCCESS) {
     return gid_status;
   }
-  const auto key = std::string(nic_name) + ":" + std::to_string(d->port);
-  auto &counter = plane_counters_[key];
-  if (counter == nullptr) {
-    counter = std::make_shared<std::atomic<uint64_t>>(0);
-  }
-  d->next_plane = counter;
+  AttachPlaneCounter(nic_name, d);
   const int read_depth = std::min({kMaxReadDepth, attr.max_qp_rd_atom, attr.max_qp_init_rd_atom});
   HIXL_CHK_BOOL_RET_STATUS(d->max_message_size > 0 && attr.max_qp_wr > 0 && attr.max_cqe > 0 && read_depth > 0,
-                           UNSUPPORTED, "[HostRoce] Invalid verbs device limits");
+                           UNSUPPORTED,
+                           "[HostRoce] Invalid device limits, msg_sz=%u bytes, wr=%d, cqe=%d, rd=%d, "
+                           "expect msg_sz > 0, wr > 0, cqe > 0, rd > 0",
+                           d->max_message_size, attr.max_qp_wr, attr.max_cqe, read_depth);
   d->max_wr = static_cast<uint32_t>(attr.max_qp_wr);
   d->max_cqe = static_cast<uint32_t>(attr.max_cqe);
   d->local.read_depth = static_cast<uint32_t>(read_depth);
-  d->resolve_device_memory =
-      true;  // Resolve device memory attributes and HAL topology for Device MRs, independently of plane count.
-  HIXL_CHK_STATUS_RET(LoadOptional(*d, attr));
+  // Resolve device memory attributes and HAL topology for Device MRs, independently of plane count.
+  d->resolve_device_memory = true;
+  HIXL_CHK_STATUS_RET(LoadOptional(*d, attr), "[HostRoce] Load optional verbs features failed, nic=%s", nic_name);
   errno = 0;
   d->pd = api_->alloc_pd(d->context);
   const int pd_errno = errno;
   HIXL_CHK_BOOL_RET_STATUS(d->pd != nullptr, FAILED, "[HostRoce] ibv_alloc_pd failed, errno=%d", pd_errno);
   HIXL_EVENT(
       "[HostRoce] Opened device, nic=%s, ip=%s, port=%u, vendor_id=0x%x, vendor_part_id=0x%x, "
-      "active_mtu=%u, max_msg_sz=%u, max_qp_wr=%u, max_cqe=%u, max_sge=%d, read_depth=%u "
+      "active_mtu=%u, max_msg_sz=%u bytes, max_qp_wr=%u, max_cqe=%u, max_sge=%d, read_depth=%u "
       "(rd_atom=%d, init_rd_atom=%d), plane_count=%u, extend=%d",
       nic_name, ip.c_str(), static_cast<uint32_t>(d->port), attr.vendor_id, attr.vendor_part_id, d->local.mtu,
       d->max_message_size, d->max_wr, d->max_cqe, attr.max_sge, d->local.read_depth, attr.max_qp_rd_atom,
@@ -447,7 +498,7 @@ Status NativeVerbs::Open(const std::string &ip, std::shared_ptr<HostRoceDevice> 
   }
   if (api_ == nullptr) {
     auto api = std::make_shared<HostRoceVerbsLibrary>();
-    HIXL_CHK_STATUS_RET(api->Initialize());
+    HIXL_CHK_STATUS_RET(api->Initialize(), "[HostRoce] Initialize verbs library failed");
     api_ = std::move(api);
   }
   int count = 0;
@@ -462,7 +513,8 @@ Status NativeVerbs::Open(const std::string &ip, std::shared_ptr<HostRoceDevice> 
     if (ret == NOT_CONNECTED) {
       continue;
     }
-    HIXL_CHK_STATUS_RET(ret);
+    HIXL_CHK_STATUS_RET(ret, "[HostRoce] Create device failed, nic=%s, ip=%s", SafeDeviceName(api_->name(nics[i])),
+                        ip.c_str());
     devices_[ip] = d;
     out = std::move(d);
     return SUCCESS;
@@ -472,7 +524,8 @@ Status NativeVerbs::Open(const std::string &ip, std::shared_ptr<HostRoceDevice> 
 }
 Status NativeVerbs::SegmentFor(uint32_t user_device, uint64_t base, uint64_t size, std::shared_ptr<Segment> &segment) {
   HIXL_CHK_BOOL_RET_STATUS(user_device <= static_cast<uint32_t>(INT32_MAX), PARAM_INVALID,
-                           "[HostRoce] Invalid user device ID=%u for segment registration", user_device);
+                           "[HostRoce] Invalid user device ID=%u for segment registration, valid range is [0, %u]",
+                           user_device, static_cast<uint32_t>(INT32_MAX));
   int64_t board = 0;
   const aclError info_ret = aclrtGetDeviceInfo(user_device, ACL_DEV_ATTR_MAINBOARD_ID, &board);
   if (info_ret != ACL_SUCCESS) {
@@ -486,7 +539,8 @@ Status NativeVerbs::SegmentFor(uint32_t user_device, uint64_t base, uint64_t siz
   int32_t logic_device = -1;
   HIXL_CHK_ACL_RET(aclrtGetLogicDevIdByUserDevId(static_cast<int32_t>(user_device), &logic_device),
                    "[HostRoce] aclrtGetLogicDevIdByUserDevId failed, user_device=%u", user_device);
-  HIXL_CHK_BOOL_RET_STATUS(logic_device >= 0, PARAM_INVALID, "[HostRoce] Invalid logic device ID=%d for user_device=%u",
+  HIXL_CHK_BOOL_RET_STATUS(logic_device >= 0, PARAM_INVALID,
+                           "[HostRoce] Invalid logic device ID=%d for user_device=%u, expected logic device ID >= 0",
                            logic_device, user_device);
   const auto logic_dev_id = static_cast<uint32_t>(logic_device);
   std::lock_guard<std::mutex> lock(mutex_);
@@ -499,7 +553,10 @@ Status NativeVerbs::SegmentFor(uint32_t user_device, uint64_t base, uint64_t siz
     }
     segments_.erase(seg_it);
   }
-  HIXL_CHK_STATUS_RET(AscendHalProxy::MemRegUbSegment(logic_dev_id, base, size));
+  HIXL_CHK_STATUS_RET(AscendHalProxy::MemRegUbSegment(logic_dev_id, base, size),
+                      "[HostRoce] Call api:MemRegUbSegment failed, logic_device=%u, base=0x%" PRIx64 ", size=%" PRIu64
+                      " bytes",
+                      logic_dev_id, base, size);
   segment = std::make_shared<Segment>();
   segment->device = logic_dev_id;
   segment->base = base;
@@ -517,7 +574,10 @@ Status NativeVerbs::Register(const std::shared_ptr<HostRoceDevice> &device, uint
   }
   if (device_memory && device->resolve_device_memory && memory_device != UINT32_MAX) {
     mr->memory_device = memory_device;
-    HIXL_CHK_STATUS_RET(SegmentFor(memory_device, base, size, mr->segment));
+    HIXL_CHK_STATUS_RET(SegmentFor(memory_device, base, size, mr->segment),
+                        "[HostRoce] Register UB segment failed, memory_device=%u, base=0x%" PRIx64 ", size=%" PRIu64
+                        " bytes",
+                        memory_device, base, size);
   }
   errno = 0;
   mr->mr = api_->reg_mr(
@@ -534,7 +594,10 @@ Status NativeVerbs::Register(const std::shared_ptr<HostRoceDevice> &device, uint
         segments_.erase(seg_it);
       }
     }
-    HIXL_LOGE(FAILED, "[HostRoce] ibv_reg_mr failed, size=%" PRIu64 " bytes, errno=%d", size, reg_errno);
+    HIXL_LOGE(FAILED,
+              "[HostRoce] ibv_reg_mr failed, base=0x%" PRIx64 ", size=%" PRIu64
+              " bytes, device_memory=%d, memory_device=%u, errno=%d",
+              base, size, static_cast<int>(device_memory), memory_device, reg_errno);
     return FAILED;
   }
   mr->base = base;
@@ -547,7 +610,10 @@ Status NativeVerbs::Register(const std::shared_ptr<HostRoceDevice> &device, uint
 Status NativeVerbs::Deregister(HostRoceMr &mr) {
   auto &memory = static_cast<Memory &>(mr);
   if (memory.mr != nullptr) {
-    HIXL_CHK_STATUS_RET(VerbsError(memory.device->api->dereg_mr(memory.mr), "ibv_dereg_mr"));
+    const Status dereg_ret = VerbsError(memory.device->api->dereg_mr(memory.mr), "ibv_dereg_mr",
+                                        "mr=%p, size=%" PRIu64 " bytes", static_cast<void *>(memory.mr), memory.size);
+    HIXL_CHK_STATUS_RET(dereg_ret, "[HostRoce] Deregister MR failed, mr=%p, size=%" PRIu64 " bytes",
+                        static_cast<void *>(memory.mr), memory.size);
     memory.mr = nullptr;
   }
   if (memory.segment != nullptr) {
@@ -567,7 +633,10 @@ Status NativeVerbs::CreateQp(const std::shared_ptr<HostRoceDevice> &device, cons
   auto q = std::make_unique<Qp>();
   q->device = std::static_pointer_cast<Device>(device);
   const uint32_t depth = std::min({config.queue_depth, device->max_wr, device->max_cqe});
-  HIXL_CHK_BOOL_RET_STATUS(depth > 0, PARAM_INVALID, "[HostRoce] Invalid QP queue depth=%u", depth);
+  HIXL_CHK_BOOL_RET_STATUS(depth > 0, PARAM_INVALID,
+                           "[HostRoce] Invalid QP queue depth=%u, requested=%u, device_max_wr=%u, device_max_cqe=%u, "
+                           "expected depth > 0",
+                           depth, config.queue_depth, device->max_wr, device->max_cqe);
   errno = 0;
   q->cq = api_->create_cq(q->device->context, static_cast<int>(depth), nullptr, nullptr, 0);
   const int cq_errno = errno;
@@ -594,23 +663,25 @@ Status NativeVerbs::CreateQp(const std::shared_ptr<HostRoceDevice> &device, cons
   HIXL_EVENT(
       "[HostRoce] Created QP, nic=%s, port=%u, qpn=%u, capacity=%u "
       "(requested_depth=%u, clamped_depth=%u, hw_max_send_wr=%u, cq_cqe=%d, dev_max_wr=%u, dev_max_cqe=%u), "
-      "tc=%u, sl=%u, retry_cnt=%u, timeout=%u",
+      "tc=%u, sl=%u, retry_cnt=%u, timeout_ms=%u",
       SafeDeviceName(api_->name(qp.device->context->device)), static_cast<uint32_t>(qp.device->port), qp.local.qpn,
       qp.capacity, config.queue_depth, depth, init.cap.max_send_wr, qp.cq->cqe, device->max_wr, device->max_cqe,
       config.tc, config.sl, config.retry_count, config.timeout);
   return InitializeQp(qp, config);
 }
 Status NativeVerbs::InitializeQp(Qp &qp, const HostRoceConfig &config) const {
-  HIXL_CHK_STATUS_RET(GenerateRandomPsn(qp.local.psn));
+  HIXL_CHK_STATUS_RET(GenerateRandomPsn(qp.local.psn), "[HostRoce] Generate random PSN failed, qpn=%u", qp.local.qpn);
   ibv_qp_attr attr{};
   attr.qp_state = IBV_QPS_INIT;
   attr.port_num = qp.device->port;
   attr.pkey_index = 0;
   attr.qp_access_flags =
       IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_ATOMIC;
-  HIXL_CHK_STATUS_RET(
+  const Status init_ret =
       VerbsError(api_->modify_qp(qp.qp, &attr, IBV_QP_STATE | IBV_QP_PORT | IBV_QP_PKEY_INDEX | IBV_QP_ACCESS_FLAGS),
-                 "ibv_modify_qp INIT"));
+                 "ibv_modify_qp INIT", "qpn=%u, port=%u", qp.local.qpn, static_cast<uint32_t>(qp.device->port));
+  HIXL_CHK_STATUS_RET(init_ret, "[HostRoce] Modify QP to INIT failed, qpn=%u, port=%u", qp.local.qpn,
+                      static_cast<uint32_t>(qp.device->port));
   qp.state = IBV_QPS_INIT;
   if (qp.device->extended != nullptr) {
     HostRoceHyperFeature feature{};
@@ -618,7 +689,8 @@ Status NativeVerbs::InitializeQp(Qp &qp, const HostRoceConfig &config) const {
     if (feat_ret == EOPNOTSUPP || feat_ret == -EOPNOTSUPP) {
       HIXL_LOGI("[HostRoce] Extend feature query unsupported by driver, qpn=%u, ret=%d", qp.local.qpn, feat_ret);
     } else {
-      HIXL_CHK_STATUS_RET(VerbsError(feat_ret, "ibv_query_qp_supported_hyroce_feature"));
+      const Status feat_status = VerbsError(feat_ret, "ibv_query_qp_supported_hyroce_feature", "qpn=%u", qp.local.qpn);
+      HIXL_CHK_STATUS_RET(feat_status, "[HostRoce] Query extend feature failed, qpn=%u", qp.local.qpn);
       static_assert(sizeof(feature) == sizeof(qp.local.feature), "Feature wire size");
       const errno_t rc = memcpy_s(qp.local.feature.data(), qp.local.feature.size(), &feature, sizeof(feature));
       HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "[HostRoce] Call api:memcpy_s failed, ret=%d, size=%zu bytes",
@@ -651,8 +723,9 @@ Status NativeVerbs::Negotiate(HostRoceQp &qp, const HostRocePeer &peer, HostRoce
   const errno_t in_rc = memcpy_s(&input, sizeof(input), peer.feature.data(), peer.feature.size());
   HIXL_CHK_BOOL_RET_STATUS(in_rc == EOK, FAILED, "[HostRoce] Call api:memcpy_s failed, ret=%d, size=%zu bytes",
                            static_cast<int32_t>(in_rc), sizeof(input));
-  HIXL_CHK_STATUS_RET(
-      VerbsError(api_->negotiate(q.device->extended, q.qp, &input, &output, &more), "ibv_nego_qp_hyroce_feature"));
+  const Status negotiate_ret = VerbsError(api_->negotiate(q.device->extended, q.qp, &input, &output, &more),
+                                          "ibv_nego_qp_hyroce_feature", "qpn=%u, need_more=%u", q.local.qpn, more);
+  HIXL_CHK_STATUS_RET(negotiate_ret, "[HostRoce] Negotiate extend feature failed, qpn=%u", q.local.qpn);
   const errno_t out_rc = memcpy_s(local.feature.data(), local.feature.size(), &output, sizeof(output));
   HIXL_CHK_BOOL_RET_STATUS(out_rc == EOK, FAILED, "[HostRoce] Call api:memcpy_s failed, ret=%d, size=%zu bytes",
                            static_cast<int32_t>(out_rc), sizeof(output));
@@ -681,7 +754,7 @@ Status NativeVerbs::RefreshGid(const Qp &qp, const ibv_port_attr &port, uint8_t 
     return SUCCESS;
   }
   HIXL_LOGE(NOT_CONNECTED, "[HostRoce] Local RoCE v2 GID disappeared before RTR, qpn=%u, port=%u", qp.local.qpn,
-            qp.device->port);
+            static_cast<uint32_t>(qp.device->port));
   return NOT_CONNECTED;
 }
 Status NativeVerbs::ToRtr(const Qp &qp, const HostRocePeer &peer, const HostRoceConfig &config, uint32_t &path_mtu,
@@ -691,21 +764,28 @@ Status NativeVerbs::ToRtr(const Qp &qp, const HostRocePeer &peer, const HostRoce
   attr.dest_qp_num = peer.qpn;
   attr.rq_psn = peer.psn;
   ibv_port_attr port{};
-  HIXL_CHK_STATUS_RET(VerbsError(
+  const Status query_port_ret = VerbsError(
       api_->query_port(qp.device->context, qp.device->port, reinterpret_cast<_compat_ibv_port_attr *>(&port)),
-      "ibv_query_port RTR"));
+      "ibv_query_port RTR", "qpn=%u, port=%u", qp.local.qpn, static_cast<uint32_t>(qp.device->port));
+  HIXL_CHK_STATUS_RET(query_port_ret, "[HostRoce] Query port for RTR failed, qpn=%u, port=%u", qp.local.qpn,
+                      static_cast<uint32_t>(qp.device->port));
   path_mtu = std::min<uint32_t>(qp.local.mtu, peer.mtu);
   HIXL_CHK_BOOL_RET_STATUS(port.active_mtu >= IBV_MTU_1024 && path_mtu >= static_cast<uint32_t>(IBV_MTU_1024) &&
                                static_cast<uint32_t>(port.active_mtu) >= path_mtu,
-                           UNSUPPORTED, "[HostRoce] Invalid path MTU, active_mtu=%u, local_mtu=%u, peer_mtu=%u",
-                           static_cast<uint32_t>(port.active_mtu), qp.local.mtu, peer.mtu);
+                           UNSUPPORTED,
+                           "[HostRoce] Invalid path MTU, active_mtu=%u, local_mtu=%u, peer_mtu=%u, path_mtu=%u, "
+                           "minimum_mtu=%u",
+                           static_cast<uint32_t>(port.active_mtu), qp.local.mtu, peer.mtu, path_mtu,
+                           static_cast<uint32_t>(IBV_MTU_1024));
   attr.path_mtu = static_cast<ibv_mtu>(path_mtu);
   attr.max_dest_rd_atomic = static_cast<uint8_t>(std::min(qp.local.read_depth, peer.read_depth));
   attr.min_rnr_timer = kMinRnrTimer;
   attr.ah_attr.is_global = 1;
   attr.ah_attr.port_num = qp.device->port;
   attr.ah_attr.sl = static_cast<uint8_t>(config.sl);
-  HIXL_CHK_STATUS_RET(RefreshGid(qp, port, attr.ah_attr.grh.sgid_index));
+  HIXL_CHK_STATUS_RET(RefreshGid(qp, port, attr.ah_attr.grh.sgid_index),
+                      "[HostRoce] Refresh GID before RTR failed, qpn=%u, port=%u", qp.local.qpn,
+                      static_cast<uint32_t>(qp.device->port));
   sgid_index = attr.ah_attr.grh.sgid_index;
   attr.ah_attr.grh.hop_limit = kDefaultGrhHopLimit;
   attr.ah_attr.grh.traffic_class = static_cast<uint8_t>(config.tc);
@@ -713,7 +793,7 @@ Status NativeVerbs::ToRtr(const Qp &qp, const HostRocePeer &peer, const HostRoce
   return VerbsError(api_->modify_qp(qp.qp, &attr,
                                     IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_DEST_QPN | IBV_QP_RQ_PSN |
                                         IBV_QP_MAX_DEST_RD_ATOMIC | IBV_QP_MIN_RNR_TIMER),
-                    "ibv_modify_qp RTR");
+                    "ibv_modify_qp RTR", "qpn=%u, dest_qpn=%u, path_mtu=%u", qp.local.qpn, peer.qpn, path_mtu);
 }
 Status NativeVerbs::ApplyQpFeature(const Qp &qp) const {
   if (qp.local.has_feature) {
@@ -723,7 +803,9 @@ Status NativeVerbs::ApplyQpFeature(const Qp &qp) const {
     HIXL_CHK_BOOL_RET_STATUS(rc == EOK, FAILED, "[HostRoce] Call api:memcpy_s failed, ret=%d, size=%zu bytes",
                              static_cast<int32_t>(rc), sizeof(ext.feature));
     const int ret = api_->modify_extend(qp.device->extended, &ext, kExtendedQpFeatureMask);
-    HIXL_CHK_STATUS_RET(VerbsError(ret, "ibv_modify_qp_extend feature"));
+    const Status modify_ret = VerbsError(ret, "ibv_modify_qp_extend feature", "qpn=%u, mask=0x%x", qp.local.qpn,
+                                         static_cast<uint32_t>(kExtendedQpFeatureMask));
+    HIXL_CHK_STATUS_RET(modify_ret, "[HostRoce] Apply QP feature failed, qpn=%u, ret=%d", qp.local.qpn, ret);
     HIXL_LOGI("[HostRoce] Extend feature applied, qpn=%u, mask=0x%x, type=%u, version=%u, sack=%u", qp.local.qpn,
               static_cast<uint32_t>(kExtendedQpFeatureMask), static_cast<uint32_t>(ext.feature.type),
               static_cast<uint32_t>(ext.feature.version), static_cast<uint32_t>(ext.feature.sack_enable));
@@ -734,10 +816,11 @@ Status NativeVerbs::ApplyQpFeature(const Qp &qp) const {
 }
 Status NativeVerbs::Connect(HostRoceQp &qp, const HostRocePeer &peer, const HostRoceConfig &config) {
   auto &q = static_cast<Qp &>(qp);
-  HIXL_CHK_STATUS_RET(ApplyQpFeature(q));
+  HIXL_CHK_STATUS_RET(ApplyQpFeature(q), "[HostRoce] Apply QP feature failed, qpn=%u", q.local.qpn);
   uint32_t path_mtu = 0U;
   uint8_t sgid_index = 0U;
-  HIXL_CHK_STATUS_RET(ToRtr(q, peer, config, path_mtu, sgid_index));
+  HIXL_CHK_STATUS_RET(ToRtr(q, peer, config, path_mtu, sgid_index),
+                      "[HostRoce] Transition QP to RTR failed, qpn=%u, dest_qpn=%u", q.local.qpn, peer.qpn);
   q.state = IBV_QPS_RTR;
   ibv_qp_attr attr{};
   attr.qp_state = IBV_QPS_RTS;
@@ -746,25 +829,32 @@ Status NativeVerbs::Connect(HostRoceQp &qp, const HostRocePeer &peer, const Host
   attr.retry_cnt = static_cast<uint8_t>(config.retry_count);
   attr.rnr_retry = kMaxRnrRetry;
   attr.max_rd_atomic = static_cast<uint8_t>(std::min(q.local.read_depth, peer.read_depth));
-  HIXL_CHK_STATUS_RET(VerbsError(api_->modify_qp(q.qp, &attr,
-                                                 IBV_QP_STATE | IBV_QP_SQ_PSN | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT |
-                                                     IBV_QP_RNR_RETRY | IBV_QP_MAX_QP_RD_ATOMIC),
-                                 "ibv_modify_qp RTS"));
+  const Status rts_ret = VerbsError(api_->modify_qp(q.qp, &attr,
+                                                    IBV_QP_STATE | IBV_QP_SQ_PSN | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT |
+                                                        IBV_QP_RNR_RETRY | IBV_QP_MAX_QP_RD_ATOMIC),
+                                    "ibv_modify_qp RTS", "qpn=%u, sq_psn=%u", q.local.qpn, q.local.psn);
+  HIXL_CHK_STATUS_RET(rts_ret, "[HostRoce] Modify QP to RTS failed, qpn=%u", q.local.qpn);
   q.state = IBV_QPS_RTS;
   if (q.local.plane_count != 0) {
     HIXL_CHK_BOOL_RET_STATUS(q.local.plane < q.local.plane_count && api_->set_plane != nullptr, PARAM_INVALID,
-                             "[HostRoce] Invalid HRN plane=%u, plane_count=%u", q.local.plane, q.local.plane_count);
-    HIXL_CHK_STATUS_RET(VerbsError(api_->set_plane(q.qp, static_cast<int>(q.local.plane)), "roce_set_qp_lb_value"));
+                             "[HostRoce] Invalid Host RoCE plane=%u, plane_count=%u, set_plane_available=%d, "
+                             "expected plane in [0, plane_count)",
+                             q.local.plane, q.local.plane_count, static_cast<int>(api_->set_plane != nullptr));
+    const Status set_plane_ret = VerbsError(api_->set_plane(q.qp, static_cast<int>(q.local.plane)),
+                                            "roce_set_qp_lb_value", "qpn=%u, plane=%u", q.local.qpn, q.local.plane);
+    HIXL_CHK_STATUS_RET(set_plane_ret, "[HostRoce] Set QP plane failed, qpn=%u, plane=%u", q.local.qpn, q.local.plane);
     if (api_->get_plane != nullptr) {
       int plane = -1;
-      HIXL_CHK_STATUS_RET(VerbsError(api_->get_plane(q.qp, &plane), "roce_get_qp_lb_value"));
+      const Status get_plane_ret =
+          VerbsError(api_->get_plane(q.qp, &plane), "roce_get_qp_lb_value", "qpn=%u", q.local.qpn);
+      HIXL_CHK_STATUS_RET(get_plane_ret, "[HostRoce] Get QP plane failed, qpn=%u", q.local.qpn);
       HIXL_CHK_BOOL_RET_STATUS(plane == static_cast<int>(q.local.plane), FAILED,
                                "[HostRoce] Plane readback mismatch, requested=%u, actual=%d", q.local.plane, plane);
     }
   }
   HIXL_EVENT(
       "[HostRoce] QP ready (RTS), qpn=%u, dest_qpn=%u, capacity=%u, path_mtu=%u, sgid_index=%u, max_rd_atomic=%u, "
-      "tc=%u, sl=%u, retry_cnt=%u, timeout=%u, rnr_retry=%u, plane=%u/%u, extend_feature=%d",
+      "tc=%u, sl=%u, retry_cnt=%u, timeout_ms=%u, rnr_retry=%u, plane=%u/%u, extend_feature=%d",
       q.local.qpn, peer.qpn, q.capacity, path_mtu, static_cast<uint32_t>(sgid_index),
       static_cast<uint32_t>(attr.max_rd_atomic), config.tc, config.sl, config.retry_count, config.timeout,
       static_cast<uint32_t>(attr.rnr_retry), q.local.plane, q.local.plane_count, static_cast<int>(q.local.has_feature));
@@ -824,15 +914,16 @@ Status NativeVerbs::Poll(HostRoceQp &qp, std::vector<HostRoceCompletion> &out) {
   auto &q = static_cast<Qp &>(qp);
   ibv_wc wc[kPollCqBatchSize]{};
   const auto count = ibv_poll_cq(q.cq, kPollCqBatchSize, wc);
-  HIXL_CHK_BOOL_RET_STATUS(count >= 0 && count <= kPollCqBatchSize, FAILED, "[HostRoce] ibv_poll_cq failed, ret=%d",
-                           count);
+  HIXL_CHK_BOOL_RET_STATUS(count >= 0 && count <= kPollCqBatchSize, FAILED,
+                           "[HostRoce] ibv_poll_cq failed, ret=%d, valid_range=[0, %d]", count, kPollCqBatchSize);
   for (int i = 0; i < count; ++i) {
     out.push_back({wc[i].wr_id, static_cast<uint32_t>(wc[i].status), wc[i].vendor_err});
   }
   return SUCCESS;
 }
 Status NativeVerbs::AllocateFlushBuffers(HostRoceFlushResources &resources, uint32_t memory_device) {
-  HIXL_CHK_STATUS_RET(ResolveHostRoceFlushContext(memory_device, resources.context, resources.owns_context));
+  HIXL_CHK_STATUS_RET(ResolveHostRoceFlushContext(memory_device, resources.context, resources.owns_context),
+                      "[HostRoce] Resolve flush context failed, memory_device=%u", memory_device);
   const auto policy = static_cast<aclrtMemMallocPolicy>(ACL_MEM_TYPE_HIGH_BAND_WIDTH);
   HIXL_CHK_ACL_RET(aclrtMalloc(&resources.remote, kLocalFlushBytes, policy),
                    "[HostRoce] Allocate flush HBM failed, size=%zu bytes", kLocalFlushBytes);
@@ -855,8 +946,10 @@ Status NativeVerbs::ConnectFlushPair(const std::shared_ptr<HostRoceDevice> &devi
                                      const HostRoceConfig &channel_config, HostRoceFlushResources &resources) {
   HostRoceConfig config = channel_config;
   config.queue_depth = 1;
-  HIXL_CHK_STATUS_RET(CreateQp(device, config, resources.tx));
-  HIXL_CHK_STATUS_RET(CreateQp(device, config, resources.rx));
+  HIXL_CHK_STATUS_RET(CreateQp(device, config, resources.tx), "[HostRoce] Create flush tx QP failed, queue_depth=%u",
+                      config.queue_depth);
+  HIXL_CHK_STATUS_RET(CreateQp(device, config, resources.rx), "[HostRoce] Create flush rx QP failed, queue_depth=%u",
+                      config.queue_depth);
   for (auto *q : {resources.tx.get(), resources.rx.get()}) {
     // HCCP's local pair offers the zero RoCEv2 feature and does not select a channel plane.
     q->local.plane_count = 0;
@@ -873,7 +966,8 @@ Status NativeVerbs::ConnectFlushPair(const std::shared_ptr<HostRoceDevice> &devi
       q->local.more = false;
     }
   }
-  HIXL_CHK_STATUS_RET(Connect(*resources.tx, resources.rx->local, config));
+  HIXL_CHK_STATUS_RET(Connect(*resources.tx, resources.rx->local, config),
+                      "[HostRoce] Connect flush tx QP failed, qpn=%u", resources.tx->local.qpn);
   return Connect(*resources.rx, resources.tx->local, config);
 }
 Status NativeVerbs::CreateFlush(const std::shared_ptr<HostRoceDevice> &device,
@@ -888,10 +982,16 @@ Status NativeVerbs::CreateFlush(const std::shared_ptr<HostRoceDevice> &device,
   flush = std::move(created);
   // HCOMM uses this same HRN capability distinction for its private 0x40 operation.
   r.vendor_opcode = device->local.plane_count > 0;
-  HIXL_CHK_STATUS_RET(AllocateFlushBuffers(r, target->memory_device));
-  HIXL_CHK_STATUS_RET(RegisterFlushBuffer(device, r.local, r.vendor_opcode, target->memory_device, r.local_mr));
-  HIXL_CHK_STATUS_RET(RegisterFlushBuffer(device, r.remote, true, target->memory_device, r.remote_mr));
-  HIXL_CHK_STATUS_RET(ConnectFlushPair(device, config, r));
+  HIXL_CHK_STATUS_RET(AllocateFlushBuffers(r, target->memory_device),
+                      "[HostRoce] Allocate flush buffers failed, memory_device=%u", target->memory_device);
+  HIXL_CHK_STATUS_RET(RegisterFlushBuffer(device, r.local, r.vendor_opcode, target->memory_device, r.local_mr),
+                      "[HostRoce] Register flush local buffer failed, memory_device=%u, address=%p",
+                      target->memory_device, r.local);
+  HIXL_CHK_STATUS_RET(RegisterFlushBuffer(device, r.remote, true, target->memory_device, r.remote_mr),
+                      "[HostRoce] Register flush remote buffer failed, memory_device=%u, address=%p",
+                      target->memory_device, r.remote);
+  HIXL_CHK_STATUS_RET(ConnectFlushPair(device, config, r), "[HostRoce] Connect flush QP pair failed, memory_device=%u",
+                      target->memory_device);
   HIXL_LOGI("[HostRoce] Created local flush QP pair, memory_device=%u, vendor_opcode=%d, tc=%u, sl=%u",
             target->memory_device, static_cast<int>(r.vendor_opcode), config.tc, config.sl);
   return SUCCESS;

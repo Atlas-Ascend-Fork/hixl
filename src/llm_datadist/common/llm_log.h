@@ -117,13 +117,13 @@ inline bool LlmIsLogEnable(const int32_t module_name, const int32_t log_level) {
   }
 
 // Check if the parameter is null. If yes, return PARAM_INVALID and record the error
-#define LLM_CHECK_NOTNULL(val, ...)                                                           \
-  do {                                                                                        \
-    if ((val) == nullptr) {                                                                   \
-      REPORT_INNER_ERR_MSG("E19999", "Param:" #val " is nullptr, check invalid" __VA_ARGS__); \
-      LLMLOGE(ge::FAILED, "[Check][Param:" #val "]null is invalid" __VA_ARGS__);              \
-      return ge::LLM_PARAM_INVALID;                                                           \
-    }                                                                                         \
+#define LLM_CHECK_NOTNULL(val, ...)                                                             \
+  do {                                                                                          \
+    if ((val) == nullptr) {                                                                     \
+      REPORT_INNER_ERR_MSG("E19999", "Param:" #val " is nullptr, check invalid. " __VA_ARGS__); \
+      LLMLOGE(ge::FAILED, "[Check][Param:" #val "]null is invalid. " __VA_ARGS__);              \
+      return ge::LLM_PARAM_INVALID;                                                             \
+    }                                                                                           \
   } while (false)
 
 // Check if the value on the left is greater than or equal to the value on the right

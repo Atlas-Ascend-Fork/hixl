@@ -59,12 +59,13 @@ Status ParseQos(const nlohmann::json &json, CommResourceConfig &config) {
 
   const auto val = JsonToNumber<int64_t>(*it);
   if (val < static_cast<int64_t>(kQosMin) || val > static_cast<int64_t>(kQosMax)) {
-    HIXL_LOGE(PARAM_INVALID, "[GlobalConfig] qos out of range: %ld, must be in [%u, %u]", val, kQosMin, kQosMax);
+    HIXL_LOGE(PARAM_INVALID, "[GlobalConfig] qos out of range: %ld, must be in [%u, %u]", val,
+              static_cast<uint32_t>(kQosMin), static_cast<uint32_t>(kQosMax));
     return PARAM_INVALID;
   }
 
   config.qos = static_cast<uint8_t>(val);
-  HIXL_LOGI("[GlobalConfig] qos=%u", *config.qos);
+  HIXL_LOGI("[GlobalConfig] qos=%u", static_cast<uint32_t>(*config.qos));
   return SUCCESS;
 }
 
@@ -121,8 +122,8 @@ Status ParseTransferConfig(const nlohmann::json &json, TransferConfigDesc &confi
     HIXL_CHK_BOOL_RET_STATUS(!require_hcomm_configurable_transfer || IsHcommConfigurableTransferSupported(),
                              PARAM_INVALID, "[GlobalConfig] %s requires Hcomm >= 9.2.0", kMaxTransferCountPerBatchKey);
     HIXL_CHK_BOOL_RET_STATUS((it->is_number_integer() || it->is_number_unsigned()) || it->is_string(), PARAM_INVALID,
-                             "[GlobalConfig] %s must be an integer or decimal integer string",
-                             kMaxTransferCountPerBatchKey);
+                             "[GlobalConfig] %s must be an integer or decimal integer string, got type:%s",
+                             kMaxTransferCountPerBatchKey, it->type_name());
     const auto val = JsonToNumber<int64_t>(*it);
     if (val < 1 || val > static_cast<int64_t>(kMaxTransferCountPerBatch)) {
       HIXL_LOGE(PARAM_INVALID, "[GlobalConfig] max_transfer_count_per_batch out of range: %ld, must be in [1, %u]", val,
@@ -138,8 +139,9 @@ Status ParseTransferConfig(const nlohmann::json &json, TransferConfigDesc &confi
   const auto desc_it = json.find(kMaxInflightDescKey);
   if (desc_it != json.end()) {
     HIXL_CHK_BOOL_RET_STATUS((desc_it->is_number_integer() || desc_it->is_number_unsigned()) || desc_it->is_string(),
-                             PARAM_INVALID, "[GlobalConfig] %s must be an integer or decimal integer string",
-                             kMaxInflightDescKey);
+                             PARAM_INVALID,
+                             "[GlobalConfig] %s must be an integer or decimal integer string, got type:%s",
+                             kMaxInflightDescKey, desc_it->type_name());
     const auto size = JsonToNumber<int64_t>(*desc_it);
     HIXL_CHK_BOOL_RET_STATUS(IsValidMaxInflightDesc(size), PARAM_INVALID,
                              "[GlobalConfig] %s must be %d or a multiple of %d in [%d, %d], got %ld",
@@ -155,8 +157,9 @@ Status ParseCommResourceConfig(const nlohmann::json &json, CommResourceConfig &c
                                GlobalConfig::ParseTarget target) {
   const auto backend_it = json.find(kRoceHixlBackendName);
   if (backend_it != json.end()) {
-    HIXL_CHK_BOOL_RET_STATUS(backend_it->is_boolean(), PARAM_INVALID, "[GlobalConfig] %s must be a boolean",
-                             kRoceHixlBackendName);
+    HIXL_CHK_BOOL_RET_STATUS(backend_it->is_boolean(), PARAM_INVALID,
+                             "[GlobalConfig] %s must be a boolean, got type:%s", kRoceHixlBackendName,
+                             backend_it->type_name());
     config.roce_hixl_backend = backend_it->get<bool>();
   }
   if (target == GlobalConfig::ParseTarget::kAll || target == GlobalConfig::ParseTarget::kServer) {
@@ -200,7 +203,8 @@ Status ParseUbMemBoolField(const nlohmann::json &json, const char *key, std::opt
   if (it == json.end()) {
     return SUCCESS;
   }
-  HIXL_CHK_BOOL_RET_STATUS(it->is_boolean(), PARAM_INVALID, "[GlobalConfig] %s must be a boolean", key);
+  HIXL_CHK_BOOL_RET_STATUS(it->is_boolean(), PARAM_INVALID, "[GlobalConfig] %s must be a boolean, got type:%s", key,
+                           it->type_name());
   out = it->get<bool>();
   HIXL_LOGI("[GlobalConfig] %s=%d", key, static_cast<int32_t>(*out));
   return SUCCESS;
@@ -237,7 +241,7 @@ Status GlobalConfig::Parse(const char *config_str, GlobalConfig &result, ParseTa
   try {
     auto json = nlohmann::json::parse(config_str);
     if (!json.is_object()) {
-      HIXL_LOGE(PARAM_INVALID, "[GlobalConfig] config must be a JSON object");
+      HIXL_LOGE(PARAM_INVALID, "[GlobalConfig] config must be a JSON object, got type:%s", json.type_name());
       return PARAM_INVALID;
     }
 

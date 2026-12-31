@@ -39,7 +39,7 @@ int NoPassphrase(char *buf, int size, int rwflag, void *userdata) {
 
 BIO *CreateKeyBio(const std::string &key_pem) {
   if (key_pem.size() > static_cast<size_t>(INT_MAX)) {
-    HIXL_LOGE(FAILED, "[TlsContext] key_pem is too large, size:%zu", key_pem.size());
+    HIXL_LOGE(FAILED, "[TlsContext] key_pem is too large, size:%zu bytes, max:%d bytes", key_pem.size(), INT_MAX);
     return nullptr;
   }
   BIO *bio = BIO_new_mem_buf(key_pem.data(), static_cast<int>(key_pem.size()));
@@ -158,10 +158,12 @@ Status TlsContext::ApplyVerifyAndCiphers(SSL_CTX *ctx) const {
 
 Status TlsContext::CreateSession(const std::shared_ptr<TlsContext> &context, int32_t fd, bool is_server,
                                  std::shared_ptr<TlsSession> &session) {
-  HIXL_CHK_BOOL_RET_STATUS(context != nullptr, PARAM_INVALID, "[TlsContext] Context is null, fd:%d", fd);
-  HIXL_CHK_BOOL_RET_STATUS(fd >= 0, PARAM_INVALID, "[TlsContext] Invalid fd:%d", fd);
+  HIXL_CHK_BOOL_RET_STATUS(context != nullptr, PARAM_INVALID, "[TlsContext] Context is null, fd:%d, is_server:%s", fd,
+                           is_server ? "true" : "false");
+  HIXL_CHK_BOOL_RET_STATUS(fd >= 0, PARAM_INVALID, "[TlsContext] Invalid fd:%d, expected >= 0, is_server:%s", fd,
+                           is_server ? "true" : "false");
   SSL_CTX *ctx = is_server ? context->server_ctx_ : context->client_ctx_;
-  HIXL_CHK_BOOL_RET_STATUS(ctx != nullptr, FAILED, "[TlsContext] SSL_CTX is null, is_server:%d",
+  HIXL_CHK_BOOL_RET_STATUS(ctx != nullptr, FAILED, "[TlsContext] SSL_CTX is null, fd:%d, is_server:%d", fd,
                            static_cast<int32_t>(is_server));
   SSL *ssl = SSL_new(ctx);
   const std::string ssl_error = ssl != nullptr ? "" : OpensslErrorString();

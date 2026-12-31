@@ -64,7 +64,7 @@ std::unique_ptr<Engine> EngineFactory::CreateEngine(const std::string &local_eng
                                                     HixlOptions &parsed_options) {
   Status ret = HixlOptions::Parse(options, parsed_options);
   if (ret != SUCCESS) {
-    HIXL_LOGE(ret, "[EngineFactory] Failed to parse options");
+    HIXL_LOGE(ret, "[EngineFactory] Failed to parse options, local_engine:%s", local_engine.c_str());
     return nullptr;
   }
 
@@ -81,7 +81,8 @@ std::unique_ptr<Engine> EngineFactory::CreateEngine(const std::string &local_eng
         return std::make_unique<HixlEngine>(AscendString(local_engine.c_str()));
       }
     } catch (const nlohmann::json::exception &e) {
-      HIXL_LOGE(PARAM_INVALID, "Invalid json, exception:%s", e.what());
+      HIXL_LOGE(PARAM_INVALID, "[EngineFactory] Invalid LocalCommRes json, local_engine:%s, exception:%s",
+                local_engine.c_str(), e.what());
       return nullptr;
     }
     LogSelectedEngine("comm", "LocalCommRes version is not 1.3", local_engine);

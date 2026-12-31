@@ -45,8 +45,12 @@ Status UbMultiChannelTransport::Create(const TransportSessionArgs &args, const T
   };
   HIXL_DISMISSABLE_GUARD(cleanup, cleanup_fn);
 
-  HIXL_CHK_STATUS_RET(transport->InitLinkPairs(args, spec), "UbMultiChannelTransport create links failed");
-  HIXL_CHK_STATUS_RET(transport->InitRemoteState(args), "UbMultiChannelTransport init remote state failed");
+  HIXL_CHK_STATUS_RET(transport->InitLinkPairs(args, spec),
+                      "UbMultiChannelTransport create links failed, local_engine:%s, remote_engine:%s",
+                      args.local_engine.c_str(), args.remote_engine.c_str());
+  HIXL_CHK_STATUS_RET(transport->InitRemoteState(args),
+                      "UbMultiChannelTransport init remote state failed, local_engine:%s, remote_engine:%s",
+                      args.local_engine.c_str(), args.remote_engine.c_str());
   HIXL_DISMISS_GUARD(cleanup);
   out = std::move(transport);
   return SUCCESS;

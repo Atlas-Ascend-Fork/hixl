@@ -28,7 +28,8 @@ Status EndpointStore::CreateEndpoint(const EndpointDesc &endpoint, EndpointHandl
 }
 
 Status EndpointStore::StoreEndpoint(const EndpointPtr &endpoint, EndpointHandle &endpoint_handle) {
-  HIXL_CHK_STATUS_RET(endpoint->Initialize(), "Failed to Initialize endpoint.");
+  HIXL_CHK_STATUS_RET(endpoint->Initialize(), "Failed to initialize endpoint, endpoint=[%s].",
+                      EndpointToString(endpoint->GetEndpoint()).c_str());
   endpoint_handle = endpoint->GetHandle();
   std::lock_guard<std::mutex> lock(mutex_);
   endpoints_[endpoint_handle] = endpoint;
@@ -102,7 +103,8 @@ Status EndpointStore::Finalize() {
   for (auto &it : endpoints_to_finalize) {
     Status ret = it.second->Finalize();
     if (ret != SUCCESS) {
-      HIXL_LOGE(ret, "Failed to finalize endpoint.");
+      HIXL_LOGE(ret, "Failed to finalize endpoint, endpoint_handle:%p, endpoint=[%s].", it.first,
+                EndpointToString(it.second->GetEndpoint()).c_str());
       if (final_status == SUCCESS) {
         final_status = ret;
       }

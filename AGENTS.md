@@ -80,6 +80,6 @@ pre-commit run --files <changed-files>     # 只检查受影响文件
 
 ## 关键约束
 
-- 构建依赖 Ascend CANN >= 9.0.0，运行依赖 >= 8.5。
+- 构建依赖 Ascend CANN >= 9.2.0，运行依赖 >= 8.5。
 - 未 source CANN 环境变量将无法构建。
 - 默认遵循仓库现有目录结构和工具链，不随意引入新的构建入口或测试入口。

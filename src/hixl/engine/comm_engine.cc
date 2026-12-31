@@ -14,14 +14,21 @@
 
 namespace hixl {
 Status CommEngine::Initialize(const HixlOptions &options) {
-  HIXL_CHK_STATUS_RET(options.CheckSupportedOptions(GetSupportedOptionKeys()), "[CommEngine] Unsupported option");
+  const Status option_ret =
+      options.CheckSupportedOptions(GetSupportedOptionKeys(), "[CommEngine] Unsupported option, ");
+  if (option_ret != SUCCESS) {
+    return option_ret;
+  }
   // connect_config.* are HixlEngine-only
   const auto &grc = options.GlobalResourceCfgRef();
   if (grc.has_value()) {
     HIXL_CHK_BOOL_RET_STATUS(!grc->listen_info.has_value(), PARAM_INVALID,
-                             "[CommEngine] connect_config.listen_info is only valid for named engine (HixlEngine).");
+                             "[CommEngine] connect_config.listen_info is only valid for named engine (HixlEngine), "
+                             "got:%s.",
+                             grc->listen_info.value().c_str());
     HIXL_CHK_BOOL_RET_STATUS(!grc->connect_timeout_ms.has_value(), PARAM_INVALID,
-                             "[CommEngine] connect_config.timeout is only valid for HixlEngine.");
+                             "[CommEngine] connect_config.timeout is only valid for HixlEngine, got:%d ms.",
+                             grc->connect_timeout_ms.value());
   }
   hixl::TlsConfig tls_config = grc.has_value() ? grc->tls_config : hixl::TlsConfig{};
   const Status ret = adxl_inner_engine_.Initialize(options.RawOptions(), tls_config);
@@ -65,7 +72,9 @@ void CommEngine::Disconnect() {
 
 Status CommEngine::TransferSync(const AscendString &remote_engine, TransferOp operation,
                                 const std::vector<TransferOpDesc> &op_descs, int32_t timeout_in_millis) {
-  HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "[CommEngine] TransferSync failed, op_descs is empty.");
+  HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID,
+                           "[CommEngine] TransferSync failed, op_descs is empty, remote_engine:%s.",
+                           remote_engine.GetString());
   adxl::TransferOp adxl_operation = static_cast<adxl::TransferOp>(operation);
   std::vector<adxl::TransferOpDesc> adxl_op_descs;
   for (const auto &op_desc : op_descs) {
@@ -77,7 +86,9 @@ Status CommEngine::TransferSync(const AscendString &remote_engine, TransferOp op
 Status CommEngine::TransferAsync(const AscendString &remote_engine, TransferOp operation,
                                  const std::vector<TransferOpDesc> &op_descs, const TransferArgs &optional_args,
                                  TransferReq &req) {
-  HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID, "[CommEngine] TransferAsync failed, op_descs is empty.");
+  HIXL_CHK_BOOL_RET_STATUS(!op_descs.empty(), PARAM_INVALID,
+                           "[CommEngine] TransferAsync failed, op_descs is empty, remote_engine:%s.",
+                           remote_engine.GetString());
   (void)optional_args;
   adxl::TransferOp adxl_operation = static_cast<adxl::TransferOp>(operation);
   std::vector<adxl::TransferOpDesc> adxl_op_descs;

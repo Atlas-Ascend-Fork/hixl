@@ -122,7 +122,7 @@ Status ParseEidAddress(const std::string &eid_str, CommAddr &addr) {
       HIXL_LOGE(PARAM_INVALID, "Failed to convert segment %zu of EID: %s to integer.", i, segment.c_str());
       return PARAM_INVALID;
     } catch (const std::out_of_range &) {
-      HIXL_LOGE(PARAM_INVALID, "Segment %zu of EID: %s is out of range.", i, segment.c_str());
+      HIXL_LOGE(PARAM_INVALID, "Segment %zu of EID: %s is out of range, valid range:[0x00, 0xFF].", i, segment.c_str());
       return PARAM_INVALID;
     }
   }
@@ -132,7 +132,8 @@ Status ParseEidAddress(const std::string &eid_str, CommAddr &addr) {
 
 Status FillEndpointDeviceLocation(const EndpointConfig &endpoint_config, EndpointDesc &endpoint) {
   HIXL_CHK_BOOL_RET_STATUS(endpoint_config.device_info.phy_device_id >= 0, PARAM_INVALID,
-                           "device endpoint requires phy_device_id");
+                           "device endpoint requires phy_device_id, phy_device_id=%d, valid range:[0, %d]",
+                           endpoint_config.device_info.phy_device_id, std::numeric_limits<int32_t>::max());
   endpoint.loc.device.devPhyId = static_cast<uint32_t>(endpoint_config.device_info.phy_device_id);
   // hccs/pcie: superDevId is invalid only when it's 0xFFFFFFFF
   endpoint.loc.device.superDevId = (endpoint.protocol == COMM_PROTOCOL_HCCS || endpoint.protocol == COMM_PROTOCOL_PCIE)
@@ -143,19 +144,22 @@ Status FillEndpointDeviceLocation(const EndpointConfig &endpoint_config, Endpoin
   if (endpoint_config.device_info.super_device_id >= 0) {
     HIXL_CHK_BOOL_RET_STATUS(
         endpoint_config.device_info.super_device_id <= static_cast<int64_t>(std::numeric_limits<uint32_t>::max()),
-        PARAM_INVALID, "super_device_id out of range: %" PRId64, endpoint_config.device_info.super_device_id);
+        PARAM_INVALID, "super_device_id out of range, value:%" PRId64 ", valid range:[0, %u]",
+        endpoint_config.device_info.super_device_id, static_cast<unsigned int>(std::numeric_limits<uint32_t>::max()));
     endpoint.loc.device.superDevId = static_cast<uint32_t>(endpoint_config.device_info.super_device_id);
   }
   if (endpoint_config.device_info.super_pod_id >= 0) {
     HIXL_CHK_BOOL_RET_STATUS(
         endpoint_config.device_info.super_pod_id <= static_cast<int64_t>(std::numeric_limits<uint32_t>::max()),
-        PARAM_INVALID, "super_pod_id out of range: %" PRId64, endpoint_config.device_info.super_pod_id);
+        PARAM_INVALID, "super_pod_id out of range, value:%" PRId64 ", valid range:[0, %u]",
+        endpoint_config.device_info.super_pod_id, static_cast<unsigned int>(std::numeric_limits<uint32_t>::max()));
     endpoint.loc.device.superPodIdx = static_cast<uint32_t>(endpoint_config.device_info.super_pod_id);
   }
   if (endpoint_config.device_info.server_id >= 0) {
     HIXL_CHK_BOOL_RET_STATUS(
         endpoint_config.device_info.server_id <= static_cast<int64_t>(std::numeric_limits<uint32_t>::max()),
-        PARAM_INVALID, "server_id out of range: %" PRId64, endpoint_config.device_info.server_id);
+        PARAM_INVALID, "server_id out of range, value:%" PRId64 ", valid range:[0, %u]",
+        endpoint_config.device_info.server_id, static_cast<unsigned int>(std::numeric_limits<uint32_t>::max()));
     endpoint.loc.device.serverIdx = static_cast<uint32_t>(endpoint_config.device_info.server_id);
   }
   return SUCCESS;
@@ -166,8 +170,9 @@ Status ParseEndpointPlacement(const EndpointConfig &endpoint_config, EndpointDes
                                                                        {kPlacementDevice, ENDPOINT_LOC_TYPE_DEVICE}};
 
   const auto placement_it = kPlacementMap.find(endpoint_config.placement);
-  HIXL_CHK_BOOL_RET_STATUS(placement_it != kPlacementMap.end(), PARAM_INVALID, "Unsupported placement:%s",
-                           endpoint_config.placement.c_str());
+  HIXL_CHK_BOOL_RET_STATUS(placement_it != kPlacementMap.end(), PARAM_INVALID,
+                           "Unsupported placement:%s, valid values:%s, %s", endpoint_config.placement.c_str(),
+                           kPlacementHost, kPlacementDevice);
   endpoint.loc.locType = placement_it->second;
   return SUCCESS;
 }
@@ -180,8 +185,10 @@ Status ParseEndpointProtocol(const EndpointConfig &endpoint_config, EndpointDesc
       {kProtocolPcie, COMM_PROTOCOL_PCIE}};
 
   const auto protocol_it = kProtocolMap.find(endpoint_config.protocol);
-  HIXL_CHK_BOOL_RET_STATUS(protocol_it != kProtocolMap.end(), PARAM_INVALID, "Unsupported protocol:%s",
-                           endpoint_config.protocol.c_str());
+  HIXL_CHK_BOOL_RET_STATUS(protocol_it != kProtocolMap.end(), PARAM_INVALID,
+                           "Unsupported protocol:%s, valid values:%s, %s, %s, %s, %s, %s, %s",
+                           endpoint_config.protocol.c_str(), kProtocolRoce, kProtocolUbCtp, kProtocolUboe,
+                           kProtocolUbRtp, kProtocolHccs, kProtocolUbmem, kProtocolPcie);
   endpoint.protocol = protocol_it->second;
   return SUCCESS;
 }
@@ -189,7 +196,7 @@ Status ParseEndpointProtocol(const EndpointConfig &endpoint_config, EndpointDesc
 void LogEndpointList(const char *source, const std::vector<EndpointConfig> &endpoint_list) {
   HIXL_LOGI("[EndpointGenerator] %s, count:%zu", source, endpoint_list.size());
   for (size_t i = 0; i < endpoint_list.size(); ++i) {
-    HIXL_LOGI("[EndpointGenerator] endpoint[%zu]: %s", i, endpoint_list[i].ToString().c_str());
+    HIXL_LOGD("[EndpointGenerator] endpoint[%zu]: %s", i, endpoint_list[i].ToString().c_str());
   }
 }
 
@@ -232,7 +239,9 @@ Status AppendUbMemEndpoint(std::vector<EndpointConfig> &endpoint_list, const std
     ub.device_info = src->device_info;
   } else {
     HIXL_CHK_BOOL_RET_STATUS(phy_device_id >= 0, PARAM_INVALID,
-                             "[EndpointGenerator] cannot append ubmem endpoint without a valid device id");
+                             "[EndpointGenerator] cannot append ubmem endpoint without a valid device id, "
+                             "phy_device_id:%d, expected phy_device_id >= 0",
+                             phy_device_id);
   }
   endpoint_list.emplace_back(std::move(ub));
   HIXL_LOGI("[EndpointGenerator] appended ubmem endpoint, placement=%s, comm_id=%s", placement.c_str(),
@@ -511,7 +520,7 @@ Status EndpointGenerator::DeserializeEndpointConfigList(const std::string &json_
     return PARAM_INVALID;
   }
   if (!j.is_array()) {
-    HIXL_LOGE(PARAM_INVALID, "Invalid json format, expect array");
+    HIXL_LOGE(PARAM_INVALID, "Invalid json format, actual type:%s, expect array", j.type_name());
     return PARAM_INVALID;
   }
 
@@ -551,9 +560,9 @@ Status EndpointGenerator::DeserializeEndpointConfigList(const std::string &json_
 Status EndpointGenerator::ParseLocalCommRes(const nlohmann::json &config, const std::string &server_id,
                                             std::vector<EndpointConfig> &endpoint_list) {
   HIXL_CHK_BOOL_RET_STATUS(config.contains("net_instance_id") && config["net_instance_id"].is_string(), PARAM_INVALID,
-                           "local_comm_res missing net_instance_id");
+                           "local_comm_res missing net_instance_id, expect string field");
   HIXL_CHK_BOOL_RET_STATUS(config.contains("endpoint_list") && config["endpoint_list"].is_array(), PARAM_INVALID,
-                           "local_comm_res missing endpoint_list");
+                           "local_comm_res missing endpoint_list, expect array field");
 
   const std::string net_instance_id = config["net_instance_id"].get<std::string>();
   endpoint_list.clear();

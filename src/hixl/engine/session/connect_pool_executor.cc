@@ -84,11 +84,12 @@ Status ConnectPoolExecutor::Submit(const std::function<void()> &task, const Asce
                                    const bool is_connect) {
   std::unique_lock<std::mutex> lock(task_queue_mutex_);
   if (!IsInitialized()) {
-    HIXL_LOGW("ConnectPoolExecutor is not accepting task");
+    HIXL_LOGW("ConnectPoolExecutor is not initialized, reject %s task, remote_engine:%s",
+              is_connect ? "connect" : "disconnect", remote_engine.GetString());
     return FAILED;
   }
   if (task_list_.size() >= static_cast<std::size_t>(task_queue_capacity_)) {
-    HIXL_LOGW("task_queue is full, task_queue_capacity:%d", task_queue_capacity_);
+    HIXL_LOGW("task_queue is full, task_count:%zu, task_queue_capacity:%d", task_list_.size(), task_queue_capacity_);
     return RESOURCE_EXHAUSTED;
   }
 
@@ -143,21 +144,49 @@ bool ConnectPoolExecutor::IsInitialized() const {
   return is_initialized_.load(std::memory_order::memory_order_relaxed);
 }
 
-void ConnectPoolExecutor::WorkerHandler(const int32_t worker_id) {
-  HIXL_LOGI("ConnectPoolExecutor worker %d start", worker_id);
-  HIXL_CHK_STATUS(ctx_.SetCurrentContext(), "Failed to set acl context");
-  auto cv_wait_func = [this]() {
-    if (!IsInitialized()) {
+bool ConnectPoolExecutor::HasExecutableTask() const {
+  if (!IsInitialized()) {
+    return true;
+  }
+  // 有可执行的任务才醒
+  for (const auto &t : task_list_) {
+    if (task_doing_set_.count(t.remote_engine) == 0) {
       return true;
     }
-    // 有可执行的任务才醒
-    for (const auto &t : task_list_) {
-      if (task_doing_set_.count(t.remote_engine) == 0) {
-        return true;
-      }
+  }
+  return false;
+}
+
+bool ConnectPoolExecutor::TryTakeTask(ConnectPoolExecutorTask &task) {
+  for (auto it = task_list_.begin(); it != task_list_.end(); ++it) {
+    // 保证一个remote_engine同一时刻只做一个任务
+    if (task_doing_set_.count(it->remote_engine) == 0) {
+      task_doing_set_.emplace(it->remote_engine);
+      SetStatus(it->remote_engine, it->is_connect ? AsyncConnectStatus::CONNECTING : AsyncConnectStatus::DISCONNECTING);
+      task = std::move(*it);
+      task_list_.erase(it);
+      return true;
     }
-    return false;
-  };
+  }
+  return false;
+}
+
+void ConnectPoolExecutor::ExecuteTask(const int32_t worker_id, const ConnectPoolExecutorTask &task) {
+  HIXL_LOGI("worker %d exec task %s to %s start", worker_id, task.is_connect ? "connect" : "disconnect",
+            task.remote_engine.GetString());
+  task.task();
+  HIXL_LOGI("worker %d exec task %s to %s success", worker_id, task.is_connect ? "connect" : "disconnect",
+            task.remote_engine.GetString());
+
+  std::lock_guard<std::mutex> lock(task_queue_mutex_);
+  task_doing_set_.erase(task.remote_engine);
+  task_queue_cv_.notify_one();
+}
+
+void ConnectPoolExecutor::WorkerHandler(const int32_t worker_id) {
+  HIXL_LOGI("ConnectPoolExecutor worker %d start", worker_id);
+  HIXL_CHK_STATUS(ctx_.SetCurrentContext(), "Failed to set acl context, worker_id:%d", worker_id);
+  auto cv_wait_func = [this]() { return HasExecutableTask(); };
 
   while (true) {
     ConnectPoolExecutorTask executor_task{false, "", nullptr};
@@ -166,37 +195,16 @@ void ConnectPoolExecutor::WorkerHandler(const int32_t worker_id) {
       task_queue_cv_.wait(lock, cv_wait_func);
 
       if (!IsInitialized()) {
-        HIXL_LOGW("ConnectPoolExecutor is shutdown, %zu task remain", task_list_.size());
+        HIXL_LOGW("ConnectPoolExecutor is shutdown, %zu tasks remain", task_list_.size());
         break;
       }
-
-      if (task_list_.empty()) {
+      if (!TryTakeTask(executor_task)) {
         continue;
-      }
-
-      for (auto it = task_list_.begin(); it != task_list_.end(); ++it) {
-        // 保证一个remote_engine同一时刻只做一个任务
-        if (task_doing_set_.count(it->remote_engine) == 0) {
-          task_doing_set_.emplace(it->remote_engine);
-          SetStatus(it->remote_engine,
-                    it->is_connect ? AsyncConnectStatus::CONNECTING : AsyncConnectStatus::DISCONNECTING);
-          executor_task = std::move(*it);
-          task_list_.erase(it);
-          break;
-        }
       }
     }
 
     if (executor_task.task != nullptr) {
-      HIXL_LOGI("worker %d exec task %s to %s start", worker_id, executor_task.is_connect ? "connect" : "disconnect",
-                executor_task.remote_engine.GetString());
-      executor_task.task();
-      HIXL_LOGI("worker %d exec task %s to %s success", worker_id, executor_task.is_connect ? "connect" : "disconnect",
-                executor_task.remote_engine.GetString());
-
-      std::lock_guard<std::mutex> lock(task_queue_mutex_);
-      task_doing_set_.erase(executor_task.remote_engine);
-      task_queue_cv_.notify_one();
+      ExecuteTask(worker_id, executor_task);
     }
   }
   HIXL_LOGI("ConnectPoolExecutor worker %d exit", worker_id);

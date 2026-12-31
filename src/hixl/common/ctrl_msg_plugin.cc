@@ -62,6 +62,45 @@ Status WaitSocketReady(int32_t fd, short events, int32_t timeout_ms, bool &ready
   return SUCCESS;
 }
 
+Status PollForReadable(int32_t fd, int64_t remaining_ms, bool &retry) {
+  retry = false;
+  struct pollfd pfd = {};
+  pfd.fd = fd;
+  pfd.events = POLLIN;
+  const int ret = poll(&pfd, 1, static_cast<int>(remaining_ms));
+  if (ret == 0) {
+    HIXL_CHK_BOOL_RET_STATUS(false, TIMEOUT, "Call api:poll timed out, ret:%d, fd:%d, remaining_timeout:%ld ms", ret,
+                             fd, remaining_ms);
+  }
+  if (ret < 0) {
+    const int32_t saved_errno = errno;
+    if (saved_errno == EINTR) {
+      retry = true;
+      return SUCCESS;
+    }
+    HIXL_CHK_BOOL_RET_STATUS(false, FAILED,
+                             "Call api:poll failed, ret:%d, fd:%d, remaining_timeout:%ld ms, errno:%d, "
+                             "error_msg:%s",
+                             ret, fd, remaining_ms, saved_errno, strerror(saved_errno));
+  }
+  return SUCCESS;
+}
+
+void ResolveBoundPort(int32_t fd, uint32_t requested_port, uint32_t &bound_port) {
+  // Read back the kernel-assigned ephemeral port after bind.
+  struct sockaddr_storage actual_addr;
+  socklen_t actual_len = sizeof(actual_addr);
+  if (getsockname(fd, reinterpret_cast<sockaddr *>(&actual_addr), &actual_len) == 0) {
+    bound_port = (actual_addr.ss_family == AF_INET6)
+                     ? ntohs(reinterpret_cast<struct sockaddr_in6 *>(&actual_addr)->sin6_port)
+                     : ntohs(reinterpret_cast<struct sockaddr_in *>(&actual_addr)->sin_port);
+  } else {
+    HIXL_LOGW("Call api:getsockname failed after bind, keep requested port:%u, errno:%d, error_msg:%s.", requested_port,
+              errno, strerror(errno));
+    bound_port = requested_port;
+  }
+}
+
 Status SendPlain(int32_t fd, const void *buf, size_t len, uint32_t timeout_ms, int32_t &err_no) {
   HIXL_LOGD("Socket write begin: %zu bytes, fd:%d, timeout:%u ms", len, fd, timeout_ms);
   const char *pos = static_cast<const char *>(buf);
@@ -100,7 +139,7 @@ Status SendPlain(int32_t fd, const void *buf, size_t len, uint32_t timeout_ms, i
 }
 
 Status RecvPlain(int32_t fd, void *buf, size_t len, uint32_t timeout_ms) {
-  HIXL_LOGI("Socket read begin: %zu bytes, fd:%d", len, fd);
+  HIXL_LOGD("Socket read begin: %zu bytes, fd:%d", len, fd);
   auto pos = static_cast<uint8_t *>(buf);
   auto nbytes = static_cast<ssize_t>(len);
   auto start_time = std::chrono::steady_clock::now();
@@ -108,35 +147,24 @@ Status RecvPlain(int32_t fd, void *buf, size_t len, uint32_t timeout_ms) {
     auto now = std::chrono::steady_clock::now();
     auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time).count();
     int64_t remaining_ms = static_cast<int64_t>(timeout_ms) - elapsed_ms;
-    if (remaining_ms <= 0) {
-      HIXL_CHK_BOOL_RET_STATUS(false, TIMEOUT,
-                               "Call api:read timed out, fd:%d, size:%zu bytes, remaining_size:%ld bytes, "
-                               "elapsed:%ld ms, timeout:%u ms. Check: 1) peer process is still alive; "
-                               "2) peer log for the first error.",
-                               fd, len, nbytes, elapsed_ms, timeout_ms);
+    HIXL_CHK_BOOL_RET_STATUS(remaining_ms > 0, TIMEOUT,
+                             "Call api:read timed out, fd:%d, size:%zu bytes, remaining_size:%ld bytes, "
+                             "elapsed:%ld ms, timeout:%u ms. Check: 1) peer process is still alive; "
+                             "2) peer log for the first error.",
+                             fd, len, nbytes, elapsed_ms, timeout_ms);
+    bool retry = false;
+    const Status poll_ret = PollForReadable(fd, remaining_ms, retry);
+    if (poll_ret != SUCCESS) {
+      return poll_ret;
     }
-    struct pollfd pfd = {};
-    pfd.fd = fd;
-    pfd.events = POLLIN;
-    int ret = poll(&pfd, 1, static_cast<int>(remaining_ms));
-    if (ret == 0) {
-      HIXL_CHK_BOOL_RET_STATUS(false, TIMEOUT, "Call api:poll timed out, ret:%d, fd:%d, remaining_timeout:%ld ms", ret,
-                               fd, remaining_ms);
-    } else if (ret < 0) {
-      const int32_t saved_errno = errno;
-      if (saved_errno == EINTR) {
-        continue;
-      }
-      HIXL_CHK_BOOL_RET_STATUS(false, FAILED,
-                               "Call api:poll failed, ret:%d, fd:%d, remaining_timeout:%ld ms, errno:%d, "
-                               "error_msg:%s",
-                               ret, fd, remaining_ms, saved_errno, strerror(saved_errno));
+    if (retry) {
+      continue;
     }
 
     auto rc = read(fd, pos, static_cast<size_t>(nbytes));
     const int32_t saved_errno = errno;
     if (rc < 0 && (saved_errno == EAGAIN || saved_errno == EINTR)) {
-      HIXL_LOGI("Socket read returned EAGAIN/EINTR, need to retry");
+      HIXL_LOGD("Socket read returned EAGAIN/EINTR, retry, fd:%d, errno:%d", fd, saved_errno);
       continue;
     } else if (rc <= 0) {
       HIXL_CHK_BOOL_RET_STATUS(false, FAILED,
@@ -147,7 +175,7 @@ Status RecvPlain(int32_t fd, void *buf, size_t len, uint32_t timeout_ms) {
     pos += rc;
     nbytes -= rc;
   }
-  HIXL_LOGI("Socket read completed: %zu bytes, fd:%d", len, fd);
+  HIXL_LOGD("Socket read completed: %zu bytes, fd:%d", len, fd);
   return SUCCESS;
 }
 
@@ -232,8 +260,7 @@ Status CtrlMsgPlugin::GetAiFamily(const std::string &ip, int32_t &ai_family) {
     ai_family = AF_INET6;
     return SUCCESS;
   }
-  HIXL_LOGE(PARAM_INVALID, "Failed to get ai_family, ip:%s, error msg:%s, errno:%d", ip.c_str(), strerror(errno),
-            errno);
+  HIXL_LOGE(PARAM_INVALID, "Invalid ip address, ip:%s, expected IPv4 or IPv6 address", ip.c_str());
   return PARAM_INVALID;
 }
 
@@ -266,13 +293,14 @@ Status CtrlMsgPlugin::ConnectSocket(const std::string &ip, uint32_t port, int32_
     auto now = std::chrono::high_resolution_clock::now();
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start);
     HIXL_CHK_BOOL_RET_STATUS(elapsed.count() < timeout, TIMEOUT,
-                             "connect to the peer %s:%u timed out, timeout:%d ms. Check: 1) peer is listening on this "
-                             "port; 2) network to the peer is reachable; 3) firewall allows this port.",
-                             ip.c_str(), port, timeout);
+                             "connect to the peer %s:%u timed out, elapsed:%ld ms, timeout:%d ms. Check: 1) peer is "
+                             "listening on this port; 2) network to the peer is reachable; 3) firewall allows this "
+                             "port.",
+                             ip.c_str(), port, static_cast<long>(elapsed.count()), timeout);
   }
   if (ret != SUCCESS) {
     HIXL_LOGE(ret,
-              "Failed to connect peer %s:%u, error msg:%s, errno:%d. Check: 1) ip and port are correct; 2) peer is "
+              "Failed to connect to peer %s:%u, error msg:%s, errno:%d. Check: 1) ip and port are correct; 2) peer is "
               "listening on this port.",
               ip.c_str(), port, strerror(err_no), err_no);
     return ret;
@@ -284,42 +312,43 @@ Status CtrlMsgPlugin::ConnectSocket(const std::string &ip, uint32_t port, int32_
 
 Status CtrlMsgPlugin::DoConnect(const struct ::addrinfo *addr, int32_t &conn_fd, int32_t &err_no, int32_t timeout) {
   const int32_t on = 1;
-  HIXL_LOGI("Attempting to create socket with family:%d, type:%d, protocol:%d", addr->ai_family, addr->ai_socktype,
-            addr->ai_protocol);
+  HIXL_LOGD("Creating socket, family:%d, type:%d, protocol:%d", addr->ai_family, addr->ai_socktype, addr->ai_protocol);
   HIXL_DISMISSABLE_GUARD(record_err, ([&err_no]() { err_no = errno; }));
   conn_fd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
-  HIXL_CHK_BOOL_RET_SPECIAL_STATUS(conn_fd == -1, FAILED, "Try to create socket, error msg:%s, errno:%d",
-                                   strerror(errno), errno);
+  HIXL_CHK_BOOL_RET_WARN_STATUS(conn_fd == -1, FAILED, "Failed to create socket, errno:%d, error_msg:%s", errno,
+                                strerror(errno));
 
   HIXL_DISMISSABLE_GUARD(close_fd, ([&conn_fd]() {
                            (void)close(conn_fd);
                            conn_fd = -1;
                          }));
   auto socket_ret = setsockopt(conn_fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-  HIXL_CHK_BOOL_RET_SPECIAL_STATUS(socket_ret != 0, FAILED,
-                                   "Try to setsockopt(SO_REUSEADDR), socket_ret:%d, error msg:%s, errno:%d", socket_ret,
-                                   strerror(errno), errno);
+  HIXL_CHK_BOOL_RET_WARN_STATUS(socket_ret != 0, FAILED,
+                                "Failed to set SO_REUSEADDR, fd:%d, socket_ret:%d, errno:%d, error_msg:%s", conn_fd,
+                                socket_ret, errno, strerror(errno));
   constexpr int64_t kTimeInSec = 1000;
   struct timeval socket_timeout;
   socket_timeout.tv_sec = static_cast<int64_t>(timeout) / kTimeInSec;
   socket_timeout.tv_usec = (static_cast<int64_t>(timeout) % kTimeInSec) * kTimeInSec;
   socket_ret = setsockopt(conn_fd, SOL_SOCKET, SO_RCVTIMEO, &socket_timeout, sizeof(socket_timeout));
-  HIXL_CHK_BOOL_RET_SPECIAL_STATUS(socket_ret != 0, FAILED,
-                                   "Try to setsockopt(SO_RCVTIMEO), socket_ret:%d, error msg:%s, errno:%d", socket_ret,
-                                   strerror(errno), errno);
+  HIXL_CHK_BOOL_RET_WARN_STATUS(socket_ret != 0, FAILED,
+                                "Failed to set SO_RCVTIMEO, fd:%d, timeout:%d ms, socket_ret:%d, errno:%d, "
+                                "error_msg:%s",
+                                conn_fd, timeout, socket_ret, errno, strerror(errno));
   const int32_t flag = 1;
   socket_ret = setsockopt(conn_fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag));
-  HIXL_CHK_BOOL_RET_SPECIAL_STATUS(socket_ret != 0, FAILED,
-                                   "Try to setsockopt(TCP_NODELAY), socket_ret:%d, error msg:%s, errno:%d", socket_ret,
-                                   strerror(errno), errno);
+  HIXL_CHK_BOOL_RET_WARN_STATUS(socket_ret != 0, FAILED,
+                                "Failed to set TCP_NODELAY, fd:%d, socket_ret:%d, errno:%d, error_msg:%s", conn_fd,
+                                socket_ret, errno, strerror(errno));
   socket_ret = setsockopt(conn_fd, SOL_SOCKET, SO_SNDTIMEO, &socket_timeout, sizeof(socket_timeout));
-  HIXL_CHK_BOOL_RET_SPECIAL_STATUS(socket_ret != 0, FAILED,
-                                   "Try to setsockopt(SO_SNDTIMEO), socket_ret:%d, error msg:%s, errno:%d", socket_ret,
-                                   strerror(errno), errno);
+  HIXL_CHK_BOOL_RET_WARN_STATUS(socket_ret != 0, FAILED,
+                                "Failed to set SO_SNDTIMEO, fd:%d, timeout:%d ms, socket_ret:%d, errno:%d, "
+                                "error_msg:%s",
+                                conn_fd, timeout, socket_ret, errno, strerror(errno));
   socket_ret = connect(conn_fd, addr->ai_addr, addr->ai_addrlen);
-  HIXL_CHK_BOOL_RET_SPECIAL_STATUS(socket_ret != 0, FAILED,
-                                   "Try to socket connect, socket_ret:%d, error msg:%s, errno:%d", socket_ret,
-                                   strerror(errno), errno);
+  HIXL_CHK_BOOL_RET_WARN_STATUS(socket_ret != 0, FAILED,
+                                "Failed to connect socket, fd:%d, socket_ret:%d, errno:%d, error_msg:%s", conn_fd,
+                                socket_ret, errno, strerror(errno));
   HIXL_DISMISS_GUARD(close_fd);
   HIXL_DISMISS_GUARD(record_err);
   return SUCCESS;
@@ -346,68 +375,57 @@ Status CtrlMsgPlugin::SockAddrInit(const std::string &ip, uint32_t listen_port, 
 }
 
 Status CtrlMsgPlugin::ListenSocket(const std::string &ip, uint32_t listen_port, int32_t backlog) {
-  auto &listen_fd = fd_;
   int32_t ai_family = 0;
   HIXL_CHK_STATUS_RET(GetAiFamily(ip, ai_family), "Failed to get ai_family, ip:%s", ip.c_str());
   const int32_t fd = socket(ai_family, SOCK_STREAM | SOCK_NONBLOCK, 0);
-  HIXL_CHK_BOOL_RET_STATUS(fd >= 0, FAILED, "Failed to create socket.");
+  HIXL_CHK_BOOL_RET_STATUS(fd >= 0, FAILED, "Call api:socket failed, family:%d, errno:%d, error_msg:%s", ai_family,
+                           errno, strerror(errno));
   HIXL_DISMISSABLE_GUARD(fail_guard, ([fd]() { (void)close(fd); }));
 
   struct sockaddr_storage server_addr;
   socklen_t addr_len;
-  HIXL_CHK_STATUS_RET(SockAddrInit(ip, listen_port, ai_family, server_addr, addr_len), "Failed to init sockaddr, ip:%s",
-                      ip.c_str());
+  HIXL_CHK_STATUS_RET(SockAddrInit(ip, listen_port, ai_family, server_addr, addr_len),
+                      "Failed to init sockaddr, ip:%s, port:%u, family:%d", ip.c_str(), listen_port, ai_family);
 
   if (ai_family == AF_INET6) {
     int v6only = 1;
     (void)setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
   }
-  struct timeval timeout;
-  timeout.tv_sec = 1;
-  timeout.tv_usec = 0;
+  timeval timeout = {1, 0};
   auto socket_ret = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   HIXL_CHK_BOOL_RET_STATUS(socket_ret == 0, FAILED,
-                           "Failed to set socket opt timeout, socket_ret:%d, error msg:%s, errno:%d", socket_ret,
-                           strerror(errno), errno);
+                           "Failed to set SO_RCVTIMEO, fd:%d, timeout:%ld s, socket_ret:%d, errno:%d, error_msg:%s", fd,
+                           static_cast<long>(timeout.tv_sec), socket_ret, errno, strerror(errno));
   int32_t on = 1;
   socket_ret = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
   HIXL_CHK_BOOL_RET_STATUS(socket_ret == 0, FAILED,
-                           "Failed to set socket opt SO_REUSEADDR, socket_ret:%d, error msg:%s, errno:%d", socket_ret,
-                           strerror(errno), errno);
+                           "Failed to set SO_REUSEADDR, fd:%d, socket_ret:%d, errno:%d, error_msg:%s", fd, socket_ret,
+                           errno, strerror(errno));
   HIXL_CHK_BOOL_RET_STATUS(bind(fd, reinterpret_cast<sockaddr *>(&server_addr), addr_len) >= 0, FAILED,
-                           "Failed to bind port:%u, error msg:%s, errno:%d. Check: 1) port is not in use; 2) ip exists "
-                           "on this host; 3) port is allowed in container.",
-                           listen_port, strerror(errno), errno);
-  // Read back the kernel-assigned ephemeral port after bind.
-  struct sockaddr_storage actual_addr;
-  socklen_t actual_len = sizeof(actual_addr);
-  if (getsockname(fd, reinterpret_cast<sockaddr *>(&actual_addr), &actual_len) == 0) {
-    listen_port_ = (actual_addr.ss_family == AF_INET6)
-                       ? ntohs(reinterpret_cast<struct sockaddr_in6 *>(&actual_addr)->sin6_port)
-                       : ntohs(reinterpret_cast<struct sockaddr_in *>(&actual_addr)->sin_port);
-  } else {
-    HIXL_LOGW("Failed to getsockname after bind, keep requested port:%u, errno:%d, error_msg:%s.", listen_port, errno,
-              strerror(errno));
-    listen_port_ = listen_port;
-  }
+                           "Call api:bind failed, fd:%d, ip:%s, port:%u, errno:%d, error_msg:%s. Check: 1) port is "
+                           "not in use; 2) ip exists on this host; 3) port is allowed in container.",
+                           fd, ip.c_str(), listen_port, errno, strerror(errno));
+  ResolveBoundPort(fd, listen_port, listen_port_);
   socket_ret = listen(fd, backlog);
-  HIXL_CHK_BOOL_RET_STATUS(socket_ret == 0, FAILED, "Failed to listen, socket_ret:%d, error msg:%s, errno:%d",
-                           socket_ret, strerror(errno), errno);
+  HIXL_CHK_BOOL_RET_STATUS(socket_ret == 0, FAILED,
+                           "Failed to listen, fd:%d, backlog:%d, socket_ret:%d, errno:%d, error_msg:%s", fd, backlog,
+                           socket_ret, errno, strerror(errno));
   HIXL_DISMISS_GUARD(fail_guard);
-  listen_fd = fd;
+  fd_ = fd;
   UpdateSocketAddresses();
-  HIXL_EVENT("listen on %s:%d success, listen_fd:%d", ip.c_str(), listen_port, fd);
+  HIXL_EVENT("Listening on %s:%u succeeded, listen_fd:%d", ip.c_str(), listen_port, fd);
   return SUCCESS;
 }
 
 Status CtrlMsgPlugin::AddToEpoll(int32_t &epoll_fd, uint32_t events) {
   std::shared_lock<std::shared_mutex> lock(lifecycle_mutex_);
   const auto fd = fd_;
-  HIXL_CHK_BOOL_RET_STATUS(fd >= 0, FAILED, "Invalid fd:%d", fd);
+  HIXL_CHK_BOOL_RET_STATUS(fd >= 0, FAILED, "Invalid fd:%d, expected fd >= 0", fd);
   if (epoll_fd < 0) {
     epoll_fd = epoll_create1(EPOLL_CLOEXEC);
-    HIXL_CHK_BOOL_RET_STATUS(epoll_fd >= 0, FAILED, "Create epoll failed, errno:%d, msg:%s", errno, strerror(errno));
-    HIXL_EVENT("Create epoll success, epoll_fd:%d", epoll_fd);
+    HIXL_CHK_BOOL_RET_STATUS(epoll_fd >= 0, FAILED, "Call api:epoll_create1 failed, errno:%d, error_msg:%s", errno,
+                             strerror(errno));
+    HIXL_EVENT("Created epoll, epoll_fd:%d", epoll_fd);
   }
 
   struct epoll_event ev;
@@ -419,7 +437,7 @@ Status CtrlMsgPlugin::AddToEpoll(int32_t &epoll_fd, uint32_t events) {
   HIXL_CHK_BOOL_RET_STATUS(ret == 0, FAILED, "Add fd to epoll failed, fd:%d, ret:%d, errno:%d, msg:%s", fd, ret, errno,
                            strerror(errno));
 
-  HIXL_LOGI("added fd:%d to epoll successfully, events:0x%x", fd, events);
+  HIXL_LOGI("Added fd:%d to epoll successfully, events:0x%x", fd, events);
   return SUCCESS;
 }
 
@@ -440,7 +458,7 @@ Status CtrlMsgPlugin::Accept(CtrlMsgPluginPtr &connection) {
   HIXL_DISMISSABLE_GUARD(close_fd, ([fd]() { (void)close(fd); }));
   CtrlMsgPluginPtr accepted_connection(new (std::nothrow) CtrlMsgPlugin());
   HIXL_CHECK_NOTNULL(accepted_connection);
-  HIXL_CHK_STATUS_RET(accepted_connection->Initialize(), "Failed to initialize accepted connection");
+  HIXL_CHK_STATUS_RET(accepted_connection->Initialize(), "Failed to initialize accepted connection, fd:%d", fd);
   accepted_connection->fd_ = fd;
   accepted_connection->UpdateSocketAddresses();
   HIXL_DISMISS_GUARD(close_fd);
@@ -461,8 +479,9 @@ Status CtrlMsgPlugin::Send(const void *buf, size_t len, uint32_t timeout_ms, int
                            "Socket write length exceeds ssize_t max, len:%zu bytes, max:%zu bytes", len,
                            kMaxTransferSize);
   std::shared_ptr<TlsSession> session;
-  HIXL_CHK_STATUS_RET(CheckReady(session), "[CtrlMsgPlugin] Connection is not ready for I/O");
-  HIXL_CHK_BOOL_RET_STATUS(buf != nullptr || len == 0U, PARAM_INVALID, "Invalid I/O buffer, size:%zu bytes", len);
+  HIXL_CHK_STATUS_RET(CheckReady(session), "[CtrlMsgPlugin] Connection is not ready for I/O, fd:%d", fd);
+  HIXL_CHK_BOOL_RET_STATUS(buf != nullptr || len == 0U, PARAM_INVALID,
+                           "Invalid I/O buffer, buf is null, size:%zu bytes, fd:%d", len, fd);
   if (session != nullptr) {
     const Status ret = session->Send(buf, len, timeout_ms, err_no);
     if (!session->IsUsable()) {
@@ -481,8 +500,9 @@ Status CtrlMsgPlugin::Recv(void *buf, size_t len, uint32_t timeout_ms) {
                            "Socket read length exceeds ssize_t max, len:%zu bytes, max:%zu bytes", len,
                            kMaxTransferSize);
   std::shared_ptr<TlsSession> session;
-  HIXL_CHK_STATUS_RET(CheckReady(session), "[CtrlMsgPlugin] Connection is not ready for I/O");
-  HIXL_CHK_BOOL_RET_STATUS(buf != nullptr || len == 0U, PARAM_INVALID, "Invalid I/O buffer, size:%zu bytes", len);
+  HIXL_CHK_STATUS_RET(CheckReady(session), "[CtrlMsgPlugin] Connection is not ready for I/O, fd:%d", fd);
+  HIXL_CHK_BOOL_RET_STATUS(buf != nullptr || len == 0U, PARAM_INVALID,
+                           "Invalid I/O buffer, buf is null, size:%zu bytes, fd:%d", len, fd);
   if (session != nullptr) {
     return session->Recv(buf, len, timeout_ms);
   }
@@ -492,11 +512,11 @@ Status CtrlMsgPlugin::Recv(void *buf, size_t len, uint32_t timeout_ms) {
 Status CtrlMsgPlugin::SetTcpNoDelay() {
   std::shared_lock<std::shared_mutex> lock(lifecycle_mutex_);
   const auto fd = fd_;
-  HIXL_CHK_BOOL_RET_STATUS(fd >= 0, FAILED, "Invalid fd:%d", fd);
+  HIXL_CHK_BOOL_RET_STATUS(fd >= 0, FAILED, "Invalid fd:%d, expected fd >= 0", fd);
   int32_t flag = 1;
   HIXL_CHK_BOOL_RET_STATUS(setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag)) == 0, FAILED,
                            "Failed to set TCP_NODELAY, fd:%d, errno:%d, msg:%s", fd, errno, strerror(errno));
-  HIXL_EVENT("[HixlServer] set tcp nodelay success, fd:%d", fd);
+  HIXL_EVENT("[HixlServer] Set TCP_NODELAY succeeded, fd:%d", fd);
   return SUCCESS;
 }
 
@@ -504,14 +524,14 @@ Status CtrlMsgPlugin::SetTcpKeepAlive() {
   std::shared_lock<std::shared_mutex> lock(lifecycle_mutex_);
   const auto fd = fd_;
   HIXL_CHK_STATUS_RET(EnableTcpKeepAlive(fd), "Failed to set TCP keepalive, fd:%d", fd);
-  HIXL_EVENT("[HixlServer] set tcp keep alive success, fd:%d, keep_idle:%d, keep_intvl:%d, keep_cnt:%d", fd,
+  HIXL_EVENT("[HixlServer] Set TCP keepalive succeeded, fd:%d, keep_idle:%d s, keep_intvl:%d s, keep_cnt:%d", fd,
              kTcpKeepIdleSec, kTcpKeepIntvlSec, kTcpKeepCnt);
   return SUCCESS;
 }
 
 Status CtrlMsgPlugin::SetSendTimeout(uint32_t timeout_ms) {
   std::shared_lock<std::shared_mutex> lock(lifecycle_mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(fd_ >= 0, FAILED, "Invalid fd:%d", fd_);
+  HIXL_CHK_BOOL_RET_STATUS(fd_ >= 0, FAILED, "Invalid fd:%d, expected fd >= 0", fd_);
   constexpr int64_t kMillisPerSecond = 1000;
   timeval socket_timeout{};
   socket_timeout.tv_sec = static_cast<int64_t>(timeout_ms) / kMillisPerSecond;
@@ -527,14 +547,14 @@ Status CtrlMsgPlugin::SetSendTimeout(uint32_t timeout_ms) {
 
 Status CtrlMsgPlugin::SetTcpUserTimeout(uint32_t timeout_ms) const {
   std::shared_lock<std::shared_mutex> lock(lifecycle_mutex_);
-  HIXL_CHK_BOOL_RET_STATUS(fd_ >= 0, FAILED, "Invalid fd:%d", fd_);
+  HIXL_CHK_BOOL_RET_STATUS(fd_ >= 0, FAILED, "Invalid fd:%d, expected fd >= 0", fd_);
   const auto ret = setsockopt(fd_, IPPROTO_TCP, TCP_USER_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
   const int saved_errno = errno;
   HIXL_CHK_BOOL_RET_STATUS(ret == 0, FAILED,
                            "Call api:setsockopt failed, option:TCP_USER_TIMEOUT, ret:%d, fd:%d, timeout:%u ms, "
                            "errno:%d, error_msg:%s",
                            ret, fd_, timeout_ms, saved_errno, strerror(saved_errno));
-  HIXL_EVENT("set TCP_USER_TIMEOUT success, fd:%d, timeout:%u ms", fd_, timeout_ms);
+  HIXL_EVENT("Set TCP_USER_TIMEOUT succeeded, fd:%d, timeout:%u ms", fd_, timeout_ms);
   return SUCCESS;
 }
 
@@ -588,7 +608,7 @@ Status CtrlMsgPlugin::Recv(void *buf, size_t len, ssize_t &n) {
   std::shared_lock<std::shared_mutex> lock(lifecycle_mutex_);
   n = -1;
   std::shared_ptr<TlsSession> session;
-  HIXL_CHK_STATUS_RET(CheckReady(session), "[CtrlMsgPlugin] Connection is not ready for receive");
+  HIXL_CHK_STATUS_RET(CheckReady(session), "[CtrlMsgPlugin] Connection is not ready for receive, fd:%d", fd_);
   if (session != nullptr) {
     return session->RecvOnce(buf, len, n);
   }

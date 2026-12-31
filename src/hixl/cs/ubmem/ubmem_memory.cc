@@ -40,7 +40,9 @@ bool IsSameExportedRange(const ShareHandleInfo &lhs, const ShareHandleInfo &rhs)
 }
 
 Status BuildRegisteredAddrInfo(uintptr_t addr, size_t len, MemType type, AddrInfo &addr_info) {
-  HIXL_CHK_BOOL_RET_STATUS(len > 0, PARAM_INVALID, "Invalid fabric mem registration range.");
+  HIXL_CHK_BOOL_RET_STATUS(len > 0, PARAM_INVALID,
+                           "Invalid fabric mem registration range, addr:0x%lx, len:%zu bytes, expected len > 0.", addr,
+                           len);
   const auto max_addr = std::numeric_limits<uintptr_t>::max();
   HIXL_CHK_BOOL_RET_STATUS(addr <= max_addr - len, PARAM_INVALID, "Fabric mem range overflow, addr:%p, size:%zu.",
                            reinterpret_cast<void *>(addr), len);
@@ -85,9 +87,12 @@ Status ComputeRemoteSpan(const std::vector<ShareHandleInfo> &handles, uintptr_t 
   uintptr_t start = max_addr;
   uintptr_t end = 0;
   for (const auto &handle : handles) {
-    HIXL_CHK_BOOL_RET_STATUS(handle.len > 0U, PARAM_INVALID, "Remote fabric mem range length must be non-zero.");
+    HIXL_CHK_BOOL_RET_STATUS(handle.len > 0U, PARAM_INVALID,
+                             "Remote fabric mem range length must be non-zero, va:%lu, len:%zu bytes.", handle.va_addr,
+                             handle.len);
     HIXL_CHK_BOOL_RET_STATUS(handle.va_addr <= max_addr - handle.len, PARAM_INVALID,
-                             "Remote fabric mem range overflows, va:%lu, len:%zu.", handle.va_addr, handle.len);
+                             "Remote fabric mem range overflows, va:%lu, len:%zu bytes, expected va + len <= %lu.",
+                             handle.va_addr, handle.len, max_addr);
     start = std::min(start, handle.va_addr);
     end = std::max(end, handle.va_addr + handle.len);
   }
@@ -254,10 +259,10 @@ Status UbMemMemory::Impl::LocalMemory::ExportSegment(const MemDesc &mem, MemType
   if (is_retained) {
     HIXL_CHK_STATUS_RET(
         UbMemAllocator::GetOrExportForeignShareHandle(mem.addr, mem.len, pa_handle, segment.info.share_handle),
-        "Export foreign fabric share handle failed.");
+        "Export foreign fabric share handle failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   } else {
     HIXL_CHK_STATUS_RET(UbMemAllocator::ExportToShareableHandle(mem.addr, segment.info.share_handle),
-                        "Export own fabric share handle failed.");
+                        "Export own fabric share handle failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   }
   // The range is exported as of here, so any endpoint of this process may address it at its original VA.
   UbMemAllocator::RecordExportedRange(segment.info);
@@ -270,19 +275,19 @@ Status UbMemMemory::Impl::LocalMemory::FindExistingHandleForOverlapLocked(const 
                                                                           bool &is_duplicate) const {
   AddrInfo cur_info{};
   HIXL_CHK_STATUS_RET(BuildRegisteredAddrInfo(mem.addr, mem.len, type, cur_info),
-                      "Invalid fabric mem registration range.");
+                      "Invalid fabric mem registration range, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   std::map<MemHandle, AddrInfo> addr_map;
   for (const auto &item : registrations_) {
     const auto &registration = *item.second;
     AddrInfo registered_info{};
     HIXL_CHK_STATUS_RET(
         BuildRegisteredAddrInfo(registration.va_addr, registration.len, registration.mem_type, registered_info),
-        "Registered fabric mem range is invalid.");
+        "Registered fabric mem range is invalid, addr:%lu, len:%zu bytes.", registration.va_addr, registration.len);
     addr_map[item.first] = registered_info;
   }
   MemHandle existing_handle = nullptr;
   HIXL_CHK_STATUS_RET(CheckAddrOverlap(cur_info, addr_map, is_duplicate, existing_handle),
-                      "Failed to check fabric mem address overlap.");
+                      "Failed to check fabric mem address overlap, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   if (is_duplicate) {
     mem_handle = existing_handle;
   }
@@ -313,8 +318,9 @@ Status UbMemMemory::Impl::LocalMemory::AttachForeignPaPage(uintptr_t page_addr, 
         release_extra = true;
       }
     } else {
-      HIXL_CHK_BOOL_RET_STATUS(owned_segment != nullptr, FAILED, "Foreign fabric mem PA page:0x%lx is not exported.",
-                               page_addr);
+      HIXL_CHK_BOOL_RET_STATUS(owned_segment != nullptr, FAILED,
+                               "Foreign fabric mem PA page:0x%lx is not exported, page_len:%zu bytes, type:%d.",
+                               page_addr, page_len, static_cast<int32_t>(type));
       auto exported = std::make_unique<ExportedPa>();
       exported->segment = std::move(*owned_segment);
       exported->refcount = 1U;
@@ -362,13 +368,14 @@ Status UbMemMemory::Impl::LocalMemory::BuildForeignSegments(const MemDesc &mem, 
     HIXL_DISMISS_GUARD(retain_guard);
     LocalMemSegment segment{};
     HIXL_CHK_STATUS_RET(ExportSegment(block, type, pa_handle, true, segment),
-                        "Export foreign fabric mem block failed.");
+                        "Export foreign fabric mem block failed, addr:%lu, len:%zu bytes.", block.addr, block.len);
     HIXL_CHK_STATUS_RET(AttachForeignPaPage(block.addr, block.len, type, &segment, registration),
-                        "Attach foreign fabric mem PA page failed.");
+                        "Attach foreign fabric mem PA page failed, addr:%lu, len:%zu bytes.", block.addr, block.len);
     cursor = block.addr + block.len;
   }
   HIXL_CHK_BOOL_RET_STATUS(!registration.foreign_pa_pages.empty(), FAILED,
-                           "Foreign fabric mem registration produced no segments.");
+                           "Foreign fabric mem registration produced no segments, addr:%lu, len:%zu bytes.", mem.addr,
+                           mem.len);
   return SUCCESS;
 }
 
@@ -379,7 +386,7 @@ Status UbMemMemory::Impl::LocalMemory::CommitRegistration(std::unique_ptr<LocalM
   bool is_duplicate = false;
   std::lock_guard<std::mutex> lock(share_handle_mutex_);
   HIXL_CHK_STATUS_RET(FindExistingHandleForOverlapLocked(mem, registration->mem_type, mem_handle, is_duplicate),
-                      "Failed to recheck fabric mem address overlap.");
+                      "Failed to recheck fabric mem address overlap, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   if (is_duplicate) {
     return SUCCESS;
   }
@@ -403,16 +410,17 @@ Status UbMemMemory::Impl::LocalMemory::RegisterOwnMem(const MemDesc &mem, MemTyp
                            }
                          }));
   LocalMemSegment segment{};
-  HIXL_CHK_STATUS_RET(ExportSegment(mem, type, pa_handle, false, segment), "Export own fabric mem segment failed.");
+  HIXL_CHK_STATUS_RET(ExportSegment(mem, type, pa_handle, false, segment),
+                      "Export own fabric mem segment failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   registration->segments.emplace_back(std::move(segment));
   bool committed = false;
   HIXL_CHK_STATUS_RET(CommitRegistration(registration, pa_handle, mem_handle, committed),
-                      "Commit own fabric mem registration failed.");
+                      "Commit own fabric mem registration failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   if (!committed) {
     return SUCCESS;
   }
   HIXL_DISMISS_GUARD(fail_guard);
-  HIXL_LOGI("Register fabric mem success, type:%s, addr:%lu, len:%zu, retained:0, handle:%p.",
+  HIXL_LOGI("Register fabric mem success, type:%s, addr:%lu, len:%zu bytes, retained:0, handle:%p.",
             MemTypeToString(type).c_str(), mem.addr, mem.len, mem_handle);
   return SUCCESS;
 }
@@ -427,27 +435,31 @@ Status UbMemMemory::Impl::LocalMemory::RegisterForeignMem(const MemDesc &mem, Me
                              ReleaseRegistration(*registration);
                            }
                          }));
-  HIXL_CHK_STATUS_RET(BuildForeignSegments(mem, type, *registration), "Build foreign fabric mem segments failed.");
+  HIXL_CHK_STATUS_RET(BuildForeignSegments(mem, type, *registration),
+                      "Build foreign fabric mem segments failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   const size_t segment_count = registration->foreign_pa_pages.size();
   // A foreign registration can own multiple PA handles, so use the registration object's stable identity.
   const MemHandle candidate_handle = registration.get();
   bool committed = false;
   HIXL_CHK_STATUS_RET(CommitRegistration(registration, candidate_handle, mem_handle, committed),
-                      "Commit foreign fabric mem registration failed.");
+                      "Commit foreign fabric mem registration failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   if (!committed) {
     return SUCCESS;
   }
   HIXL_DISMISS_GUARD(fail_guard);
-  HIXL_LOGI("Register foreign fabric mem success, type:%s, addr:%lu, len:%zu, segments:%zu, handle:%p.",
+  HIXL_LOGI("Register foreign fabric mem success, type:%s, addr:%lu, len:%zu bytes, segments:%zu, handle:%p.",
             MemTypeToString(type).c_str(), mem.addr, mem.len, segment_count, mem_handle);
   return SUCCESS;
 }
 
 Status UbMemMemory::Impl::LocalMemory::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_handle) {
-  HIXL_CHK_BOOL_RET_STATUS(mem.addr != 0 && mem.len > 0, PARAM_INVALID, "Invalid fabric mem registration range.");
+  HIXL_CHK_BOOL_RET_STATUS(mem.addr != 0 && mem.len > 0, PARAM_INVALID,
+                           "Invalid fabric mem registration range, addr:%lu, len:%zu bytes, "
+                           "expected addr != 0 and len > 0.",
+                           mem.addr, mem.len);
   bool is_duplicate = false;
   HIXL_CHK_STATUS_RET(FindExistingHandleForOverlap(mem, type, mem_handle, is_duplicate),
-                      "Failed to check fabric mem address overlap.");
+                      "Failed to check fabric mem address overlap, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   if (is_duplicate) {
     return SUCCESS;
   }
@@ -455,7 +467,8 @@ Status UbMemMemory::Impl::LocalMemory::RegisterMem(const MemDesc &mem, MemType t
   if (UbMemAllocator::GetPaHandleFromVa(mem.addr, pa_handle) == SUCCESS) {
     return RegisterOwnMem(mem, type, pa_handle, mem_handle);
   }
-  HIXL_CHK_STATUS_RET(RegisterForeignMem(mem, type, mem_handle), "Register foreign fabric mem failed.");
+  HIXL_CHK_STATUS_RET(RegisterForeignMem(mem, type, mem_handle),
+                      "Register foreign fabric mem failed, addr:%lu, len:%zu bytes.", mem.addr, mem.len);
   return SUCCESS;
 }
 
@@ -625,8 +638,8 @@ Status UbMemMemory::Impl::Import(const std::vector<ShareHandleInfo> &handles) {
   std::vector<ShareHandleInfo> owned;
   std::vector<ShareHandleInfo> remote;
   Local().SplitOwnedHandles(handles, owned, remote);
-  HIXL_CHK_STATUS_RET(Remote().Import(remote), "Import remote fabric mem failed.");
-  HIXL_CHK_STATUS_RET(Remote().BindLocalAddrs(owned), "Bind local fabric mem failed.");
+  HIXL_CHK_STATUS_RET(Remote().Import(remote), "Import remote fabric mem failed, handle_count:%zu.", remote.size());
+  HIXL_CHK_STATUS_RET(Remote().BindLocalAddrs(owned), "Bind local fabric mem failed, handle_count:%zu.", owned.size());
   if (!owned.empty()) {
     HIXL_LOGI("Bound %zu peer handle(s) to local addresses without import.", owned.size());
   }
@@ -730,15 +743,15 @@ Status UbMemMemory::Impl::RemoteMemory::ImportOneRangeLocked(const ShareHandleIn
   auto share_handle = info.share_handle;
   HIXL_CHK_ACL_RET(
       aclrtMemImportFromShareableHandleV2(&share_handle, ACL_MEM_SHARE_HANDLE_TYPE_FABRIC, 0U, &remote_pa_handle),
-      "Import remote fabric share handle failed.");
+      "Import remote fabric share handle failed, va:%lu, len:%zu bytes.", info.va_addr, info.len);
   HIXL_CHK_ACL_RET(aclrtMapMem(reinterpret_cast<void *>(local_va), info.len, 0, remote_pa_handle, 0),
-                   "Map remote imported memory failed.");
+                   "Map remote imported memory failed, va:%lu, len:%zu bytes.", local_va, info.len);
   // Ownership of the PA handle moves into the table here; Unimport or Finalize releases it from
   // there, so the rollback guard below must not free it again.
   va_mappings_[local_va] = RemoteRange{info, local_va, /*imported=*/true, remote_pa_handle, local_base};
   added_vas.push_back(local_va);
   HIXL_DISMISS_GUARD(pa_guard);
-  HIXL_LOGI("Imported remote fabric mem, old va:%lu, mapped va:%lu, len:%zu, handle:%p.", info.va_addr, local_va,
+  HIXL_LOGI("Imported remote fabric mem, old va:%lu, mapped va:%lu, len:%zu bytes, handle:%p.", info.va_addr, local_va,
             info.len, remote_pa_handle);
   return SUCCESS;
 }
@@ -757,7 +770,7 @@ Status UbMemMemory::Impl::RemoteMemory::Import(const std::vector<ShareHandleInfo
   HIXL_CHK_STATUS_RET(ComputeRemoteSpan(remote_share_handles, peer_base, span), "Remote span is invalid.");
   uintptr_t local_base = 0;
   HIXL_CHK_STATUS_RET(VirtualMemoryManager::GetInstance().ReserveMemory(span, local_base),
-                      "Reserve memory for remote share handles failed.");
+                      "Reserve memory for remote share handles failed, span:%zu bytes.", span);
   // Roll back only this batch on failure so previously imported mappings stay intact.
   imported_blocks_[local_base] = ImportedBlock{span, remote_share_handles.size()};
   std::vector<uintptr_t> added_vas;
@@ -767,7 +780,7 @@ Status UbMemMemory::Impl::RemoteMemory::Import(const std::vector<ShareHandleInfo
 
   for (const auto &info : remote_share_handles) {
     HIXL_CHK_STATUS_RET(ImportOneRangeLocked(info, peer_base, local_base, added_vas),
-                        "Import remote fabric mem range failed, va:%lu.", info.va_addr);
+                        "Import remote fabric mem range failed, va:%lu, len:%zu bytes.", info.va_addr, info.len);
   }
   RebuildTranslationIndexLocked();
   HIXL_DISMISS_GUARD(batch_guard);
@@ -783,8 +796,8 @@ Status UbMemMemory::Impl::RemoteMemory::BindLocalAddrs(const std::vector<ShareHa
     va_mappings_[info.va_addr] = RemoteRange{info, info.va_addr, /*imported=*/false, nullptr, 0U};
   }
   RebuildTranslationIndexLocked();
-  HIXL_LOGI("Bind local fabric mem without import, handle_count:%zu, va:%lu, len:%zu.", remote_share_handles.size(),
-            remote_share_handles.front().va_addr, remote_share_handles.front().len);
+  HIXL_LOGI("Bind local fabric mem without import, handle_count:%zu, va:%lu, len:%zu bytes.",
+            remote_share_handles.size(), remote_share_handles.front().va_addr, remote_share_handles.front().len);
   return SUCCESS;
 }
 
@@ -822,9 +835,11 @@ void UbMemMemory::Impl::RemoteMemory::ReleaseRangeLocked(RemoteRange &range) {
     return;
   }
   HIXL_LOGI("Unmap remote fabric mem:%lu.", range.local_va);
-  HIXL_CHK_ACL(aclrtUnmapMem(reinterpret_cast<void *>(range.local_va)), "Unmap remote fabric mem failed.");
+  HIXL_CHK_ACL(aclrtUnmapMem(reinterpret_cast<void *>(range.local_va)), "Unmap remote fabric mem failed, va:%lu.",
+               range.local_va);
   if (range.pa_handle != nullptr) {
-    HIXL_CHK_ACL(aclrtFreePhysical(range.pa_handle), "Free imported remote pa handle failed.");
+    HIXL_CHK_ACL(aclrtFreePhysical(range.pa_handle), "Free imported remote pa handle failed, va:%lu, pa_handle:%p.",
+                 range.local_va, range.pa_handle);
     HIXL_LOGI("Free imported remote handle:%p.", range.pa_handle);
     range.pa_handle = nullptr;
   }
@@ -838,7 +853,7 @@ void UbMemMemory::Impl::RemoteMemory::ReleaseRangeLocked(RemoteRange &range) {
     --it->second.live_ranges;
   }
   if (it->second.live_ranges == 0U) {
-    HIXL_LOGI("Release remote fabric mem block, va:%lu, len:%zu.", it->first, it->second.len);
+    HIXL_LOGI("Release remote fabric mem block, va:%lu, len:%zu bytes.", it->first, it->second.len);
     (void)VirtualMemoryManager::GetInstance().ReleaseMemory(it->first);
     imported_blocks_.erase(it);
   }

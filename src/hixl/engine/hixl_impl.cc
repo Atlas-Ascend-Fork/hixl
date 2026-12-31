@@ -95,13 +95,14 @@ Status Hixl::HixlImpl::Initialize(const std::map<AscendString, AscendString> &op
   engine_ = hixl::EngineFactory::CreateEngine(local_engine_, options, parsed_options);
   HIXL_CHECK_NOTNULL(engine_, "[HixlEngine] Created engine is null, please check your parameters! local_engine:%s",
                      local_engine_.c_str());
-  HIXL_CHK_STATUS_RET(engine_->Initialize(parsed_options), "Failed to initialize Hixl.");
+  HIXL_CHK_STATUS_RET(engine_->Initialize(parsed_options), "Failed to initialize Hixl engine, local_engine:%s",
+                      local_engine_.c_str());
   parsed_options.WipeTlsKey();
   Status ret = connect_pool_executor_.Initialize(parsed_options);
   if (ret != SUCCESS) {
     engine_->Finalize();
     engine_.reset();
-    HIXL_LOGE(ret, "Failed to initialize ConnectPoolExecutor.");
+    HIXL_LOGE(ret, "Failed to initialize ConnectPoolExecutor, local_engine:%s", local_engine_.c_str());
     return ret;
   }
   return SUCCESS;
@@ -109,7 +110,7 @@ Status Hixl::HixlImpl::Initialize(const std::map<AscendString, AscendString> &op
 
 void Hixl::HixlImpl::Finalize() {
   if (engine_ == nullptr) {
-    HIXL_LOGE(FAILED, "engine is nullptr, check engine init");
+    HIXL_LOGE(FAILED, "engine is nullptr, check engine init, local_engine:%s", local_engine_.c_str());
     return;
   }
   connect_pool_executor_.Shutdown();
@@ -121,7 +122,9 @@ Status Hixl::HixlImpl::RegisterMem(const MemDesc &mem, MemType type, MemHandle &
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
   HIXL_CHK_BOOL_RET_STATUS(reinterpret_cast<void *>(mem.addr) != nullptr, PARAM_INVALID, "mem.addr can not be null");
-  HIXL_CHK_STATUS_RET(engine_->RegisterMem(mem, type, mem_handle), "Failed to register mem");
+  HIXL_CHK_STATUS_RET(engine_->RegisterMem(mem, type, mem_handle),
+                      "Failed to register mem, type:%d, addr:0x%lx, size:%zu bytes", static_cast<int32_t>(type),
+                      mem.addr, mem.len);
   return SUCCESS;
 }
 
@@ -129,7 +132,7 @@ Status Hixl::HixlImpl::DeregisterMem(MemHandle mem_handle) {
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
   HIXL_CHK_BOOL_RET_STATUS(mem_handle != nullptr, PARAM_INVALID, "mem_handle can not be null");
-  HIXL_CHK_STATUS_RET(engine_->DeregisterMem(mem_handle), "Failed to deregister mem");
+  HIXL_CHK_STATUS_RET(engine_->DeregisterMem(mem_handle), "Failed to deregister mem, mem_handle:%p", mem_handle);
   return SUCCESS;
 }
 
@@ -141,14 +144,17 @@ Status Hixl::HixlImpl::Connect(const AscendString &remote_engine, int32_t timeou
     HIXL_LOGW("Connection to remote engine:%s is already established.", remote_engine.GetString());
     return ret;
   }
-  HIXL_CHK_STATUS_RET(ret, "Failed to connect");
+  HIXL_CHK_STATUS_RET(ret, "Failed to connect, remote_engine:%s, timeout:%d ms", remote_engine.GetString(),
+                      timeout_in_millis);
   return SUCCESS;
 }
 
 Status Hixl::HixlImpl::Disconnect(const AscendString &remote_engine, int32_t timeout_in_millis) {
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
-  HIXL_CHK_STATUS_RET(engine_->Disconnect(remote_engine, timeout_in_millis), "Failed to disconnect");
+  HIXL_CHK_STATUS_RET(engine_->Disconnect(remote_engine, timeout_in_millis),
+                      "Failed to disconnect, remote_engine:%s, timeout:%d ms", remote_engine.GetString(),
+                      timeout_in_millis);
   return SUCCESS;
 }
 
@@ -161,8 +167,8 @@ Status Hixl::HixlImpl::ConnectAsync(const AscendString &remote_engine, int32_t t
     const auto status = (ret == SUCCESS || ret == ALREADY_CONNECTED) ? AsyncConnectStatus::CONNECTED
                                                                      : AsyncConnectStatus::CONNECT_FAILED;
     connect_pool_executor_.SetStatus(remote_engine, status);
-    HIXL_LOGI("async connect to %s completed, timeout:%d ms, ret:%d, status:%d", remote_engine.GetString(),
-              timeout_in_millis, ret, status);
+    HIXL_LOGI("async connect to %s completed, timeout:%d ms, ret:%u, status:%d", remote_engine.GetString(),
+              timeout_in_millis, static_cast<uint32_t>(ret), static_cast<int32_t>(status));
   };
   return connect_pool_executor_.Submit(task, remote_engine, true);
 }
@@ -174,8 +180,8 @@ Status Hixl::HixlImpl::DisconnectAsync(const AscendString &remote_engine, int32_
     HIXL_LOGI("starting async disconnect to %s, timeout:%d ms", remote_engine.GetString(), timeout_in_millis);
     Status ret = engine_->Disconnect(remote_engine, timeout_in_millis);
     connect_pool_executor_.SetStatus(remote_engine, AsyncConnectStatus::NOT_CONNECT);
-    HIXL_LOGI("async disconnect to %s completed, timeout:%d ms, ret:%d", remote_engine.GetString(), timeout_in_millis,
-              ret);
+    HIXL_LOGI("async disconnect to %s completed, timeout:%d ms, ret:%u", remote_engine.GetString(), timeout_in_millis,
+              static_cast<uint32_t>(ret));
   };
   return connect_pool_executor_.Submit(task, remote_engine, false);
 }
@@ -187,7 +193,8 @@ Status Hixl::HixlImpl::GetAsyncConnectStatus(const AscendString &remote_engine, 
 }
 
 Status Hixl::HixlImpl::GetAsyncConnectStatus(std::map<AscendString, AsyncConnectStatus> &statuses) const {
-  HIXL_CHK_STATUS_RET(connect_pool_executor_.GetStatus(statuses), "Failed to get async connect status");
+  HIXL_CHK_STATUS_RET(connect_pool_executor_.GetStatus(statuses),
+                      "Failed to get async connect status, status_count:%zu", statuses.size());
   return SUCCESS;
 }
 
@@ -195,12 +202,18 @@ Status Hixl::HixlImpl::TransferSync(const AscendString &remote_engine, TransferO
                                     const std::vector<TransferOpDesc> &op_descs, int32_t timeout_in_millis) {
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
-  HIXL_CHK_STATUS_RET(CheckTransferOpDescs(op_descs), "Failed to check transfer op descs");
+  HIXL_CHK_STATUS_RET(CheckTransferOpDescs(op_descs),
+                      "Failed to check transfer op descs, remote_engine:%s, operation:%s, op_descs size:%zu, "
+                      "timeout:%d ms",
+                      remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(),
+                      timeout_in_millis);
   const Status sync_ret = engine_->TransferSync(remote_engine, operation, op_descs, timeout_in_millis);
   if (IsCallerTransferResult(sync_ret)) {
     return sync_ret;  // A full pool or an unsupported direction is returned to the caller.
   }
-  HIXL_CHK_STATUS_RET(sync_ret, "Failed to transfer sync.");
+  HIXL_CHK_STATUS_RET(
+      sync_ret, "Failed to transfer sync, remote_engine:%s, operation:%s, op_descs size:%zu, timeout:%d ms",
+      remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(), timeout_in_millis);
   return SUCCESS;
 }
 
@@ -209,12 +222,15 @@ Status Hixl::HixlImpl::TransferAsync(const AscendString &remote_engine, Transfer
                                      TransferReq &req) {
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized.");
-  HIXL_CHK_STATUS_RET(CheckTransferOpDescs(op_descs), "Failed to check transfer op descs.");
+  HIXL_CHK_STATUS_RET(CheckTransferOpDescs(op_descs),
+                      "Failed to check transfer op descs, remote_engine:%s, operation:%s, op_descs size:%zu",
+                      remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size());
   const Status async_ret = engine_->TransferAsync(remote_engine, operation, op_descs, optional_args, req);
   if (IsCallerTransferResult(async_ret)) {
     return async_ret;  // A full pool or an unsupported direction is returned to the caller.
   }
-  HIXL_CHK_STATUS_RET(async_ret, "Failed to transfer request async.");
+  HIXL_CHK_STATUS_RET(async_ret, "Failed to transfer request async, remote_engine:%s, operation:%s, op_descs size:%zu",
+                      remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size());
   return SUCCESS;
 }
 
@@ -224,7 +240,7 @@ Status Hixl::HixlImpl::GetTransferStatus(const TransferReq &req, TransferStatus 
   auto ret = engine_->GetTransferStatus(req, transfer_status);
   if (ret != SUCCESS) {
     status = TransferStatus::FAILED;
-    HIXL_LOGE(ret, "Failed to get transfer status, req:%p", &req);
+    HIXL_LOGE(ret, "Failed to get transfer status, req:%p, status:%d", &req, static_cast<int32_t>(transfer_status));
     return ret;
   }
   status = transfer_status;
@@ -233,7 +249,9 @@ Status Hixl::HixlImpl::GetTransferStatus(const TransferReq &req, TransferStatus 
 
 Status Hixl::HixlImpl::GetTransferStatus(const GetTransferStatusArgs &args, std::vector<TransferResult> &results) {
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
-  HIXL_CHK_STATUS_RET(engine_->GetTransferStatus(args, results), "Failed to get transfer status");
+  HIXL_CHK_STATUS_RET(engine_->GetTransferStatus(args, results),
+                      "Failed to get transfer status, max_query_count:%u, result_count:%zu", args.max_query_count,
+                      results.size());
   return SUCCESS;
 }
 
@@ -242,14 +260,15 @@ Status Hixl::HixlImpl::SendNotify(const AscendString &remote_engine, const Notif
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
   HIXL_CHK_STATUS_RET(engine_->SendNotify(remote_engine, notify, timeout_in_millis),
-                      "Failed to send notify to remote engine:%s", remote_engine.GetString());
+                      "Failed to send notify to remote engine:%s, notify name:%s, timeout:%u ms",
+                      remote_engine.GetString(), notify.name.GetString(), static_cast<uint32_t>(timeout_in_millis));
   return SUCCESS;
 }
 
 Status Hixl::HixlImpl::GetNotifies(std::vector<NotifyDesc> &notifies) {
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
-  HIXL_CHK_STATUS_RET(engine_->GetNotifies(notifies), "Failed to get notifies");
+  HIXL_CHK_STATUS_RET(engine_->GetNotifies(notifies), "Failed to get notifies, local_engine:%s", local_engine_.c_str());
   return SUCCESS;
 }
 
@@ -259,7 +278,8 @@ Status Hixl::HixlImpl::ExportLocalMD(AscendString &md, const std::vector<MemHand
   HIXL_CHK_BOOL_RET_STATUS(engine_ != nullptr, FAILED, "engine is nullptr, check engine init");
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
   std::string md_str;
-  HIXL_CHK_STATUS_RET(engine_->ExportLocalMD(md_str, handles), "Failed to export local MD");
+  HIXL_CHK_STATUS_RET(engine_->ExportLocalMD(md_str, handles),
+                      "Failed to export local MD, local_engine:%s, handles:%zu", local_engine_.c_str(), handles.size());
   md = AscendString(md_str.c_str());
   return SUCCESS;
 }
@@ -271,7 +291,9 @@ Status Hixl::HixlImpl::ImportRemoteMD(const AscendString &md, AscendString &remo
   HIXL_CHK_BOOL_RET_STATUS(engine_->IsInitialized(), FAILED, "Hixl is not initialized");
   HIXL_CHK_BOOL_RET_STATUS(md.GetString() != nullptr, PARAM_INVALID, "md is empty, check input.");
   std::string remote_str;
-  HIXL_CHK_STATUS_RET(engine_->ImportRemoteMD(md.GetString(), remote_str), "Failed to import remote MD");
+  HIXL_CHK_STATUS_RET(engine_->ImportRemoteMD(md.GetString(), remote_str),
+                      "Failed to import remote MD, local_engine:%s, md_size:%zu bytes", local_engine_.c_str(),
+                      md.GetLength());
   remote_engine = AscendString(remote_str.c_str());
   return SUCCESS;
 }
@@ -312,7 +334,7 @@ Status Hixl::RegisterMem(const MemDesc &mem, MemType type, MemHandle &mem_handle
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
   HIXL_CHK_STATUS_RET(impl_->RegisterMem(mem, type, mem_handle),
                       "Failed to register mem, "
-                      "type:%d, addr:%p, size:%zu",
+                      "type:%d, addr:%p, size:%zu bytes",
                       static_cast<int32_t>(type), reinterpret_cast<void *>(mem.addr), mem.len);
   HIXL_LOGI("RegisterMem success, type:%d, addr:%p, size:%zu bytes, handle:%p", static_cast<int32_t>(type),
             reinterpret_cast<void *>(mem.addr), mem.len, mem_handle);
@@ -330,7 +352,8 @@ Status Hixl::DeregisterMem(MemHandle mem_handle) {
 Status Hixl::Connect(const AscendString &remote_engine, int32_t timeout_in_millis) {
   HIXL_LOGI("Connect start, remote engine:%s, timeout:%d ms", remote_engine.GetString(), timeout_in_millis);
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
-  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must > 0", timeout_in_millis);
+  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must be greater than 0",
+                           timeout_in_millis);
   const Status ret = impl_->Connect(remote_engine, timeout_in_millis);
   if (ret == ALREADY_CONNECTED) {
     return ret;
@@ -344,7 +367,8 @@ Status Hixl::Connect(const AscendString &remote_engine, int32_t timeout_in_milli
 Status Hixl::Disconnect(const AscendString &remote_engine, int32_t timeout_in_millis) {
   HIXL_LOGI("Disconnect start, remote engine:%s, timeout:%d ms", remote_engine.GetString(), timeout_in_millis);
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
-  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must > 0", timeout_in_millis);
+  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must be greater than 0",
+                           timeout_in_millis);
   HIXL_CHK_STATUS_RET(impl_->Disconnect(remote_engine, timeout_in_millis),
                       "Failed to disconnect, remote engine:%s, timeout:%d ms", remote_engine.GetString(),
                       timeout_in_millis);
@@ -355,7 +379,8 @@ Status Hixl::Disconnect(const AscendString &remote_engine, int32_t timeout_in_mi
 Status Hixl::ConnectAsync(const AscendString &remote_engine, int32_t timeout_in_millis) {
   HIXL_LOGI("ConnectAsync start, remote engine:%s, timeout:%d ms", remote_engine.GetString(), timeout_in_millis);
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
-  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must > 0", timeout_in_millis);
+  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must be greater than 0",
+                           timeout_in_millis);
   const auto ret = impl_->ConnectAsync(remote_engine, timeout_in_millis);
   if (ret == RESOURCE_EXHAUSTED) {
     HIXL_LOGW("Failed to connect async, remote engine:%s, timeout:%d ms", remote_engine.GetString(), timeout_in_millis);
@@ -370,7 +395,8 @@ Status Hixl::ConnectAsync(const AscendString &remote_engine, int32_t timeout_in_
 Status Hixl::DisconnectAsync(const AscendString &remote_engine, int32_t timeout_in_millis) {
   HIXL_LOGI("DisconnectAsync start, remote engine:%s, timeout:%d ms", remote_engine.GetString(), timeout_in_millis);
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
-  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must > 0", timeout_in_millis);
+  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must be greater than 0",
+                           timeout_in_millis);
   const auto ret = impl_->DisconnectAsync(remote_engine, timeout_in_millis);
   if (ret == RESOURCE_EXHAUSTED) {
     HIXL_LOGW("Failed to disconnect async, remote engine:%s, timeout:%d ms", remote_engine.GetString(),
@@ -388,7 +414,8 @@ Status Hixl::GetAsyncConnectStatus(const AscendString &remote_engine, AsyncConne
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
   HIXL_CHK_STATUS_RET(impl_->GetAsyncConnectStatus(remote_engine, status),
                       "Failed to get async connect status, remote engine:%s", remote_engine.GetString());
-  HIXL_LOGI("GetConnectAsyncStatus success, remote engine:%s status:%d", remote_engine.GetString(), status);
+  HIXL_LOGI("GetConnectAsyncStatus success, remote engine:%s, status:%d", remote_engine.GetString(),
+            static_cast<int32_t>(status));
   return SUCCESS;
 }
 
@@ -405,7 +432,8 @@ Status Hixl::TransferSync(const AscendString &remote_engine, TransferOp operatio
   HIXL_LOGI("TransferSync start, remote_engine:%s, operation:%s, op_descs size:%zu, timeout:%d ms",
             remote_engine.GetString(), TransferOpToString(operation).c_str(), op_descs.size(), timeout_in_millis);
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
-  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must > 0", timeout_in_millis);
+  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must be greater than 0",
+                           timeout_in_millis);
   const Status sync_ret = impl_->TransferSync(remote_engine, operation, op_descs, timeout_in_millis);
   if (IsCallerTransferResult(sync_ret)) {
     return sync_ret;  // A full pool or an unsupported direction is returned to the caller.
@@ -421,7 +449,7 @@ Status Hixl::TransferSync(const AscendString &remote_engine, TransferOp operatio
 Status Hixl::TransferAsync(const AscendString &remote_engine, TransferOp operation,
                            const std::vector<TransferOpDesc> &op_descs, const TransferArgs &optional_args,
                            TransferReq &req) {
-  HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "HixlImpl is nullptr, check Hixl init.");
+  HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init.");
   const Status async_ret = impl_->TransferAsync(remote_engine, operation, op_descs, optional_args, req);
   if (IsCallerTransferResult(async_ret)) {
     return async_ret;  // A full pool or an unsupported direction is returned to the caller.
@@ -434,32 +462,36 @@ Status Hixl::TransferAsync(const AscendString &remote_engine, TransferOp operati
 }
 
 Status Hixl::GetTransferStatus(const TransferReq &req, TransferStatus &status) {
-  HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "Impl is nullptr, check Hixl init.");
-  HIXL_CHK_BOOL_RET_STATUS(req != nullptr, FAILED, "Req is nullptr, check req.");
+  HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init.");
+  HIXL_CHK_BOOL_RET_STATUS(req != nullptr, FAILED, "req is nullptr, check req.");
   HIXL_CHK_STATUS_RET(impl_->GetTransferStatus(req, status), "Failed to get transfer status, req:%p.", req);
   return SUCCESS;
 }
 
 Status Hixl::GetTransferStatus(const GetTransferStatusArgs &args, std::vector<TransferResult> &results) {
-  HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "Impl is nullptr, check Hixl init.");
-  HIXL_CHK_STATUS_RET(impl_->GetTransferStatus(args, results), "Failed to get transfer status");
+  HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init.");
+  HIXL_CHK_STATUS_RET(impl_->GetTransferStatus(args, results),
+                      "Failed to get transfer status, max_query_count:%u, result_count:%zu", args.max_query_count,
+                      results.size());
   return SUCCESS;
 }
 
 Status Hixl::SendNotify(const AscendString &remote_engine, const NotifyDesc &notify, int32_t timeout_in_millis) {
-  HIXL_LOGI("SendNotify start, remote engine:%s, notify name:%s", remote_engine.GetString(), notify.name.GetString());
+  HIXL_LOGI("SendNotify start, remote engine:%s, notify name:%s, timeout:%d ms", remote_engine.GetString(),
+            notify.name.GetString(), timeout_in_millis);
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
   constexpr uint32_t kMaxNotifyLength = 1024U;
   HIXL_CHK_BOOL_RET_STATUS(notify.name.GetLength() <= kMaxNotifyLength, PARAM_INVALID,
                            "notify.name length exceeds max limit: %u, current: %zu", kMaxNotifyLength,
                            notify.name.GetLength());
-  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must > 0", timeout_in_millis);
+  HIXL_CHK_BOOL_RET_STATUS(timeout_in_millis > 0, PARAM_INVALID, "timeout_in_millis:%d must be greater than 0",
+                           timeout_in_millis);
   HIXL_CHK_BOOL_RET_STATUS(notify.notify_msg.GetLength() <= kMaxNotifyLength, PARAM_INVALID,
                            "notify.notify_msg length exceeds max limit: %u, current: %zu", kMaxNotifyLength,
                            notify.notify_msg.GetLength());
   HIXL_CHK_STATUS_RET(impl_->SendNotify(remote_engine, notify, timeout_in_millis),
-                      "Failed to send notify, remote engine:%s, notify name:%s", remote_engine.GetString(),
-                      notify.name.GetString());
+                      "Failed to send notify, remote engine:%s, notify name:%s, timeout:%d ms",
+                      remote_engine.GetString(), notify.name.GetString(), timeout_in_millis);
   HIXL_LOGI("SendNotify success, remote engine:%s, notify name:%s", remote_engine.GetString(), notify.name.GetString());
   return SUCCESS;
 }
@@ -490,7 +522,8 @@ Status Hixl::GetCapability(FeatureType feature_type, int32_t &value) {
 Status Hixl::ExportLocalMD(AscendString &md, const std::vector<MemHandle> &handles, const ExportArgs &export_args) {
   HIXL_LOGI("ExportLocalMD start");
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
-  HIXL_CHK_STATUS_RET(impl_->ExportLocalMD(md, handles, export_args), "Failed to export local MD");
+  HIXL_CHK_STATUS_RET(impl_->ExportLocalMD(md, handles, export_args), "Failed to export local MD, handles:%zu",
+                      handles.size());
   HIXL_LOGI("ExportLocalMD success");
   return SUCCESS;
 }
@@ -498,7 +531,8 @@ Status Hixl::ExportLocalMD(AscendString &md, const std::vector<MemHandle> &handl
 Status Hixl::ImportRemoteMD(const AscendString &md, AscendString &remote_engine, const ImportArgs &import_args) {
   HIXL_LOGI("ImportRemoteMD start");
   HIXL_CHK_BOOL_RET_STATUS(impl_ != nullptr, FAILED, "impl is nullptr, check Hixl init");
-  HIXL_CHK_STATUS_RET(impl_->ImportRemoteMD(md, remote_engine, import_args), "Failed to import remote MD");
+  HIXL_CHK_STATUS_RET(impl_->ImportRemoteMD(md, remote_engine, import_args),
+                      "Failed to import remote MD, md_size:%zu bytes", md.GetLength());
   HIXL_LOGI("ImportRemoteMD success, remote engine:%s, md_size:%zu bytes", remote_engine.GetString(), md.GetLength());
   return SUCCESS;
 }

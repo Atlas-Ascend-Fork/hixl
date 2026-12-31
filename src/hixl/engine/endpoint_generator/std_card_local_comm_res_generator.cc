@@ -101,7 +101,9 @@ static Status FillStdCardIdentity(int32_t phy_id, LocalCommRes &local_comm_res) 
 
 Status GenerateStdCardLocalCommRes(int32_t phy_dev_id, uint32_t mainboard_id, LocalCommRes &local_comm_res) {
   HIXL_CHK_BOOL_RET_STATUS(IsStdCardMainboard(mainboard_id), PARAM_INVALID,
-                           "[GenerateStdCardLocalCommRes] mainboard_id=0x%x is not a standard card", mainboard_id);
+                           "[GenerateStdCardLocalCommRes] mainboard_id=0x%x is not a standard card, valid "
+                           "mainboard_id:0x%x/0x%x/0x%x",
+                           mainboard_id, kMainboardIdCardNoMesh, kMainboardIdCard2pMesh, kMainboardIdCard4pMesh);
   local_comm_res = LocalCommRes{};
   local_comm_res.version = "1.3";
   local_comm_res.std_card_template = true;

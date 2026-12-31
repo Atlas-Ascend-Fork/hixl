@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cinttypes>
 #include <securec.h>
 #include "cs/hixl_cs_server.h"
 #include "common/hixl_checker.h"
@@ -21,13 +22,15 @@ constexpr size_t kMaxBodySizeInBytes = 4U * 1024U * 1024U;  // 消息体的最�
 
 Status MsgReceiver::RecvHeader() {
   const CtrlMsgHeader *header = reinterpret_cast<const CtrlMsgHeader *>(recv_buffer_.data());
-  HIXL_CHK_BOOL_RET_STATUS(header->magic == kMagicNumber, PARAM_INVALID, "Invalid magic number:%u received.",
-                           header->magic);
+  HIXL_CHK_BOOL_RET_STATUS(header->magic == kMagicNumber, PARAM_INVALID,
+                           "Invalid magic number received, expect:0x%X, actual:0x%X", kMagicNumber, header->magic);
   HIXL_CHK_BOOL_RET_STATUS(header->body_size >= sizeof(CtrlMsgType), PARAM_INVALID,
-                           "Invalid body size:%lu received, must >= %zu.", header->body_size, sizeof(CtrlMsgType));
+                           "Invalid body size:%" PRIu64 " bytes received, must be >= %zu bytes.", header->body_size,
+                           sizeof(CtrlMsgType));
   expected_size_ = header->body_size;
   HIXL_CHK_BOOL_RET_STATUS(expected_size_ <= kMaxBodySizeInBytes, PARAM_INVALID,
-                           "Invalid body size:%zu received, must <= %zu.", expected_size_, kMaxBodySizeInBytes);
+                           "Invalid body size:%zu bytes received, must be <= %zu bytes.", expected_size_,
+                           kMaxBodySizeInBytes);
   recv_state_ = RecvState::WAITING_FOR_BODY;
   if (received_size_ > sizeof(CtrlMsgHeader)) {
     const size_t remaining = received_size_ - sizeof(CtrlMsgHeader);
@@ -35,8 +38,8 @@ Status MsgReceiver::RecvHeader() {
     auto ret = memmove_s(recv_buffer_.data(), buffer_size, recv_buffer_.data() + sizeof(CtrlMsgHeader), remaining);
     HIXL_CHK_BOOL_RET_STATUS(ret == EOK, FAILED,
                              "Call api:memmove_s failed, ret:%d, dst_addr:%p, dst_max:%zu, src_addr:%p, count:%zu",
-                             static_cast<int32_t>(ret), recv_buffer_.data(), buffer_size,
-                             recv_buffer_.data() + sizeof(CtrlMsgHeader), remaining);
+                             static_cast<int32_t>(ret), static_cast<void *>(recv_buffer_.data()), buffer_size,
+                             static_cast<void *>(recv_buffer_.data() + sizeof(CtrlMsgHeader)), remaining);
     received_size_ = remaining;
   } else {
     received_size_ = 0U;
@@ -53,7 +56,7 @@ Status MsgReceiver::CheckRecv(ssize_t recv_size) const {
     return SUCCESS;
   }
   if (recv_size == 0) {
-    HIXL_LOGI("Peer closed connection, fd:%d.", connection_->Fd());
+    HIXL_LOGW("Peer closed connection, fd:%d", connection_->Fd());
     return FAILED;
   }
   return SUCCESS;
@@ -66,17 +69,24 @@ Status MsgReceiver::IRecv(std::vector<CtrlMsgPtr> &msgs) {
   auto buffer = recv_buffer_.data() + received_size_;
   auto buffer_size = recv_buffer_.size() - received_size_;
   ssize_t n = 0;
-  HIXL_CHK_STATUS_RET(connection_->Recv(buffer, buffer_size, n), "Failed to receive control message");
+  HIXL_CHK_STATUS_RET(connection_->Recv(buffer, buffer_size, n),
+                      "Failed to receive control message, fd:%d, buffer_size:%zu bytes", connection_->Fd(),
+                      buffer_size);
   if (n <= 0) {
     return CheckRecv(n);
   }
   received_size_ += static_cast<size_t>(n);
+  return ParseBufferedMsgs(msgs);
+}
+
+Status MsgReceiver::ParseBufferedMsgs(std::vector<CtrlMsgPtr> &msgs) {
   while (true) {
     if (recv_state_ == RecvState::WAITING_FOR_HEADER) {
       if (received_size_ < sizeof(CtrlMsgHeader)) {
         break;
       }
-      HIXL_CHK_STATUS_RET(RecvHeader(), "Failed to recv header");
+      HIXL_CHK_STATUS_RET(RecvHeader(), "Failed to recv header, fd:%d, received_size:%zu bytes", connection_->Fd(),
+                          received_size_);
     }
     if (recv_state_ == RecvState::WAITING_FOR_BODY) {
       if (received_size_ < expected_size_) {
@@ -87,16 +97,16 @@ Status MsgReceiver::IRecv(std::vector<CtrlMsgPtr> &msgs) {
       ctrl_msg->msg_type = *reinterpret_cast<CtrlMsgType *>(recv_buffer_.data());
       ctrl_msg->msg = std::string(recv_buffer_.data() + sizeof(CtrlMsgType), expected_size_ - sizeof(CtrlMsgType));
       msgs.emplace_back(ctrl_msg);
-      HIXL_LOGI("[HixlServer] recv ctrl msg, msg type:%d, msg body size:%zu", static_cast<int32_t>(ctrl_msg->msg_type),
-                ctrl_msg->msg.size());
+      HIXL_LOGD("[HixlServer] recv ctrl msg, msg type:%d, msg body size:%zu bytes",
+                static_cast<int32_t>(ctrl_msg->msg_type), ctrl_msg->msg.size());
       if (received_size_ > expected_size_) {
         const size_t remaining = received_size_ - expected_size_;
         const size_t buffer_size = recv_buffer_.size();
         auto ret = memmove_s(recv_buffer_.data(), buffer_size, recv_buffer_.data() + expected_size_, remaining);
         HIXL_CHK_BOOL_RET_STATUS(ret == EOK, FAILED,
                                  "Call api:memmove_s failed, ret:%d, dst_addr:%p, dst_max:%zu, src_addr:%p, count:%zu",
-                                 static_cast<int32_t>(ret), recv_buffer_.data(), buffer_size,
-                                 recv_buffer_.data() + expected_size_, remaining);
+                                 static_cast<int32_t>(ret), static_cast<void *>(recv_buffer_.data()), buffer_size,
+                                 static_cast<void *>(recv_buffer_.data() + expected_size_), remaining);
         received_size_ = remaining;
         recv_state_ = RecvState::WAITING_FOR_HEADER;
       } else {

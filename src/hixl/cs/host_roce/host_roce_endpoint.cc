@@ -134,7 +134,10 @@ HcclResult HostRoceResult(Status status) {
 HcclResult HostRoceEndpoint::EndpointCreate(EndpointHandle &handle) {
   const auto &ep = GetEndpoint();
   if (!IsHostRoce(ep) || (ep.commAddr.type != COMM_ADDR_TYPE_IP_V4 && ep.commAddr.type != COMM_ADDR_TYPE_IP_V6)) {
-    HIXL_LOGE(PARAM_INVALID, "[HostRoce] Endpoint requires a Host RoCE IPv4/IPv6 address");
+    HIXL_LOGE(PARAM_INVALID,
+              "[HostRoce] Endpoint requires a Host RoCE IPv4/IPv6 address, protocol=%d, loc_type=%d, addr_type=%d",
+              static_cast<int32_t>(ep.protocol), static_cast<int32_t>(ep.loc.locType),
+              static_cast<int32_t>(ep.commAddr.type));
     return HCCL_E_PARA;
   }
   std::string ip;
@@ -186,8 +189,8 @@ Status HostRoceEndpoint::ResolveDeviceMemory(const CommMem &mem, uint32_t &memor
                      "[HostRoce] aclrtGetDevice failed after aclrtPointerGetAttributes failure, size=%" PRIu64 " bytes",
                      mem.size);
     HIXL_CHK_BOOL_RET_STATUS(current_device >= 0, PARAM_INVALID,
-                             "[HostRoce] Invalid current device ID=%d, size=%" PRIu64 " bytes", current_device,
-                             mem.size);
+                             "[HostRoce] Invalid current device ID=%d, expected>=0, size=%" PRIu64 " bytes",
+                             current_device, mem.size);
     HIXL_EVENT("[HostRoce] aclrtPointerGetAttributes failed, ret=%d, size=%" PRIu64
                " bytes; falling back to current device ID=%d for declared device memory",
                static_cast<int32_t>(attr_ret), mem.size, current_device);
@@ -197,14 +200,20 @@ Status HostRoceEndpoint::ResolveDeviceMemory(const CommMem &mem, uint32_t &memor
 }
 Status HostRoceEndpoint::Register(const CommMem &mem, MemHandle &handle) {
   const auto address = reinterpret_cast<uint64_t>(mem.addr);
-  HIXL_CHK_BOOL_RET_STATUS(
-      device_ != nullptr && address != 0 && mem.size != 0 && HostRoceContains(address, mem.size, address, mem.size) &&
-          (mem.type == COMM_MEM_TYPE_HOST || mem.type == COMM_MEM_TYPE_DEVICE),
-      PARAM_INVALID, "[HostRoce] Invalid registration range/type, size=%" PRIu64 " bytes", mem.size);
+  HIXL_CHK_BOOL_RET_STATUS(device_ != nullptr && address != 0 && mem.size != 0 &&
+                               HostRoceContains(address, mem.size, address, mem.size) &&
+                               (mem.type == COMM_MEM_TYPE_HOST || mem.type == COMM_MEM_TYPE_DEVICE),
+                           PARAM_INVALID,
+                           "[HostRoce] Invalid registration range/type, address=0x%" PRIx64 ", size=%" PRIu64
+                           " bytes, type=%d, device_exists=%d, expected host/device memory within address space",
+                           address, mem.size, static_cast<int32_t>(mem.type), static_cast<int>(device_ != nullptr));
   const uint64_t id = NextRegistrationId();
-  HIXL_CHK_BOOL_RET_STATUS(id != 0U, RESOURCE_EXHAUSTED, "[HostRoce] Registration identifier exhausted");
+  HIXL_CHK_BOOL_RET_STATUS(id != 0U, RESOURCE_EXHAUSTED, "[HostRoce] Registration identifier exhausted, max=%" PRIu64,
+                           UINT64_MAX);
   uint32_t memory_device = UINT32_MAX;
-  HIXL_CHK_STATUS_RET(ResolveDeviceMemory(mem, memory_device));
+  HIXL_CHK_STATUS_RET(ResolveDeviceMemory(mem, memory_device),
+                      "[HostRoce] Resolve device memory failed, address=0x%" PRIx64 ", size=%" PRIu64 " bytes", address,
+                      mem.size);
   const bool is_device_memory =
       mem.type == COMM_MEM_TYPE_DEVICE && (!device_->resolve_device_memory || memory_device != UINT32_MAX);
   const CommMemType effective_type = is_device_memory ? COMM_MEM_TYPE_DEVICE : COMM_MEM_TYPE_HOST;
@@ -219,7 +228,10 @@ Status HostRoceEndpoint::Register(const CommMem &mem, MemHandle &handle) {
       local->mr = cached_it->second.lock();
     }
     if (local->mr == nullptr) {
-      HIXL_CHK_STATUS_RET(verbs_->Register(device_, address, mem.size, is_device_memory, memory_device, local->mr));
+      HIXL_CHK_STATUS_RET(verbs_->Register(device_, address, mem.size, is_device_memory, memory_device, local->mr),
+                          "[HostRoce] Register memory failed, address=0x%" PRIx64 ", size=%" PRIu64
+                          " bytes, device_memory=%d, memory_device=%u",
+                          address, mem.size, static_cast<int>(is_device_memory), memory_device);
       device_->registrations[key] = local->mr;
     }
   }
@@ -245,7 +257,9 @@ HcclResult HostRoceEndpoint::MemUnreg(HcommMemHandle handle) {
     return HCCL_E_PARA;
   }
   if (it->second.use_count() != 1) {
-    HIXL_LOGE(RESOURCE_EXHAUSTED, "[HostRoce] MR is referenced by an outstanding transfer");
+    HIXL_LOGE(RESOURCE_EXHAUSTED,
+              "[HostRoce] MR is referenced by an outstanding transfer, handle=%p, use_count=%ld, expected=1", handle,
+              it->second.use_count());
     return HCCL_E_AGAIN;
   }
   std::lock_guard<std::mutex> registration_lock(device_->memory_mutex);
@@ -375,7 +389,8 @@ Status HostRoceEndpoint::FindLocal(uint64_t address, uint64_t size,
       return SUCCESS;
     }
   }
-  HIXL_LOGE(PARAM_INVALID, "[HostRoce] Local range is not registered, size=%" PRIu64 " bytes", size);
+  HIXL_LOGE(PARAM_INVALID, "[HostRoce] Local range is not registered, address=0x%" PRIx64 ", size=%" PRIu64 " bytes",
+            address, size);
   return PARAM_INVALID;
 }
 Status HostRoceEndpoint::FindRemote(uint64_t address, uint64_t size, HostRoceMemDesc &memory) const {
@@ -388,12 +403,17 @@ Status HostRoceEndpoint::FindRemote(uint64_t address, uint64_t size, HostRoceMem
       return SUCCESS;
     }
   }
-  HIXL_LOGE(PARAM_INVALID, "[HostRoce] Remote range is not imported, size=%" PRIu64 " bytes", size);
+  HIXL_LOGE(PARAM_INVALID, "[HostRoce] Remote range is not imported, address=0x%" PRIx64 ", size=%" PRIu64 " bytes",
+            address, size);
   return PARAM_INVALID;
 }
 Status HostRoceEndpoint::ValidatePeerEndpoint(const EndpointDesc &remote_endpoint) const {
   HIXL_CHK_BOOL_RET_STATUS(IsHostRoce(remote_endpoint), UNSUPPORTED,
-                           "[HostRoce] Both native endpoints must use roce:host");
+                           "[HostRoce] Both native endpoints must use roce:host, protocol=%d, loc_type=%d, "
+                           "expected protocol=%d, loc_type=%d",
+                           static_cast<int32_t>(remote_endpoint.protocol),
+                           static_cast<int32_t>(remote_endpoint.loc.locType), static_cast<int32_t>(COMM_PROTOCOL_ROCE),
+                           static_cast<int32_t>(ENDPOINT_LOC_TYPE_HOST));
   return SUCCESS;
 }
 HostRoceEndpoint::HostRoceEndpoint(const EndpointDesc &endpoint)
@@ -407,7 +427,7 @@ HostRoceEndpoint::~HostRoceEndpoint() {
   try {
     (void)Finalize();
   } catch (const std::exception &e) {
-    HIXL_LOGE(FAILED, "[HostRoce] Endpoint Finalize caught exception:%s", e.what());
+    HIXL_LOGE(FAILED, "[HostRoce] Endpoint Finalize caught exception: %s", e.what());
   }
 }
 }  // namespace hixl

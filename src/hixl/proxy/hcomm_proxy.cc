@@ -74,137 +74,135 @@ namespace hixl {
 HcclResult HcommProxy::MemReg(EndpointHandle endpoint_handle, const char *mem_tag, const CommMem *mem,
                               HcommMemHandle *mem_handle) {
   HIXL_CHK_BOOL_RET_STATUS(HcommMemReg != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommMemReg is null, maybe unsupported.");
+                           "Function HcommMemReg symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommMemReg(endpoint_handle, mem_tag, mem, mem_handle));
 }
 
 HcclResult HcommProxy::MemUnreg(EndpointHandle endpoint_handle, void *mem_handle) {
   HIXL_CHK_BOOL_RET_STATUS(HcommMemUnreg != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommMemUnreg is null, maybe unsupported.");
+                           "Function HcommMemUnreg symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommMemUnreg(endpoint_handle, mem_handle));
 }
 
 HcclResult HcommProxy::MemExport(EndpointHandle endpoint_handle, void *mem_handle, void **mem_desc,
                                  uint32_t *mem_desc_len) {
   HIXL_CHK_BOOL_RET_STATUS(HcommMemExport != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommMemExport is null, maybe unsupported.");
+                           "Function HcommMemExport symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommMemExport(endpoint_handle, mem_handle, mem_desc, mem_desc_len));
 }
 
 HcclResult HcommProxy::EndpointCreate(const EndpointDesc *endpoint, EndpointHandle *endpoint_handle) {
   HIXL_CHK_BOOL_RET_STATUS(HcommEndpointCreate != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommEndpointCreate is null, maybe unsupported.");
+                           "Function HcommEndpointCreate symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommEndpointCreate(endpoint, endpoint_handle));
 }
 
 HcclResult HcommProxy::EndpointDestroy(EndpointHandle endpoint_handle) {
   HIXL_CHK_BOOL_RET_STATUS(HcommEndpointDestroy != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommEndpointDestroy is null, maybe unsupported.");
+                           "Function HcommEndpointDestroy symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommEndpointDestroy(endpoint_handle));
 }
 
 HcclResult HcommProxy::EndpointGetListenPort(EndpointHandle endpoint_handle, uint32_t *port) {
-  if (HcommEndpointGetListenPort == nullptr) {
-    HIXL_LOGI("function HcommEndpointGetListenPort is null, maybe unsupported.");
-    return HCCL_E_NOT_SUPPORT;
-  }
+  HIXL_CHK_BOOL_RET_STATUS(HcommEndpointGetListenPort != nullptr, HCCL_E_NOT_SUPPORT,
+                           "Function HcommEndpointGetListenPort symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommEndpointGetListenPort(endpoint_handle, port));
 }
 
 HcclResult HcommProxy::MemImport(EndpointHandle endpoint_handle, const void *mem_desc, uint32_t desc_len,
                                  CommMem *out_mem) {
   HIXL_CHK_BOOL_RET_STATUS(HcommMemImport != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommMemImport is null, maybe unsupported.");
+                           "Function HcommMemImport symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommMemImport(endpoint_handle, mem_desc, desc_len, out_mem));
 }
 
 HcclResult HcommProxy::MemUnimport(EndpointHandle endpoint_handle, const void *mem_desc, uint32_t desc_len) {
   HIXL_CHK_BOOL_RET_STATUS(HcommMemUnimport != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommMemUnimport is null, maybe unsupported.");
+                           "Function HcommMemUnimport symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommMemUnimport(endpoint_handle, mem_desc, desc_len));
 }
 
 HcclResult HcommProxy::ChannelCreate(EndpointHandle endpoint_handle, CommEngine engine, HcommChannelDesc *channel_descs,
                                      uint32_t channel_num, ChannelHandle *channels) {
   HIXL_CHK_BOOL_RET_STATUS(HcommChannelCreate != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommChannelCreate is null, maybe unsupported.");
+                           "Function HcommChannelCreate symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommChannelCreate(endpoint_handle, engine, channel_descs, channel_num, channels));
 }
 
 HcclResult HcommProxy::ChannelDestroy(const ChannelHandle *channels, uint32_t channel_num) {
   HIXL_CHK_BOOL_RET_STATUS(HcommChannelDestroy != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommChannelDestroy is null, maybe unsupported.");
+                           "Function HcommChannelDestroy symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommChannelDestroy(channels, channel_num));
 }
 
 HcclResult HcommProxy::ChannelGetStatus(const ChannelHandle *channel_list, uint32_t list_num, int32_t *status_list) {
   HIXL_CHK_BOOL_RET_STATUS(HcommChannelGetStatus != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommChannelGetStatus is null, maybe unsupported.");
+                           "Function HcommChannelGetStatus symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommChannelGetStatus(channel_list, list_num, status_list));
 }
 
 int32_t HcommProxy::WriteNbiOnThread(ThreadHandle thread, ChannelHandle channel, void *dst, const void *src,
                                      uint64_t len) {
   HIXL_CHK_BOOL_RET_STATUS(HcommWriteNbiOnThread != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommWriteNbiOnThread is null, maybe unsupported.");
+                           "Function HcommWriteNbiOnThread symbol is null, operation is unsupported.");
   return HcommWriteNbiOnThread(thread, channel, dst, src, len);
 }
 
 int32_t HcommProxy::ReadNbiOnThread(ThreadHandle thread, ChannelHandle channel, void *dst, const void *src,
                                     uint64_t len) {
   HIXL_CHK_BOOL_RET_STATUS(HcommReadNbiOnThread != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommReadNbiOnThread is null, maybe unsupported.");
+                           "Function HcommReadNbiOnThread symbol is null, operation is unsupported.");
   return HcommReadNbiOnThread(thread, channel, dst, src, len);
 }
 
 HcclResult HcommProxy::ThreadAlloc(CommEngine engine, uint32_t thread_num, const uint32_t *notify_num_per_thread,
                                    ThreadHandle *threads) {
   HIXL_CHK_BOOL_RET_STATUS(HcommThreadAlloc != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommThreadAlloc is null, maybe unsupported.");
+                           "Function HcommThreadAlloc symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommThreadAlloc(engine, thread_num, notify_num_per_thread, threads));
 }
 
 HcclResult HcommProxy::ThreadFree(const ThreadHandle *threads, uint32_t thread_num) {
   HIXL_CHK_BOOL_RET_STATUS(HcommThreadFree != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommThreadFree is null, maybe unsupported.");
+                           "Function HcommThreadFree symbol is null, operation is unsupported.");
   return static_cast<HcclResult>(HcommThreadFree(threads, thread_num));
 }
 
 int32_t HcommProxy::BatchModeStart(const char *batch_tag) {
   HIXL_CHK_BOOL_RET_STATUS(HcommBatchModeStart != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommBatchModeStart is null, maybe unsupported.");
+                           "Function HcommBatchModeStart symbol is null, operation is unsupported.");
   return HcommBatchModeStart(batch_tag);
 }
 
 int32_t HcommProxy::BatchModeEnd(const char *batch_tag) {
   HIXL_CHK_BOOL_RET_STATUS(HcommBatchModeEnd != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommBatchModeEnd is null, maybe unsupported.");
+                           "Function HcommBatchModeEnd symbol is null, operation is unsupported.");
   return HcommBatchModeEnd(batch_tag);
 }
 
 int32_t HcommProxy::ReadOnThread(ThreadHandle thread, ChannelHandle channel, void *dst, const void *src, uint64_t len) {
   HIXL_CHK_BOOL_RET_STATUS(HcommReadOnThread != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommReadOnThread is null, maybe unsupported.");
+                           "Function HcommReadOnThread symbol is null, operation is unsupported.");
   return HcommReadOnThread(thread, channel, dst, src, len);
 }
 
 int32_t HcommProxy::WriteOnThread(ThreadHandle thread, ChannelHandle channel, void *dst, const void *src,
                                   uint64_t len) {
   HIXL_CHK_BOOL_RET_STATUS(HcommWriteOnThread != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommWriteOnThread is null, maybe unsupported.");
+                           "Function HcommWriteOnThread symbol is null, operation is unsupported.");
   return HcommWriteOnThread(thread, channel, dst, src, len);
 }
 
 int32_t HcommProxy::ChannelFenceOnThread(ThreadHandle thread, ChannelHandle channel) {
   HIXL_CHK_BOOL_RET_STATUS(HcommChannelFenceOnThread != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommChannelFenceOnThread is null, maybe unsupported.");
+                           "Function HcommChannelFenceOnThread symbol is null, operation is unsupported.");
   return HcommChannelFenceOnThread(thread, channel);
 }
 
 int32_t HcommProxy::BatchTransferOnThread(ThreadHandle thread, ChannelHandle channel,
                                           const HcommBatchTransferDesc *transfer_descs, uint32_t transfer_desc_num) {
   if (HcommBatchTransferOnThread == nullptr) {
-    HIXL_LOGI("function HcommBatchTransferOnThread is null, maybe unsupported.");
+    HIXL_LOGI("Function HcommBatchTransferOnThread symbol is null, operation is unsupported.");
     return HCCL_E_NOT_SUPPORT;
   }
   return HcommBatchTransferOnThread(thread, channel, transfer_descs, transfer_desc_num);
@@ -212,13 +210,13 @@ int32_t HcommProxy::BatchTransferOnThread(ThreadHandle thread, ChannelHandle cha
 
 int32_t HcommProxy::aclrtNotifyRecordOnThread(ThreadHandle thread, int32_t notify_id) {
   HIXL_CHK_BOOL_RET_STATUS(HcommAclrtNotifyRecordOnThread != nullptr, HCCL_E_NOT_SUPPORT,
-                           "function HcommAclrtNotifyRecordOnThread is null, maybe unsupported.");
+                           "Function HcommAclrtNotifyRecordOnThread symbol is null, operation is unsupported.");
   return HcommAclrtNotifyRecordOnThread(thread, notify_id);
 }
 
 int32_t HcommProxy::RegisterExceptionCallback(HcommExceptionCallback cb, void *user_data) {
   if (HcommExceptionRegisterCallback == nullptr) {
-    HIXL_LOGI("function HcommExceptionRegisterCallback is null, maybe unsupported.");
+    HIXL_LOGI("Function HcommExceptionRegisterCallback symbol is null, operation is unsupported.");
     return HCCL_E_NOT_SUPPORT;
   }
   return HcommExceptionRegisterCallback(cb, user_data);
@@ -226,7 +224,7 @@ int32_t HcommProxy::RegisterExceptionCallback(HcommExceptionCallback cb, void *u
 
 int32_t HcommProxy::UnregisterExceptionCallback(HcommExceptionCallback cb) {
   if (HcommExceptionUnregisterCallback == nullptr) {
-    HIXL_LOGI("function HcommExceptionUnregisterCallback is null, maybe unsupported.");
+    HIXL_LOGI("Function HcommExceptionUnregisterCallback symbol is null, operation is unsupported.");
     return HCCL_E_NOT_SUPPORT;
   }
   return HcommExceptionUnregisterCallback(cb);

@@ -79,6 +79,22 @@ hixl::Status CheckHcommFailureWithContext(HcclResult ret) {
   return hixl::SUCCESS;
 }
 
+hixl::Status CheckBoolWarn(bool value) {
+  HIXL_CHK_BOOL_RET_WARN_STATUS(value, hixl::PARAM_INVALID, "bool warn value:%d", static_cast<int32_t>(value));
+  return hixl::SUCCESS;
+}
+
+TEST_F(LogMacroUt, BoolWarnCheckLogsWarningAndReturnsStatus) {
+  slog_->SetLevel(DLOG_WARN);
+  EXPECT_EQ(CheckBoolWarn(true), hixl::PARAM_INVALID);
+  ASSERT_EQ(slog_->logs.size(), 1U);
+  EXPECT_EQ(slog_->logs[0].level, DLOG_WARN);
+  EXPECT_NE(slog_->logs[0].message.find("bool warn value:1"), std::string::npos);
+
+  EXPECT_EQ(CheckBoolWarn(false), hixl::SUCCESS);
+  EXPECT_EQ(slog_->logs.size(), 1U);
+}
+
 TEST_F(LogMacroUt, HcommCheckWithoutContextLogsBaseFailure) {
   EXPECT_EQ(CheckHcommFailureWithoutContext(HCCL_E_INTERNAL), hixl::FAILED);
 

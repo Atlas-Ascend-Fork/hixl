@@ -54,7 +54,9 @@ std::mutex g_dcmi_mu;
 int32_t TryLoadDcmiSymbols() {
   g_dcmi_handle = dlopen("libdcmi.so", RTLD_LAZY);
   if (g_dcmi_handle == nullptr) {
-    HIXL_LOGE(FAILED, "Failed to dlopen libdcmi.so: %s", dlerror());
+    const char *dl_err = dlerror();
+    HIXL_LOGE(FAILED, "Call api:dlopen failed, lib:libdcmi.so, error_msg:%s",
+              dl_err != nullptr ? dl_err : "unknown error");
     return -1;
   }
 
@@ -75,7 +77,15 @@ int32_t TryLoadDcmiSymbols() {
   if (g_dcmi_init == nullptr || g_dcmi_get_urma_device_cnt == nullptr || g_dcmi_get_eid_list == nullptr ||
       g_dcmi_get_mainboard_id == nullptr || g_dcmi_get_logicid_from_phyid == nullptr ||
       g_dcmi_get_device_info == nullptr) {
-    HIXL_LOGE(FAILED, "Failed to load DCMI function symbols");
+    HIXL_LOGE(FAILED,
+              "[DcmiProxy] Failed to load DCMI function symbols: dcmiv2_init:%s, dcmiv2_get_urma_device_cnt:%s, "
+              "dcmiv2_get_eid_list_by_urma_dev_index:%s, dcmiv2_get_mainboard_id:%s, "
+              "dcmiv2_get_dev_id_by_chip_phy_id:%s, dcmiv2_get_device_info:%s",
+              g_dcmi_init != nullptr ? "loaded" : "null", g_dcmi_get_urma_device_cnt != nullptr ? "loaded" : "null",
+              g_dcmi_get_eid_list != nullptr ? "loaded" : "null",
+              g_dcmi_get_mainboard_id != nullptr ? "loaded" : "null",
+              g_dcmi_get_logicid_from_phyid != nullptr ? "loaded" : "null",
+              g_dcmi_get_device_info != nullptr ? "loaded" : "null");
     dlclose(g_dcmi_handle);
     g_dcmi_handle = nullptr;
     return -1;
@@ -98,7 +108,8 @@ int32_t InitDcmiWithRetry() {
   }
 
   if (g_dcmi_init_status != 0) {
-    HIXL_LOGE(FAILED, "DCMI init failed after %d retries", kMaxWaitTime);
+    HIXL_LOGE(FAILED, "Call api:dcmiv2_init failed after %d retries, ret:%d, wait_interval:1 s", kMaxWaitTime,
+              g_dcmi_init_status);
     dlclose(g_dcmi_handle);
     g_dcmi_handle = nullptr;
     g_dcmi_init_status = -1;
@@ -130,7 +141,8 @@ int32_t LoadDcmiUnlocked() {
 }
 
 Status EnsureDcmiReady() {
-  HIXL_CHK_BOOL_RET_STATUS(LoadDcmiUnlocked() == 0, FAILED, "[DcmiProxy] DCMI not initialized");
+  HIXL_CHK_BOOL_RET_STATUS(LoadDcmiUnlocked() == 0, FAILED, "[DcmiProxy] DCMI not initialized, init_status:%d",
+                           g_dcmi_init_status);
   return SUCCESS;
 }
 
@@ -234,7 +246,8 @@ bool DcmiProxy::IsTopoInfoByNicSupported() {
 Status DcmiProxy::GetTopoInfoByNicName(int32_t logic_id, const std::string &nic_name, int32_t &dcmi_ret,
                                        int32_t &topo_type) {
   HIXL_CHK_BOOL_RET_STATUS(!nic_name.empty() && nic_name.size() <= static_cast<size_t>(INT32_MAX), PARAM_INVALID,
-                           "invalid nic name length, logic_id=%d, len=%zu", logic_id, nic_name.size());
+                           "Invalid nic name length, logic_id=%d, len:%zu bytes, expected [1, %d] bytes", logic_id,
+                           nic_name.size(), INT32_MAX);
   std::lock_guard<std::mutex> lock(g_dcmi_mu);
   HIXL_CHK_STATUS_RET(EnsureDcmiReady(), "[DcmiProxy] EnsureDcmiReady failed");
   HIXL_CHK_BOOL_RET_STATUS(g_dcmi_get_topo_info_by_nic != nullptr, FAILED,
