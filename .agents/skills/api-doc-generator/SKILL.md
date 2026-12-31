@@ -37,7 +37,7 @@ description: 用于生成对外api文档，当用户说生成接口文档，生�
 
 | 要求 | 说明 |
 |------|------|
-| 1. 产品型号名称 | 必须使用规范的产品型号名称：• Ascend 950PR/Ascend 950DT<br>• Atlas A3 训练系列产品/Atlas A3 推理系列产品<br>• Atlas A2 训练系列产品/Atlas A2 推理系列产品 |
+| 1. 产品型号名称 | 必须使用规范的产品型号名称：• Ascend 950PR/Ascend 950DT<br>• Atlas A3 训练系列产品/Atlas A3 推理系列产品<br>• Atlas A2系列产品 |
 | 2. 顺序要求 | 多个产品型号必须按以下顺序填写（950 → A3 → A2） |
 | 3. cann-filter标签 | 当文档中混合不同产品内容时，Ascend 950PR/Ascend 950DT 需要使用 `cann-filter` 标签包裹整行；如果整个 markdown 文件都是 Ascend 950PR/Ascend 950DT 的内容则不需要 |
 | 4. 表格格式 | 表格必须有"产品"和"是否支持"两列，支持标记使用"√"，markdown 表格能正常渲染即可 |

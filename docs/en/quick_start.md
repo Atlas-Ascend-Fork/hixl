@@ -8,7 +8,7 @@ This guide uses the quick start sample shipped in the repository to walk you fro
 
 - CANN is installed and the environment variables are configured.
 - Two interconnected Ascend devices are available.
-- The current quick start sample supports Atlas A2 training series, Atlas A2 inference series, Atlas A3 training series, and Atlas A3 inference series.
+- The current quick start sample supports Atlas A2 products, Atlas A3 training series, and Atlas A3 inference series.
 - For version requirements, see [Appendix](manual/appendix.md#version-compatibility).
 
 ## Step 1: Load the CANN Environment

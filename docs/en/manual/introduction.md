@@ -84,7 +84,7 @@ A common misconception is "HCCS works as soon as CANN is installed". In fact, HC
 
 HIXL mainly targets the following Ascend products:
 
-- Atlas A2 training series and Atlas A2 inference series
+- Atlas A2 products
 - Atlas A3 training series and Atlas A3 inference series
 - Ascend 950PR / Ascend 950DT series
 

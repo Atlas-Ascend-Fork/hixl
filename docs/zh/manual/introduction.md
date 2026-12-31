@@ -84,7 +84,7 @@ HIXL 屏蔽了底层硬件差异，对上提供统一的传输接口。常见链
 
 HIXL 主要面向以下昇腾产品：
 
-- Atlas A2 训练系列产品、Atlas A2 推理系列产品
+- Atlas A2系列产品
 - Atlas A3 训练系列产品、Atlas A3 推理系列产品
 - Ascend 950PR / Ascend 950DT 系列产品
 
