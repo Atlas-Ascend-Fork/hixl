@@ -240,7 +240,7 @@ Status Hixl::HixlImpl::GetTransferStatus(const TransferReq &req, TransferStatus 
   auto ret = engine_->GetTransferStatus(req, transfer_status);
   if (ret != SUCCESS) {
     status = TransferStatus::FAILED;
-    HIXL_LOGE(ret, "Failed to get transfer status, req:%p, status:%d", &req, static_cast<int32_t>(transfer_status));
+    HIXL_LOGE(ret, "Failed to get transfer status, req:%p, status:%d", req, static_cast<int32_t>(transfer_status));
     return ret;
   }
   status = transfer_status;
