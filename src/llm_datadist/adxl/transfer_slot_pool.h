@@ -25,6 +25,7 @@ namespace adxl {
 struct SlotHandle {
   int32_t device_id = -1;
   uint32_t slot_index = 0U;
+  uint64_t generation = 0U;
   aclrtContext ctx = nullptr;
   aclrtStream stream = nullptr;
   void *dev_const_one = nullptr;
@@ -59,6 +60,7 @@ class TransferSlotPool {
  private:
   struct Slot {
     bool in_use = false;
+    uint64_t generation = 0U;
     aclrtContext ctx = nullptr;
     aclrtStream stream = nullptr;
     std::vector<void *> host_flag_free_list;
@@ -73,6 +75,7 @@ class TransferSlotPool {
   int32_t device_id_;
   size_t max_slot_num_;
   bool inited_ = false;
+  uint64_t next_generation_ = 0U;
   std::vector<Slot> slots_;
   std::deque<uint32_t> free_list_;
   void *dev_const_one_ = nullptr;

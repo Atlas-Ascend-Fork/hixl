@@ -212,4 +212,105 @@ TEST_F(TransferSlotPoolUTest, InitializeMemcpyFailureFreesDevConstOneAndAllowsCl
   EXPECT_EQ(mock->free_count_, 2);
 }
 
+TEST_F(TransferSlotPoolUTest, DoubleAbortIsIgnoredAndDoesNotDuplicateSlot) {
+  auto mock = std::make_shared<TransferSlotInitFailMock>();
+  llm::AclRuntimeStub::SetInstance(mock);
+
+  TransferSlotPool pool(kUtDeviceId, kMaxSlots);
+  ASSERT_EQ(pool.Initialize(), SUCCESS);
+  SlotHandle handle{};
+  ASSERT_EQ(pool.Acquire(&handle), SUCCESS);
+  pool.Abort(handle);
+  const int create_after_first = mock->create_context_count_;
+  const int destroy_after_first = mock->destroy_context_count_;
+
+  pool.Abort(handle);
+  EXPECT_EQ(mock->create_context_count_, create_after_first);
+  EXPECT_EQ(mock->destroy_context_count_, destroy_after_first);
+
+  SlotHandle first{};
+  SlotHandle second{};
+  ASSERT_EQ(pool.Acquire(&first), SUCCESS);
+  ASSERT_EQ(pool.Acquire(&second), SUCCESS);
+  EXPECT_NE(first.slot_index, second.slot_index);
+  pool.Release(second);
+  pool.Release(first);
+  pool.Finalize();
+}
+
+TEST_F(TransferSlotPoolUTest, AbortAfterReleaseIsIgnored) {
+  auto mock = std::make_shared<TransferSlotInitFailMock>();
+  llm::AclRuntimeStub::SetInstance(mock);
+
+  TransferSlotPool pool(kUtDeviceId, kMaxSlots);
+  ASSERT_EQ(pool.Initialize(), SUCCESS);
+  SlotHandle handle{};
+  ASSERT_EQ(pool.Acquire(&handle), SUCCESS);
+  pool.Release(handle);
+
+  const int create_before = mock->create_context_count_;
+  const int destroy_before = mock->destroy_context_count_;
+  pool.Abort(handle);
+  EXPECT_EQ(mock->create_context_count_, create_before);
+  EXPECT_EQ(mock->destroy_context_count_, destroy_before);
+
+  SlotHandle first{};
+  SlotHandle second{};
+  ASSERT_EQ(pool.Acquire(&first), SUCCESS);
+  ASSERT_EQ(pool.Acquire(&second), SUCCESS);
+  EXPECT_NE(first.slot_index, second.slot_index);
+  pool.Release(second);
+  pool.Release(first);
+  pool.Finalize();
+}
+
+TEST_F(TransferSlotPoolUTest, StaleHandleAbortAfterReacquireDoesNotAffectNewOwner) {
+  auto mock = std::make_shared<TransferSlotInitFailMock>();
+  llm::AclRuntimeStub::SetInstance(mock);
+
+  TransferSlotPool pool(kUtDeviceId, kMaxSlots);
+  ASSERT_EQ(pool.Initialize(), SUCCESS);
+  SlotHandle stale{};
+  ASSERT_EQ(pool.Acquire(&stale), SUCCESS);
+  pool.Release(stale);
+
+  SlotHandle owner{};
+  ASSERT_EQ(pool.Acquire(&owner), SUCCESS);
+  EXPECT_EQ(stale.slot_index, owner.slot_index);
+  EXPECT_NE(stale.generation, owner.generation);
+
+  const int create_before = mock->create_context_count_;
+  const int destroy_before = mock->destroy_context_count_;
+  pool.Abort(stale);
+  EXPECT_EQ(mock->create_context_count_, create_before);
+  EXPECT_EQ(mock->destroy_context_count_, destroy_before);
+
+  SlotHandle other{};
+  ASSERT_EQ(pool.Acquire(&other), SUCCESS);
+  EXPECT_NE(other.slot_index, owner.slot_index);
+  pool.Release(other);
+  pool.Release(owner);
+  pool.Finalize();
+}
+
+TEST_F(TransferSlotPoolUTest, StaleHandleReleaseAfterReacquireDoesNotAffectNewOwner) {
+  ASSERT_EQ(pool_.Initialize(), SUCCESS);
+  SlotHandle stale{};
+  ASSERT_EQ(pool_.Acquire(&stale), SUCCESS);
+  pool_.Release(stale);
+
+  SlotHandle owner{};
+  ASSERT_EQ(pool_.Acquire(&owner), SUCCESS);
+  EXPECT_EQ(stale.slot_index, owner.slot_index);
+  EXPECT_NE(stale.generation, owner.generation);
+
+  pool_.Release(stale);
+
+  SlotHandle other{};
+  ASSERT_EQ(pool_.Acquire(&other), SUCCESS);
+  EXPECT_NE(other.slot_index, owner.slot_index);
+  pool_.Release(other);
+  pool_.Release(owner);
+}
+
 }  // namespace adxl

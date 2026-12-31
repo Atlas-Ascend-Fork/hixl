@@ -85,6 +85,7 @@ Status TransferSlotPool::Acquire(SlotHandle *handle) {
     }
   }
   slot.in_use = true;
+  slot.generation = ++next_generation_;
   FillHandleLocked(index, slot, handle);
   LLMLOGI("Acquire transfer slot success, index:%u.", index);
   return SUCCESS;
@@ -98,7 +99,12 @@ void TransferSlotPool::Release(const SlotHandle &handle) {
   }
   Slot &slot = slots_[handle.slot_index];
   if (!slot.in_use) {
-    LLMLOGW("Release slot:%u not in use.", handle.slot_index);
+    LLMLOGW("Release slot:%u is not in use.", handle.slot_index);
+    return;
+  }
+  if (slot.generation != handle.generation) {
+    LLMLOGW("Release slot:%u with stale generation:%lu, current:%lu.", handle.slot_index, handle.generation,
+            slot.generation);
     return;
   }
   slot.in_use = false;
@@ -113,6 +119,15 @@ void TransferSlotPool::Abort(const SlotHandle &handle) {
     return;
   }
   Slot &slot = slots_[handle.slot_index];
+  if (!slot.in_use) {
+    LLMLOGW("Abort slot:%u is not in use.", handle.slot_index);
+    return;
+  }
+  if (slot.generation != handle.generation) {
+    LLMLOGW("Abort slot:%u with stale generation:%lu, current:%lu.", handle.slot_index, handle.generation,
+            slot.generation);
+    return;
+  }
   {
     hixl::TemporaryRtContext guard(slot.ctx);
     if (slot.stream != nullptr) {
@@ -238,6 +253,7 @@ Status TransferSlotPool::EnsureDevConstOneLocked() {
 void TransferSlotPool::FillHandleLocked(uint32_t index, const Slot &slot, SlotHandle *handle) const {
   handle->device_id = device_id_;
   handle->slot_index = index;
+  handle->generation = slot.generation;
   handle->ctx = slot.ctx;
   handle->stream = slot.stream;
   handle->dev_const_one = dev_const_one_;
