@@ -312,14 +312,26 @@ bool GenerateLocalCommResForDevice(int32_t device_id, const nlohmann::json &glob
     return false;
   }
 
-  // Backfill net_instance_id / server_id from generated endpoints (JSON keeps them at top level).
+  // Backfill net_instance_id / server_id / local_id from generated endpoints (JSON keeps them at top level).
+  // Prefer a host edge for the top-level server_id: FM16 device edges use super_pod_id while host edges use host IP.
+  std::string fallback_server_id;
   for (const auto &ep : endpoint_list) {
     if (local_comm_res.net_instance_id.empty() && !ep.net_instance_id.empty()) {
       local_comm_res.net_instance_id = ep.net_instance_id;
     }
-    if (local_comm_res.server_id.empty() && !ep.server_id.empty()) {
-      local_comm_res.server_id = ep.server_id;
+    if (!ep.server_id.empty()) {
+      if (ep.placement == hixl::kPlacementHost) {
+        local_comm_res.server_id = ep.server_id;
+      } else if (fallback_server_id.empty()) {
+        fallback_server_id = ep.server_id;
+      }
     }
+    if (local_comm_res.local_id < 0 && ep.placement == hixl::kPlacementDevice && ep.device_info.local_id >= 0) {
+      local_comm_res.local_id = ep.device_info.local_id;
+    }
+  }
+  if (local_comm_res.server_id.empty()) {
+    local_comm_res.server_id = fallback_server_id;
   }
   local_comm_res.endpoint_list = std::move(endpoint_list);
   return true;

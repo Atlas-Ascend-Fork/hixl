@@ -106,6 +106,7 @@ Status GenerateStdCardLocalCommRes(int32_t phy_dev_id, uint32_t mainboard_id, Lo
                            mainboard_id, kMainboardIdCardNoMesh, kMainboardIdCard2pMesh, kMainboardIdCard4pMesh);
   local_comm_res = LocalCommRes{};
   local_comm_res.version = "1.3";
+  local_comm_res.local_id = phy_dev_id;
   local_comm_res.std_card_template = true;
   const int32_t mesh_count = StdCardMeshCount(mainboard_id);
   if (mesh_count > 0) {

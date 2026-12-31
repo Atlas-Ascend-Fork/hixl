@@ -8,7 +8,7 @@
 
 | Subcommand | Purpose | Default output |
 |------------|---------|----------------|
-| `host_route`       | Export the host/CPU and NPU EID inventory of this machine (optional offline export) | `host_route.json` |
+| `host_route`       | Export the host/CPU and NPU EID inventory of this machine (optional offline export; **this feature will be removed in the next release**) | `host_route.json` |
 | `local_comm_res`   | Generate a LocalCommRes configuration file for each NPU | `local_comm_res_<device_id>_<phy_id>.json` |
 
 ```
@@ -85,11 +85,13 @@ To view subcommand options, specify the subcommand before `--help`. Running `./h
 
 ## 3. Tool 1: host_route (EID inventory export)
 
+> **Deprecation notice**: the `host_route` subcommand and its `host_route.json` generation feature will be removed in the next release. The implementation is kept in this release and only announced in advance; use the `local_comm_res` subcommand to generate communication resource configurations.
+
 ### 3.1 Purpose
 
 Export the host/CPU-side EID (2-port PG) and NPU-side EID of every local NPU into `host_route.json`. This file is an **optional offline EID inventory**.
 
-> `local_comm_res` no longer depends on this artifact. Use this subcommand only for offline inspection or record keeping.
+> `local_comm_res` no longer depends on this artifact. Use this subcommand only for offline inspection or record keeping; it will be removed in the next release.
 
 ### 3.2 Usage
 
@@ -207,14 +209,16 @@ Field description:
 
 - `version`: artifact format version (`1.3`)
 - `net_instance_id`: network instance ID
-- `server_id`: local server identifier. A non-standard card omits it for device-only, unless the user JSON or an endpoint (for example PCIe) already has `server_id`. When `--protocol_desc` includes `ub_ctp:host`, the value is the user string, then the ACL super-pod server id, then the two host 8-port PG EIDs joined by `_`. A standard card (`0x68` / `0x6A` / `0x6C`) always writes the physical NIC address, including device-only and when no fullmesh is written.
+- `server_id`: local server identifier. A non-empty top-level `server_id` in the user JSON applies to the whole result. When not provided: normal products (including device-only) write the local host IP; for `atlas_850_2.json` device edges write the decimal `super_pod_id`, while host edges and the top level write the local host IP when host edges exist; standard cards (`0x68` / `0x6A` / `0x6C`) write the physical NIC address. The ACL `SUPER_POD_SERVER_ID` and the two host 8-port PG EID concatenation are no longer used. An edge-level `server_id` is emitted only when it differs from the top-level value (for example FM16 D2D edges).
 - `endpoint_list`: endpoint list
-  - `protocol`: protocol type (`ub_ctp` / `uboe` / `ub_rtp` / `pcie`)
+  - `protocol`: protocol type (`ub_ctp` / `uboe` / `ub_rtp` / `pcie` / `roce` / `ubmem`)
   - `comm_id`: communication identifier (EID or IP)
   - `placement`: location (`device` / `host`)
   - `plane`: plane (`plane_pg_0` / `plane_pg_1`)
   - `net_instance_id`: owning network instance
-  - `dst_eid`: optional. On a normal full-mesh this is the peer port EID. On a 16-card full-mesh, a mesh edge is written as `npu:<topo id>`, not the peer physical EID. A topo id is the peer node number in this topology, in the range 0 to 15. Only a canonical decimal is accepted, with no leading zeros except 0 itself. The engine matches it against the local topo id. An illegal value filled in manually returns PARAM_INVALID.
+  - `dst_eid`: optional. Server and PoD D2D full-mesh edges are all written as `npu:<peer id>`, not the peer port EID. Normal topologies use the peer physical id; `atlas_850_2.json` uses the peer topo id (0 to 15). Only a canonical decimal is accepted, with no leading zeros except 0 itself. An illegal value filled in manually returns PARAM_INVALID. User-provided standard EID files still use the legacy `comm_id == peer dst_eid` match.
+  - `server_id`: optional. Emitted only when the edge value differs from the top-level value.
+- `local_id`: optional, written once at the top level. It is the physical id on normal products and the topo id for `atlas_850_2.json`. Loading applies it to all device edges of the file and fills the local physical id only when it is missing. Edge-level `device_info` is no longer emitted.
 
 ### 4.4 `--protocol_desc` values
 
@@ -229,6 +233,9 @@ The format is `ub_ctp` or `protocol:placement`. Separate multiple entries with a
 | `ub_rtp:device` | Generate UB_RTP (UBG) ScaleOut endpoints |
 | `roce:host` | Generate Host RoCE endpoints. Failure fails this device |
 | `pcie:device` | Generate a PCIe device endpoint. The value must be `pcie:device`. Bare `pcie` and `pcie:host` are illegal. No endpoint is generated when the topo has no `PCIE` edge for this NPU |
+| `ubmem` | Generate a ubmem device endpoint (`comm_id` is the physical device id); can be combined with other protocols |
+
+> To generate Host-side `ub_ctp` endpoints, use `ub_ctp:host`: alone it keeps only Host endpoints; `ub_ctp:device,ub_ctp:host` or the `ub_ctp` shorthand generates both Device and Host endpoints.
 
 Constraints:
 
@@ -245,6 +252,12 @@ Constraints:
 ```bash
 # All devices, auto mode (ScaleOut by InterconType + ub_ctp:device)
 ./hixl_tool local_comm_res --output /home/hixl
+
+# Host-side ub_ctp endpoints only
+./hixl_tool local_comm_res \
+  --output /home/hixl \
+  --device_id 0 \
+  --protocol_desc ub_ctp:host
 
 # Selected devices + explicit protocols: ub_rtp ScaleOut + pure URMA device/host ub_ctp (`ub_ctp` is shorthand)
 ./hixl_tool local_comm_res \

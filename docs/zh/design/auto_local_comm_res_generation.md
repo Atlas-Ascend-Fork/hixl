@@ -29,14 +29,14 @@
 | endpoint / 边 | `endpoint_list` 里的一条候选链路，类型是 `EndpointConfig`。它说明用哪种协议、本端地址是什么、对端地址是什么。`Initialize` 时会为每一条边创建一个用于监听的 endpoint；`Connect` 选中后，再为选中的边另建一个用于传输的 endpoint。 |
 | `protocol` | 这条边使用的通信协议，例如 `ub_ctp`、`uboe`、`ub_rtp`、`roce`、`hccs`、`ubmem`。 |
 | `placement` | 网卡在 host 还是 device，不是用户 buffer 的内存类型。和协议写成 `protocol:placement`，例如 `ub_ctp:device`。 |
-| `comm_id` / `dst_eid` | `comm_id` 是本端这条边的地址，可以是 IP、EID 或设备号。`dst_eid` 是对端标识，不一定是 EID。普通fullmesh上它是对端端口EID；16卡fullmesh的mesh边上它是 `npu:<topo id>`。topo id为该形态拓扑中的对端节点编号，范围为0到15，只接受规范十进制且不允许前导0（0本身除外），由引擎按本机topo id参与匹配；手动填写非法值返回 `PARAM_INVALID`。为空表示生成时还不确定对端，建链时再配对。 |
+| `comm_id` / `dst_eid` | `comm_id` 是本端这条边的地址，可以是 IP、EID 或设备号。`dst_eid` 是对端标识，不一定是 EID。自动生成的 ub_ctp D2D fullmesh 边统一写成 `npu:<对端号>`：普通 topo 为对端物理号，`atlas_850_2.json` 为对端拓扑号（0到15）。只接受规范十进制非负整数且不允许前导0（0本身除外），由引擎按本机 `local_id` 参与匹配；手动填写非法 `npu:` 值返回 `PARAM_INVALID`。用户手写标准 EID 仍按旧规则匹配。为空表示生成时还不确定对端，建链时再配对。 |
 | `plane` | UB 交换平面的名字，例如 `plane_pg_0`，用来区分走哪一张交换平面。 |
 | `net_instance_id` | 这条边所属的网络实例。自动生成的 ScaleOut 和 UB CTP 写成 `superpod_<id>`。`Connect` 只比较两边列表的第一条是否相同，用来区分同实例还是跨实例。 |
 | rootinfo | 从驱动 topo 和设备信息整理出的本机 UB 地址表，只在生成 UB CTP 边时查询。 |
 | ScaleOut | 按互联类型生成的设备侧边，协议是 `uboe:device` 或 `ub_rtp:device`。这条路径不读 topo 文件。 |
 | UB CTP | 基于 topo 的 UB 传输边，`placement` 可以是 device 或 host。生成时会读 topo、NPU 和 rootinfo。 |
 | PG EID | 一个 port group 的终点标识（EID）。UB 边的 `comm_id` 经常是某个 PG 的 EID。 |
-| mesh / CLOS | topo 里的两种连接。mesh（`PEER2PEER`）是设备直连，边上带 `dst_eid`。普通fullmesh的`dst_eid`是对端端口EID；16卡fullmesh的是 `npu:<topo id>`（topo id定义见上）。CLOS（`PEER2NET`）经过交换平面，边上带 `plane`。 |
+| mesh / CLOS | topo 里的两种连接。mesh（`PEER2PEER`）是设备直连，边上带 `dst_eid`；自动生成的 D2D fullmesh 统一写 `npu:<对端号>`（普通机为对端物理号，`atlas_850_2.json` 为对端拓扑号）。CLOS（`PEER2NET`）经过交换平面，边上带 `plane`。 |
 
 ---
 
@@ -127,7 +127,7 @@ sequenceDiagram
     end
 ```
 
-`protocol_desc` 把手工列表全部滤掉时，过滤函数直接返回 `PARAM_INVALID`，不会改走 AutoGen。`HCCL_INTRA_ROCE_ENABLE=1` 若把剩下的边也删空，仍走手工这条返回，不再 AutoGen。补本机信息只处理 `placement=device` 的边：`phy_device_id` 总会写；`super_device_id`、`super_pod_id` 和有效的 super pod `server_id` 只在 `kGen2` 上查询。列表里没有 device 边时，这一步直接成功，不再查设备。
+`protocol_desc` 把手工列表全部滤掉时，过滤函数直接返回 `PARAM_INVALID`，不会改走 AutoGen。`HCCL_INTRA_ROCE_ENABLE=1` 若把剩下的边也删空，仍走手工这条返回，不再 AutoGen。补本机信息只处理 `placement=device` 的边：`phy_device_id` 总会写；`local_id` 已有值就保留，缺失时若本次 topo 为 `atlas_850_2.json` 且 `dst_eid` 为 `npu:` 占位则用 `server_index` 算出的拓扑号，否则补本机物理号。手动 LocalCommRes 存在 `npu:` 占位 device 边且缺少 `local_id` 或 `server_id`（空/`"-1"`）时，会按 `phy_device_id` 解析显式或默认 topo 路径及 SPOD snapshot：FM16 用拓扑号补 `local_id`、用 `super_pod_id` 补 `server_id`，非 FM16 用主机 IP 补 `server_id`、`local_id` 仍用物理号；解析失败直接报错并提示使用最新 `hixl_tool` 重新生成 LocalCommRes。没有 `npu:` 占位边的手动文件不解析 topo，缺失 `server_id` 直接补主机 IP。`super_device_id`、`super_pod_id` 和有效的 super pod `server_id` 只在 `kGen2` 上查询。列表里没有 device 边时，这一步直接成功，不再查设备。
 
 ---
 
@@ -423,7 +423,7 @@ ResolveLocalCommResServerId
 后续两处用法不同：
 
 - **CLOS rootinfo、D2U、H2U** 只用当前物理号。
-- **mesh rootinfo** 用 `CollectFullMeshNpuIds`：扫 `topo_type=1DMESH` 且一端是当前物理号的边，把当前号和对端号放进集合，再与可见 NPU 求交。这里不看 `link_type`。没有任何这样的边时，mesh rootinfo 整段跳过，D2D 也不会有。16卡fullmesh不走这段，见下面。
+- **mesh rootinfo** 只使用当前 NPU 自身信息：按本机编号（FM16 为拓扑号，其余为物理号）收集本卡 mesh 端口并查询本卡 URMA，不再遍历可见对端或查询对端 URMA。
 - **route（仅 `kDeviceAndHost`）** 对可见集合里的每个物理号各做一条 route。H2D 会把这些 entry 都变成边；D2H 再滤成当前物理号。
 
 #### 如何生成 rootinfo
@@ -437,32 +437,30 @@ ResolveLocalCommResServerId
 3. `LoadNpuUrmaDevices`：当前 NPU 必须至少有一个带 EID 的 URMA 设备。
 4. `FillNpuClosRootInfo`：一个 URMA 设备要同时有 PG EID 和物理口，并且它的每个物理口都落在 CLOS key 集合里，才算一个 CLOS 组。按组内 CLOS 口数量从多到少稳定排序。第一组的 PG EID 是 `plane_pg_0`，第二组是 `plane_pg_1`。没有合格组则 `clos_pg_eids` 为空，后面跳过 D2U/H2U，不失败。
 
-**Mesh，对可见 fullmesh 端点，对端查询失败是跳过：**
+**Mesh，只处理当前 NPU：**
 
-1. `ResolveMeshDieIdFromTopo`：找第一条能解析出 `die/port` 的 `1DMESH` 边，用该边第一端口的 die。没有 mesh 边或端口都解析不了时 die 为 -1，函数仍成功。
-2. 当前物理号复用刚才 CLOS 已经加载的 URMA 列表。对端走 `TryLoadNpuUrmaDevices`，设备数查询失败只打 EVENT 并跳过该 NPU。
-3. `FillNpuMeshRootInfo`：丢掉 PG EID，留下 die 等于 mesh die、port 在 `0..8` 的 EID，key 为 `die/port`。die 为 -1 或一个口都对不上时 map 为空，该 NPU 不写入 rootinfo。
+1. 复用刚才 CLOS 已加载的本卡 URMA 列表。
+2. 按本机编号（FM16 为 `server_index` 拓扑号，其他为物理号）收集本卡 mesh 端口 key。
+3. `FillNpuMeshRootInfo`：丢掉 PG EID，留下 die 等于 mesh die、port 在 `0..8` 的 EID，key 为 `die/port`。端口缺失或无可用 EID 时跳过对应 link/端口，不导致整次生成失败。
 
-**16卡fullmesh的rootinfo。** 文件名是`atlas_850_2.json`时按16卡fullmesh处理，内容只有CLOS也一样。其余文件名只看内容：有`topo_type=1DMESH`且没有任何`topo_type=CLOS`才走这条路径。判断不看mainboard id。只使用当前 NPU 已经加载的 URMA，按 topo id 收集本端 mesh 口，不查询对端 URMA，也不因为 topo id 8–15 不在可见 NPU 里就跳过。同一个 `die/port` 对上两条不同的物理 EID 字符串返回 `FAILED`；同一条 EID 字符串出现两次可以。
+**FM16 rootinfo 判定。** 仅当 topo 文件名是 `atlas_850_2.json` 时按 FM16 处理，本机编号使用 `server_index` 映射出的拓扑号；其他文件一律使用物理号。不再按边形状判断 FM16。只使用当前 NPU 已加载的 URMA，按 topo 端口 key 收集本端 mesh 口。
 
 根信息因此是两张表，都挂在 `NpuRootInfo` 上：
 
-- `port_to_eid`：mesh 口到 EID，D2D 用。普通路径可能包含当前号和对端号。16卡fullmesh只放当前物理号，内容是本端 mesh 口。
+- `port_to_eid`：mesh 口到 EID，D2D 用，只包含当前 NPU 的 mesh 口。
 - `clos_pg_eids`：最多两条 PG EID，只挂在当前号上。`CollectClosPgEids` 原样取出 `[0]`、`[1]` 作为两个 plane。
 
 #### 如何生成边
 
 每条边的 `protocol` 都是 `ub_ctp`。`net_instance_id` 在最后统一写成 `superpod_<super_pod_id>`，来自 DCMI `SPOD_INFO`，按物理号转 logic id 查询。
 
-**D2D，`GenerateD2DEdges`，不依赖 route。** 文件名是`atlas_850_2.json`，或有`1DMESH`且没有`CLOS`时，走16卡fullmesh，见本段末尾。其余 topo：当前号没有 rootinfo，或 `port_to_eid` 为空，则成功返回且没有 D2D。否则扫 topo：
+**D2D，`GenerateD2DEdgesWithSpod`，不依赖 route。** 所有机型共用一套逻辑：
 
-1. 丢掉 `link_type != PEER2PEER` 或 `topo_type != 1DMESH` 的边。
-2. 当前物理号必须是 `local_a` 或 `local_b`，另一端是 peer。端口列表两边都非空且等长，否则失败。
-3. peer 不在 rootinfo 里：打日志跳过。可见集合外的对端、以及 URMA 查询被跳过的对端，都走这里。
-4. 按端口下标配对。本端端口在自己的 `port_to_eid` 里找不到，或对端端口在 peer 的 map 里找不到，则失败。
-5. 命中后追加一条边：`placement=device`，`comm_id` 为本端口 EID，`dst_eid` 为对端端口 EID，`plane` 为空。选边时因为 `dst_eid` 非空，算 PEER2PEER。
-
-**16卡fullmesh的D2D。** 当前物理号没有 mesh 口时成功返回且没有 D2D。否则仍只留 `link_type=PEER2PEER` 且 `topo_type=1DMESH` 的边，但用 topo id 对 `local_a` / `local_b`，不用物理号。topo id 来自同一次 DCMI `SPOD_INFO`：`server_index` 为 0 时等于 logic id，为 1 时等于 logic id 加 8。logic id 只接受 0–7。`server_index` 不是 0 或 1，或者 logic id 超出 0–7，返回 `PARAM_INVALID`。日志固定为 `Cannot find the topo for the current machine, please provide a topo file path`，并带上 `server_index` 和 logic id。调用方已经传入 topo 路径时，这条文案也不改。端口列表必须非空且等长，否则 `FAILED`。本端端口在自己的 `port_to_eid` 里找不到则 `FAILED`。对端不查 EID，也不因为不可见而跳过。每个本端端口出一条边：`placement=device`，`comm_id` 为本端端口 EID，`dst_eid` 为 `npu:<对端 topo id>`，`plane` 为空。生成时不写 `device_info.local_id`，`hixl_tool` 写出的 JSON 同样不带这个字段。引擎加载列表后，`PopulateLocalDeviceInfo` 给 `placement=device` 且 `dst_eid` 为合法 `npu:` 的边补上本机 topo id。`net_instance_id` 仍是 `superpod_<super_pod_id>`。topo id 0–15 共用这一个网络实例，实例内 topo id 不重复。
+1. 计算本机编号 `self_id`：topo 文件名为 `atlas_850_2.json` 时用 DCMI `server_index` 映射出的拓扑号（`server_index` 0 为 logic id，1 为 logic id+8，logic id 需 0–7），其他文件直接用物理号。
+2. 本卡 rootinfo 为空或无可用 mesh 端口 EID 时成功返回且没有 D2D。
+3. 只处理 `link_type=PEER2PEER` 且 `topo_type=1DMESH`、且 `local_a`/`local_b` 等于 `self_id` 的边。
+4. 对端号直接取 topo 边上的另一侧 `local_a`/`local_b`，不换算；按本端端口逐个查本卡 `port_to_eid`，找不到就跳过该端口；不检查对端端口数，不查询对端 EID，也不因对端不可见而跳过。
+5. 每个可用本端端口生成一条边：`placement=device`，`comm_id` 为本端端口 EID，`dst_eid` 为 `npu:<对端号>`，`plane` 为空，并写入 `device_info.phy_device_id=物理号`、`device_info.local_id=self_id`。生成结果顶层只写一次 `local_id`，边级不输出 `device_info`。
 
 **D2U，`GenerateD2UEdges`，不依赖 route。** `plane_pg_0` 非空就出一条，`plane_pg_1` 非空再出一条。`placement=device`，`comm_id` 为对应 PG EID，`plane` 为字面量 `plane_pg_0` 或 `plane_pg_1`，`dst_eid` 为空。选边时算 PEER2NET。
 
@@ -482,7 +480,7 @@ ResolveLocalCommResServerId
 
 **D2H，`GenerateD2HEdges`。** 只保留 `device_id == 当前物理号` 的 entry。`placement=device`，`comm_id=remote_eid`，`dst_eid=local_eid`。相对 H2D，`comm_id` 和 `dst_eid` 对调。
 
-`kDeviceOnly` 到 D2D/D2U 为止，不调用 route，因此没有 H2U/H2D/D2H。非标卡的`server_id`留空，除非用户`LocalCommRes` JSON里已经写了顶层`server_id`。标卡（`0x68` / `0x6A` / `0x6C`）在device-only、以及不写fullmesh时，仍把`server_id`填成物理网卡IP。非标卡`kDeviceAndHost`的`server_id`优先级是：用户 JSON 里的字符串、ACL `ACL_DEV_ATTR_SUPER_POD_SERVER_ID`（值不是 `65535`）、两个 host 8-port PG EID 用 `_` 拼接。最后一种要求 map 里恰好两个 EID。标卡模板不走这条优先级。
+`kDeviceOnly` 到 D2D/D2U 为止，不调用 route，因此没有 H2U/H2D/D2H。`server_id` 规则：用户顶层非空字符串优先；未提供时，非 FM16 统一使用本机主机 IP（device 边与 host 边相同，`kDeviceOnly` 也写），FM16 的 device 边（D2D/D2U/D2H）使用十进制 `super_pod_id`，host 边使用本机主机 IP；边级 `server_id` 仅在与顶层不同时输出。标卡（`0x68` / `0x6A` / `0x6C`）仍写物理网卡 IP。不再使用 ACL `SUPER_POD_SERVER_ID` 或拼接两个 host 8-port PG EID。
 
 ### 4.4 Host RoCE 与 ubmem（进阶）
 
@@ -583,7 +581,7 @@ D2D 怎么从多条 `ub_ctp` 里留一对，见 5.3。`link_priority` 只在这�
 
 ### 5.3 UB 组怎么配
 
-UB 只认 `protocol == ub_ctp`。对端索引是 `MatchKey`，字段为 `dst_eid`、`plane`、`placement`、`local_id`。查询侧把本端 `comm_id` 放进 `dst_eid` 槽，本端自己的 `dst_eid` 另放在 `own_dst_eid`，不参与排序。对端 map 的 `dst_eid` 槽放的是对端边上的 `dst_eid`。两个槽都非空且不相等时，只有 `npu:` 互指才匹配：两边 `local_id` 都 ≥ 0，对端 `dst_eid` 等于 `npu:` 加上本端 `local_id`，本端 `dst_eid` 等于 `npu:` 加上对端 `local_id`。这种命中不再比较 `plane`。其余情况仍要求 `plane` 相同，包括任一侧该槽为空的 CLOS，以及两边该槽是同一条物理 EID 的 fullmesh。`placement` 必须相同。`local_id < 0` 表示未设置，`npu:` 互指失败。`placement=device` 且 `dst_eid` 以 `npu:` 开头、但后缀不是 0–15 的规范十进制（不允许前导 0，单独的 `0` 可以）时，`MatchEndpoints` 在配对前对本端和对端列表都返回 `PARAM_INVALID`。
+UB 只认 `protocol == ub_ctp`。对端索引是 `MatchKey`，字段为 `dst_eid`、`plane`、`placement`、`local_id`。查询侧把本端 `comm_id` 放进 `dst_eid` 槽，本端自己的 `dst_eid` 另放在 `own_dst_eid`，不参与排序。对端 map 的 `dst_eid` 槽放的是对端边上的 `dst_eid`。两个槽都非空且不相等时，只有 `npu:` 互指才匹配：两边 `local_id` 都 ≥ 0，对端 `dst_eid` 等于 `npu:` 加上本端 `local_id`，本端 `dst_eid` 等于 `npu:` 加上对端 `local_id`。这种命中不再比较 `plane`。其余情况仍要求 `plane` 相同，包括任一侧该槽为空的 CLOS，以及两边该槽是同一条物理 EID 的 fullmesh。`placement` 必须相同。`local_id < 0` 表示未设置，`npu:` 互指失败。`placement=device` 且 `dst_eid` 以 `npu:` 开头、但后缀不是规范非负十进制（不允许前导 0，`0` 本身可以，范围 0–2147483647）时，`MatchEndpoints` 在配对前对本端和对端列表都返回 `PARAM_INVALID`。
 
 1. **D2D**：只看 device 对 device。候选按 `link_priority` 排序后取第一对配得上的。
    - `dst_eid` 非空：PEER2PEER（mesh 直连）。

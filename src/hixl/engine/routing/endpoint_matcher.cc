@@ -519,18 +519,18 @@ Status EndpointMatcher::PrepareMatch(const std::vector<EndpointConfig> &local,
                            "EndpointMatcher requires non-empty local and remote endpoints, local_count:%zu, "
                            "remote_count:%zu",
                            local.size(), remote.size());
-  size_t invalid_index = 0U;
-  std::string invalid_eid;
-  HIXL_CHK_BOOL_RET_STATUS(!FindInvalidFm16DstEid(local, invalid_index, invalid_eid), PARAM_INVALID,
-                           "EndpointMatcher invalid local FM16 dst_eid, dst_eid=%s, expected npu:<topo id 0-15>, "
-                           "index:%zu, local_count:%zu",
-                           invalid_eid.c_str(), invalid_index, local.size());
-  invalid_index = 0U;
-  invalid_eid.clear();
-  HIXL_CHK_BOOL_RET_STATUS(!FindInvalidFm16DstEid(remote, invalid_index, invalid_eid), PARAM_INVALID,
-                           "EndpointMatcher invalid remote FM16 dst_eid, dst_eid=%s, expected npu:<topo id 0-15>, "
-                           "index:%zu, remote_count:%zu",
-                           invalid_eid.c_str(), invalid_index, remote.size());
+  const std::string local_context =
+      "side=local, local_count=" + std::to_string(local.size()) + ", remote_count=" + std::to_string(remote.size());
+  const Status local_validate_ret = ValidateNpuDstEids(local, -1, local_context);
+  if (local_validate_ret != SUCCESS) {
+    return local_validate_ret;
+  }
+  const std::string remote_context =
+      "side=remote, local_count=" + std::to_string(local.size()) + ", remote_count=" + std::to_string(remote.size());
+  const Status remote_validate_ret = ValidateNpuDstEids(remote, -1, remote_context);
+  if (remote_validate_ret != SUCCESS) {
+    return remote_validate_ret;
+  }
   const bool cross_instance = IsCrossInstance(local, remote);
   HIXL_EVENT("EndpointMatcher select start, cross_instance:%d, local_net_instance:%s, remote_net_instance:%s",
              static_cast<int32_t>(cross_instance), local[0].net_instance_id.c_str(), remote[0].net_instance_id.c_str());

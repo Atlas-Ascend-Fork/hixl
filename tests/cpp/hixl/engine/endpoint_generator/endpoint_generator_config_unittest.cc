@@ -18,10 +18,15 @@
 #include <string>
 #include <vector>
 #include <cstddef>
+#include <cstdlib>
+#include <fstream>
+#include <unistd.h>
 
 #define private public
 #undef private
 #include "engine/endpoint_generator/endpoint_generator_test_helpers.h"
+#include "engine/engine_md.h"
+#include "slog_stub.h"
 
 namespace hixl {
 
@@ -262,37 +267,219 @@ TEST_F(EndpointGeneratorUTest, ParseLocalCommResWithTopLevelServerIdCopiesToEndp
   EXPECT_EQ(endpoint_list[1].server_id, "server-0");
 }
 
-TEST_F(EndpointGeneratorUTest, ParseLocalCommResWithoutTopLevelServerIdKeepsEmptySuccess) {
+TEST_F(EndpointGeneratorUTest, ParseLocalCommResWithoutTopLevelServerIdFillsHostIp) {
   std::string local_comm_res = BuildSingleEndpointLocalCommRes("same_superpod", kProtocolUbCtp,
                                                                "00010002000300040005000600070008", kPlacementHost);
+  std::string host_ip;
+  ASSERT_EQ(EngineMd::GetLocalHostIp(host_ip), SUCCESS);
 
   std::vector<EndpointConfig> endpoint_list;
   EXPECT_EQ(BuildEndpointListFromLocalCommRes(local_comm_res, endpoint_list), SUCCESS);
   ASSERT_EQ(endpoint_list.size(), 1U);
-  EXPECT_TRUE(endpoint_list[0].server_id.empty());
+  EXPECT_EQ(endpoint_list[0].server_id, host_ip);
 }
 
-TEST_F(EndpointGeneratorUTest, ParseLocalCommResWithEmptyTopLevelServerIdKeepsEmptySuccess) {
+TEST_F(EndpointGeneratorUTest, ParseLocalCommResWithEmptyTopLevelServerIdFillsHostIp) {
   std::string local_comm_res =
       R"({"version":"1.3","net_instance_id":"same_superpod","server_id":"","endpoint_list":[)"
       R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"host"}]})";
+  std::string host_ip;
+  ASSERT_EQ(EngineMd::GetLocalHostIp(host_ip), SUCCESS);
 
   std::vector<EndpointConfig> endpoint_list;
   EXPECT_EQ(BuildEndpointListFromLocalCommRes(local_comm_res, endpoint_list), SUCCESS);
   ASSERT_EQ(endpoint_list.size(), 1U);
-  EXPECT_TRUE(endpoint_list[0].server_id.empty());
+  EXPECT_EQ(endpoint_list[0].server_id, host_ip);
 }
 
-TEST_F(EndpointGeneratorUTest, ParseLocalCommResIgnoresEndpointServerId) {
+TEST_F(EndpointGeneratorUTest, ParseLocalCommResPreservesEndpointServerId) {
   std::string local_comm_res =
-      R"({"version":"1.3","net_instance_id":"same_superpod","endpoint_list":[)"
+      R"({"version":"1.3","net_instance_id":"same_superpod","server_id":"top-server","endpoint_list":[)"
       R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"host",)"
-      R"("server_id":"legacy-server"}]})";
+      R"("server_id":"edge-server"},)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070009","placement":"host"}]})";
 
   std::vector<EndpointConfig> endpoint_list;
   EXPECT_EQ(BuildEndpointListFromLocalCommRes(local_comm_res, endpoint_list), SUCCESS);
+  ASSERT_EQ(endpoint_list.size(), 2U);
+  EXPECT_EQ(endpoint_list[0].server_id, "edge-server");
+  EXPECT_EQ(endpoint_list[1].server_id, "top-server");
+}
+
+TEST_F(EndpointGeneratorUTest, ParseLocalCommResPreservesDeviceInfoLocalId) {
+  const nlohmann::json config =
+      nlohmann::json::parse(R"({"net_instance_id":"same_superpod","server_id":"top-server","endpoint_list":[)"
+                            R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"device",)"
+                            R"("dst_eid":"npu:0","device_info":{"phy_device_id":3,"local_id":8}}]})");
+
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_EQ(EndpointGenerator::ParseLocalCommRes(config, "top-server", endpoint_list), SUCCESS);
   ASSERT_EQ(endpoint_list.size(), 1U);
-  EXPECT_TRUE(endpoint_list[0].server_id.empty());
+  EXPECT_EQ(endpoint_list[0].device_info.phy_device_id, 3);
+  EXPECT_EQ(endpoint_list[0].device_info.local_id, 8);
+  EXPECT_EQ(endpoint_list[0].server_id, "top-server");
+}
+
+TEST_F(EndpointGeneratorUTest, ParseLocalCommResAppliesTopLevelLocalIdToDeviceEndpoints) {
+  const nlohmann::json config = nlohmann::json::parse(
+      R"({"net_instance_id":"same_superpod","server_id":"top-server","local_id":8,"endpoint_list":[)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"device","dst_eid":"npu:0"},)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070009","placement":"host"}]})");
+
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_EQ(EndpointGenerator::ParseLocalCommRes(config, "top-server", endpoint_list), SUCCESS);
+  ASSERT_EQ(endpoint_list.size(), 2U);
+  EXPECT_EQ(endpoint_list[0].device_info.local_id, 8);
+  EXPECT_EQ(endpoint_list[1].device_info.local_id, -1);
+}
+
+TEST_F(EndpointGeneratorUTest, ParseLocalCommResRejectsInvalidEdgeServerIdWithContext) {
+  const nlohmann::json config =
+      nlohmann::json::parse(R"({"net_instance_id":"same_superpod","endpoint_list":[)"
+                            R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"device",)"
+                            R"("dst_eid":"npu:0","server_id":123}]})");
+  auto slog = std::make_shared<llm::LogCaptureStub>();
+  slog->AddCapturePattern("invalid edge server_id=123");
+  slog->AddCapturePattern("endpoint_index=0");
+  struct RestoreSlogStub {
+    ~RestoreSlogStub() {
+      llm::SlogStub::SetInstance(nullptr);
+    }
+  } restore_slog;
+  llm::SlogStub::SetInstance(slog);
+
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_EQ(EndpointGenerator::ParseLocalCommRes(config, "top-server", endpoint_list), PARAM_INVALID);
+  (void)restore_slog;
+  EXPECT_TRUE(slog->IsPatternCaptured("invalid edge server_id=123"));
+  EXPECT_TRUE(slog->IsPatternCaptured("endpoint_index=0"));
+}
+
+TEST_F(EndpointGeneratorUTest, ParseLocalCommResValidatesLocalIdRangeBoundaries) {
+  const auto build_config = [](const std::string &local_id) {
+    return nlohmann::json::parse(
+        R"({"net_instance_id":"same_superpod","local_id":)" + local_id +
+        R"(,"endpoint_list":[{"protocol":"ub_ctp",)"
+        R"("comm_id":"00010002000300040005000600070008","placement":"device","dst_eid":"npu:0"}]})");
+  };
+  for (const std::string invalid_local_id : {"-2", "2147483648"}) {
+    SCOPED_TRACE(invalid_local_id);
+    std::vector<EndpointConfig> endpoint_list;
+    EXPECT_EQ(EndpointGenerator::ParseLocalCommRes(build_config(invalid_local_id), "top-server", endpoint_list),
+              PARAM_INVALID);
+  }
+
+  std::vector<EndpointConfig> endpoint_list;
+  ASSERT_EQ(EndpointGenerator::ParseLocalCommRes(build_config("2147483647"), "top-server", endpoint_list), SUCCESS);
+  ASSERT_EQ(endpoint_list.size(), 1U);
+  EXPECT_EQ(endpoint_list[0].device_info.local_id, 2147483647);
+}
+
+TEST_F(EndpointGeneratorUTest, ParseLocalCommResRejectsInvalidTopLevelLocalId) {
+  const nlohmann::json config = nlohmann::json::parse(
+      R"({"net_instance_id":"same_superpod","local_id":"8","endpoint_list":[)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"device","dst_eid":"npu:0"}]})");
+
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_EQ(EndpointGenerator::ParseLocalCommRes(config, "", endpoint_list), PARAM_INVALID);
+}
+
+TEST_F(EndpointGeneratorUTest, BuildEndpointListLegacyNpuDstWithoutLocalIdFailsWhenDefaultTopoUnavailable) {
+  DcmiStubSetInitRet(0);
+  DcmiStubSetMainboardId(0x3, 0);
+  DcmiStubSetLogicId(0, 0);
+  DcmiStubSetSuperPodType(0);
+  std::string local_comm_res =
+      R"({"version":"1.3","net_instance_id":"same_superpod","endpoint_list":[)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"device","dst_eid":"npu:0"}]})";
+  auto slog = std::make_shared<llm::LogCaptureStub>();
+  slog->AddCapturePattern("please use the latest hixl_tool to regenerate LocalCommRes");
+  struct RestoreSlogStub {
+    ~RestoreSlogStub() {
+      llm::SlogStub::SetInstance(nullptr);
+    }
+  } restore_slog;
+  llm::SlogStub::SetInstance(slog);
+
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_NE(BuildEndpointListFromLocalCommRes(local_comm_res, endpoint_list), SUCCESS);
+  (void)restore_slog;
+  EXPECT_TRUE(slog->IsPatternCaptured("please use the latest hixl_tool to regenerate LocalCommRes"));
+}
+
+TEST_F(EndpointGeneratorUTest, BuildEndpointListLegacyNpuDstWithLocalIdSkipsDefaultTopoResolution) {
+  const std::string local_comm_res =
+      R"({"version":"1.3","net_instance_id":"same_superpod","server_id":"top-server","local_id":0,"endpoint_list":[)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"device","dst_eid":"npu:0"}]})";
+  std::string mutable_lcr = local_comm_res;
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_EQ(BuildEndpointListFromLocalCommRes(mutable_lcr, endpoint_list), SUCCESS);
+  ASSERT_EQ(endpoint_list.size(), 1U);
+  EXPECT_EQ(endpoint_list[0].device_info.local_id, 0);
+}
+
+TEST_F(EndpointGeneratorUTest, BuildEndpointListManualFm16FillsTopoLocalIdAndSuperPodServerId) {
+  DcmiStubSetInitRet(0);
+  DcmiStubSetMainboardId(0x3, 0);
+  DcmiStubForceLogicId(7);
+  DcmiStubSetSuperPodId(8, 0);
+  DcmiStubSetServerIndex(1);
+  char dir[] = "/tmp/hixl_manual_fm16_XXXXXX";
+  ASSERT_NE(mkdtemp(dir), nullptr);
+  const std::string topo_path = std::string(dir) + "/atlas_850_2.json";
+  {
+    std::ofstream out(topo_path.c_str());
+    out << R"({"edge_list":[{"local_a":0,"local_b":1,"link_type":"PEER2PEER","topo_type":"1DMESH"}]})";
+  }
+  mmpa_stub_->fake_real_path_ = topo_path;
+  mmpa_stub_->real_path_ok_ = true;
+  std::string local_comm_res =
+      R"({"version":"1.3","net_instance_id":"same_superpod","endpoint_list":[)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"device","dst_eid":"npu:0"},)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070009","placement":"host"}]})";
+  std::map<AscendString, AscendString> options;
+  options[hixl::OPTION_LOCAL_COMM_RES] = AscendString(local_comm_res.c_str());
+  const std::string global_cfg = R"({"topo_file_path":")" + topo_path + R"("})";
+  options[hixl::OPTION_GLOBAL_RESOURCE_CONFIG] = AscendString(global_cfg.c_str());
+  HixlOptions parsed;
+  ASSERT_EQ(HixlOptions::Parse(options, parsed), SUCCESS);
+
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_EQ(EndpointGenerator::BuildEndpointList(parsed, "127.0.0.1:26000", local_comm_res, endpoint_list), SUCCESS);
+  ASSERT_EQ(endpoint_list.size(), 2U);
+  EXPECT_EQ(endpoint_list[0].device_info.local_id, 15);
+  EXPECT_EQ(endpoint_list[0].server_id, "8");
+  EXPECT_EQ(endpoint_list[1].server_id, "8");
+
+  mmpa_stub_->real_path_ok_ = false;
+  mmpa_stub_->fake_real_path_.clear();
+  unlink(topo_path.c_str());
+  rmdir(dir);
+  DcmiStubSetLogicId(0, 0);
+  DcmiStubSetServerIndex(0);
+  DcmiStubSetSuperPodId(0, 0);
+}
+
+TEST_F(EndpointGeneratorUTest, BuildEndpointListManualStdCardSkipsFm16TopoResolution) {
+  DcmiStubSetInitRet(0);
+  DcmiStubSetMainboardId(0x6cU, 0);
+  DcmiStubSetLogicId(0, 0);
+  std::string host_ip;
+  ASSERT_EQ(EngineMd::GetLocalHostIp(host_ip), SUCCESS);
+  std::string local_comm_res =
+      R"({"version":"1.3","net_instance_id":"same_superpod","endpoint_list":[)"
+      R"({"protocol":"ub_ctp","comm_id":"00010002000300040005000600070008","placement":"device","dst_eid":"npu:0"}]})";
+  std::map<AscendString, AscendString> options;
+  options[hixl::OPTION_LOCAL_COMM_RES] = AscendString(local_comm_res.c_str());
+  HixlOptions parsed;
+  ASSERT_EQ(HixlOptions::Parse(options, parsed), SUCCESS);
+
+  std::vector<EndpointConfig> endpoint_list;
+  EXPECT_EQ(EndpointGenerator::BuildEndpointList(parsed, "127.0.0.1:26000", local_comm_res, endpoint_list), SUCCESS);
+  ASSERT_EQ(endpoint_list.size(), 1U);
+  EXPECT_EQ(endpoint_list[0].device_info.local_id, 3);
+  EXPECT_EQ(endpoint_list[0].server_id, host_ip);
+  DcmiStubSetMainboardId(0x3U, 0);
 }
 
 TEST_F(EndpointGeneratorUTest, ParseLocalCommResRejectsInvalidTopLevelServerId) {

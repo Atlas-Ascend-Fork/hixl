@@ -37,6 +37,17 @@
 namespace hixl {
 namespace {
 
+constexpr size_t kMaxJsonLogPreviewLength = 128U;
+
+std::string JsonLogPreview(const nlohmann::json &value) {
+  std::string text = value.dump();
+  if (text.size() > kMaxJsonLogPreviewLength) {
+    text.resize(kMaxJsonLogPreviewLength);
+    text += "...";
+  }
+  return text;
+}
+
 void ParseDeviceInfo(const nlohmann::json &item, EndpointConfig &endpoint) {
   if (!item.contains("device_info") || !item["device_info"].is_object()) {
     return;
@@ -273,7 +284,14 @@ Status EndpointGenerator::ParseEndpointListFromLocalCommRes(const HixlOptions &o
   try {
     nlohmann::json config = nlohmann::json::parse(local_comm_res);
     std::string server_id;
-    HIXL_CHK_STATUS_RET(ParseJsonField(config, "server_id", server_id, false), "Failed to parse server_id");
+    if (config.contains("server_id")) {
+      const auto &server_id_json = config["server_id"];
+      const std::string server_id_preview = JsonLogPreview(server_id_json);
+      HIXL_CHK_BOOL_RET_STATUS(server_id_json.is_string(), PARAM_INVALID,
+                               "[ParseEndpointListFromLocalCommRes] invalid server_id=%s (type=%s), expect string",
+                               server_id_preview.c_str(), server_id_json.type_name());
+      server_id = server_id_json.get<std::string>();
+    }
     bool has_valid_endpoint_list = config.contains("net_instance_id") && config["net_instance_id"].is_string() &&
                                    config.contains("endpoint_list") && config["endpoint_list"].is_array() &&
                                    !config["endpoint_list"].empty();
@@ -306,12 +324,128 @@ Status EndpointGenerator::FilterEndpointListByProtocolDesc(const HixlOptions &op
   return SUCCESS;
 }
 
+namespace {
+bool IsServerIdUnset(const std::string &server_id) {
+  return server_id.empty() || server_id == "-1";
+}
+
+bool HasNpuPlaceholderDeviceEdge(const std::vector<EndpointConfig> &endpoint_list) {
+  return std::any_of(endpoint_list.cbegin(), endpoint_list.cend(), [](const EndpointConfig &ep) {
+    return ep.placement == kPlacementDevice && IsNpuPlaceholderDstEid(ep.dst_eid);
+  });
+}
+
+bool NeedsManualLocalCommResSupplement(const std::vector<EndpointConfig> &endpoint_list) {
+  return std::any_of(endpoint_list.cbegin(), endpoint_list.cend(), [](const EndpointConfig &ep) {
+    return (ep.placement == kPlacementDevice && ep.device_info.local_id < 0) || IsServerIdUnset(ep.server_id);
+  });
+}
+
+bool NeedsFm16TopoResolution(const std::vector<EndpointConfig> &endpoint_list) {
+  return HasNpuPlaceholderDeviceEdge(endpoint_list) && NeedsManualLocalCommResSupplement(endpoint_list);
+}
+
+Status GetLocalPhyDeviceId(int32_t &phy_device_id) {
+  uint32_t device_count = 0U;
+  HIXL_CHK_ACL_RET(aclrtGetDeviceCount(&device_count), "aclrtGetDeviceCount failed");
+  HIXL_CHK_BOOL_RET_STATUS(device_count > 0U, PARAM_INVALID,
+                           "device endpoint requires local NPU device, but device count is 0");
+  int32_t logic_device_id = 0;
+  HIXL_CHK_ACL_RET(aclrtGetDevice(&logic_device_id));
+  HIXL_CHK_ACL_RET(aclrtGetPhyDevIdByLogicDevId(logic_device_id, &phy_device_id));
+  return SUCCESS;
+}
+
+Status ResolveManualLocalCommResTopoIds(const std::vector<EndpointConfig> &endpoint_list,
+                                        const std::string &configured_topo_path, std::string &effective_topo_path,
+                                        int32_t &local_id_value, std::string &server_id_value) {
+  effective_topo_path = configured_topo_path;
+  local_id_value = -1;
+  server_id_value.clear();
+  if (!NeedsFm16TopoResolution(endpoint_list)) {
+    return SUCCESS;
+  }
+  int32_t phy_device_id = -1;
+  HIXL_CHK_STATUS_RET(GetLocalPhyDeviceId(phy_device_id),
+                      "[BuildEndpointList] failed to get local phy device id for manual LocalCommRes");
+  if (configured_topo_path.empty()) {
+    uint32_t mainboard_id = 0U;
+    HIXL_CHK_STATUS_RET(GetMainboardId(phy_device_id, mainboard_id),
+                        "[BuildEndpointList] GetMainboardId failed for manual LocalCommRes, phy_device_id=%d",
+                        phy_device_id);
+    if (IsStdCardMainboard(mainboard_id)) {
+      return SUCCESS;
+    }
+  }
+  TopoData topo_data;
+  Fm16SpodSnapshot snapshot;
+  const Status ret = ResolveDeviceTopoInfo(phy_device_id, configured_topo_path, topo_data, snapshot);
+  if (ret != SUCCESS) {
+    HIXL_LOGE(ret,
+              "[BuildEndpointList] failed to resolve current environment topo info for manual LocalCommRes, "
+              "phy_device_id=%d, ret=%d, please use the latest hixl_tool to regenerate LocalCommRes",
+              phy_device_id, static_cast<int32_t>(ret));
+    return ret;
+  }
+  effective_topo_path = topo_data.path;
+  if (!topo_data.is_fm16) {
+    return SUCCESS;
+  }
+  HIXL_CHK_STATUS_RET(ResolveSelfTopoId(phy_device_id, topo_data, snapshot, local_id_value),
+                      "[BuildEndpointList] failed to resolve FM16 topo id for manual LocalCommRes, phy_device_id=%d",
+                      phy_device_id);
+  server_id_value = std::to_string(snapshot.super_pod_id);
+  return SUCCESS;
+}
+
+Status ResolveManualLocalCommResServerId(bool need_server_id, std::string &server_id_value) {
+  if (!need_server_id || !server_id_value.empty()) {
+    return SUCCESS;
+  }
+  HIXL_CHK_STATUS_RET(EngineMd::GetLocalHostIp(server_id_value),
+                      "[BuildEndpointList] GetLocalHostIp failed for manual LocalCommRes");
+  HIXL_CHK_BOOL_RET_STATUS(!server_id_value.empty(), FAILED,
+                           "[BuildEndpointList] GetLocalHostIp returned empty for manual LocalCommRes");
+  return SUCCESS;
+}
+
+void ApplyManualLocalCommResIdentity(std::vector<EndpointConfig> &endpoint_list, int32_t local_id_value,
+                                     const std::string &server_id_value) {
+  for (auto &ep : endpoint_list) {
+    if (local_id_value >= 0 && ep.placement == kPlacementDevice && ep.device_info.local_id < 0) {
+      ep.device_info.local_id = local_id_value;
+    }
+    if (IsServerIdUnset(ep.server_id) && !server_id_value.empty()) {
+      ep.server_id = server_id_value;
+    }
+  }
+}
+
+Status SupplementManualLocalCommResIdentity(std::vector<EndpointConfig> &endpoint_list,
+                                            const std::string &configured_topo_path, std::string &effective_topo_path) {
+  effective_topo_path = configured_topo_path;
+  if (!NeedsManualLocalCommResSupplement(endpoint_list)) {
+    return SUCCESS;
+  }
+  const bool need_server_id = std::any_of(endpoint_list.cbegin(), endpoint_list.cend(),
+                                          [](const EndpointConfig &ep) { return IsServerIdUnset(ep.server_id); });
+  int32_t local_id_value = -1;
+  std::string server_id_value;
+  HIXL_CHK_STATUS_RET(ResolveManualLocalCommResTopoIds(endpoint_list, configured_topo_path, effective_topo_path,
+                                                       local_id_value, server_id_value),
+                      "[BuildEndpointList] failed to resolve manual LocalCommRes topo ids");
+  HIXL_CHK_STATUS_RET(ResolveManualLocalCommResServerId(need_server_id, server_id_value),
+                      "[BuildEndpointList] failed to resolve manual LocalCommRes server_id");
+  ApplyManualLocalCommResIdentity(endpoint_list, local_id_value, server_id_value);
+  HIXL_LOGI("[BuildEndpointList] supplemented manual LocalCommRes, topo_path=%s, local_id=%d, server_id=%s",
+            effective_topo_path.c_str(), local_id_value, server_id_value.c_str());
+  return SUCCESS;
+}
+}  // namespace
+
 Status EndpointGenerator::BuildEndpointList(const HixlOptions &options, const std::string &local_engine,
                                             std::string &local_comm_res, std::vector<EndpointConfig> &endpoint_list) {
   endpoint_list.clear();
-  const auto topo_path = options.TopoFilePath();
-  const bool user_provided_topo = topo_path.has_value() && !topo_path->empty();
-
   // Step 1: Parse endpoint_list from localCommRes
   HIXL_CHK_STATUS_RET(ParseEndpointListFromLocalCommRes(options, local_comm_res, endpoint_list),
                       "ParseEndpointListFromLocalCommRes failed");
@@ -322,7 +456,11 @@ Status EndpointGenerator::BuildEndpointList(const HixlOptions &options, const st
                                          [](const EndpointConfig &ep) { return ep.protocol != kProtocolRoce; }),
                           endpoint_list.end());
     }
-    HIXL_CHK_STATUS_RET(PopulateLocalDeviceInfo(endpoint_list, user_provided_topo), "PopulateLocalDeviceInfo failed");
+    std::string effective_topo_path;
+    HIXL_CHK_STATUS_RET(
+        SupplementManualLocalCommResIdentity(endpoint_list, options.TopoFilePath().value_or(""), effective_topo_path),
+        "SupplementManualLocalCommResIdentity failed");
+    HIXL_CHK_STATUS_RET(PopulateLocalDeviceInfo(endpoint_list, effective_topo_path), "PopulateLocalDeviceInfo failed");
     return SUCCESS;
   }
 
@@ -336,7 +474,8 @@ Status EndpointGenerator::BuildEndpointList(const HixlOptions &options, const st
   HIXL_CHK_STATUS_RET(AutoGenEndpointList(options, local_engine, endpoint_list), "AutoGenEndpointList failed");
   HIXL_CHK_BOOL_RET_STATUS(!endpoint_list.empty(), PARAM_INVALID,
                            "[HixlEngine] endpoint_list is empty after all generation attempts");
-  HIXL_CHK_STATUS_RET(PopulateLocalDeviceInfo(endpoint_list, user_provided_topo), "PopulateLocalDeviceInfo failed");
+  HIXL_CHK_STATUS_RET(PopulateLocalDeviceInfo(endpoint_list, options.TopoFilePath().value_or("")),
+                      "PopulateLocalDeviceInfo failed");
   return SUCCESS;
 }
 
@@ -557,6 +696,81 @@ Status EndpointGenerator::DeserializeEndpointConfigList(const std::string &json_
   return SUCCESS;
 }
 
+static Status ParseTopLevelLocalId(const nlohmann::json &config, int32_t &top_level_local_id) {
+  top_level_local_id = -1;
+  if (!config.contains("local_id")) {
+    return SUCCESS;
+  }
+  const auto &local_id_json = config["local_id"];
+  const bool is_int = local_id_json.is_number_integer() || local_id_json.is_number_unsigned();
+  const std::string local_id_preview = JsonLogPreview(local_id_json);
+  HIXL_CHK_BOOL_RET_STATUS(is_int, PARAM_INVALID,
+                           "[ParseLocalCommRes] invalid local_id=%s (type=%s), expect integer in range "
+                           "-1..2147483647",
+                           local_id_preview.c_str(), local_id_json.type_name());
+  int64_t local_id_value = 0;
+  if (local_id_json.is_number_unsigned()) {
+    const uint64_t unsigned_value = local_id_json.get<uint64_t>();
+    HIXL_CHK_BOOL_RET_STATUS(
+        unsigned_value <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()), PARAM_INVALID,
+        "[ParseLocalCommRes] invalid local_id=%" PRIu64 ", expect integer in range -1..2147483647", unsigned_value);
+    local_id_value = static_cast<int64_t>(unsigned_value);
+  } else {
+    local_id_value = local_id_json.get<int64_t>();
+  }
+  HIXL_CHK_BOOL_RET_STATUS(
+      local_id_value >= -1 && local_id_value <= static_cast<int64_t>(std::numeric_limits<int32_t>::max()),
+      PARAM_INVALID, "[ParseLocalCommRes] invalid local_id=%" PRId64 ", expect integer in range -1..2147483647",
+      local_id_value);
+  top_level_local_id = static_cast<int32_t>(local_id_value);
+  return SUCCESS;
+}
+
+static Status ParseLocalCommResEndpoint(const nlohmann::json &item, size_t item_index,
+                                        const std::string &net_instance_id, const std::string &server_id,
+                                        int32_t top_level_local_id, EndpointConfig &endpoint, bool &has_ubg,
+                                        bool &has_uboe) {
+  HIXL_CHK_STATUS_RET(ParseJsonField(item, "protocol", endpoint.protocol), "Failed to parse protocol");
+  HIXL_CHK_STATUS_RET(ParseJsonField(item, "comm_id", endpoint.comm_id), "Failed to parse comm_id");
+  HIXL_CHK_STATUS_RET(ParseJsonField(item, "placement", endpoint.placement), "Failed to parse placement");
+  HIXL_CHK_BOOL_RET_STATUS(
+      EndpointGeneratorBase::IsSupportedProtocolDesc(endpoint.protocol, endpoint.placement), PARAM_INVALID,
+      "[ParseLocalCommRes] unsupported endpoint protocol or placement: %s:%s, expect protocol in "
+      "(roce, hccs, ub_ctp, uboe, ub_rtp, pcie) and placement in (device, host); uboe/ub_rtp/pcie support device only",
+      endpoint.protocol.c_str(), endpoint.placement.c_str());
+  if (endpoint.protocol == kProtocolUbRtp) {
+    has_ubg = true;
+  } else if (endpoint.protocol == kProtocolUboe) {
+    has_uboe = true;
+  }
+  HIXL_CHK_STATUS_RET(ParseJsonField(item, "plane", endpoint.plane, false), "Failed to parse plane");
+  HIXL_CHK_STATUS_RET(ParseJsonField(item, "dst_eid", endpoint.dst_eid, false), "Failed to parse dst_eid");
+  if (endpoint.protocol == kProtocolUbCtp) {
+    HIXL_CHK_STATUS_RET(
+        NormalizeDstEidList(endpoint.dst_eid),
+        "Failed to normalize dst_eid, comm_id_length:%zu, comm_id:%.*s, dst_eid_length:%zu, dst_eid:%.*s",
+        endpoint.comm_id.size(), kMaxConfigLogPreviewLength, endpoint.comm_id.c_str(), endpoint.dst_eid.size(),
+        kMaxConfigLogPreviewLength, endpoint.dst_eid.c_str());
+  }
+  endpoint.net_instance_id = net_instance_id;
+  std::string edge_server_id;
+  if (item.contains("server_id")) {
+    const auto &edge_server_id_json = item["server_id"];
+    const std::string edge_server_id_preview = JsonLogPreview(edge_server_id_json);
+    HIXL_CHK_BOOL_RET_STATUS(edge_server_id_json.is_string(), PARAM_INVALID,
+                             "[ParseLocalCommRes] invalid edge server_id=%s (type=%s), endpoint_index=%zu, "
+                             "expect string",
+                             edge_server_id_preview.c_str(), edge_server_id_json.type_name(), item_index);
+    edge_server_id = edge_server_id_json.get<std::string>();
+  }
+  endpoint.server_id = edge_server_id.empty() ? server_id : edge_server_id;
+  ParseDeviceInfo(item, endpoint);
+  if (endpoint.placement == kPlacementDevice && endpoint.device_info.local_id < 0 && top_level_local_id >= 0) {
+    endpoint.device_info.local_id = top_level_local_id;
+  }
+  return SUCCESS;
+}
+
 Status EndpointGenerator::ParseLocalCommRes(const nlohmann::json &config, const std::string &server_id,
                                             std::vector<EndpointConfig> &endpoint_list) {
   HIXL_CHK_BOOL_RET_STATUS(config.contains("net_instance_id") && config["net_instance_id"].is_string(), PARAM_INVALID,
@@ -565,34 +779,17 @@ Status EndpointGenerator::ParseLocalCommRes(const nlohmann::json &config, const 
                            "local_comm_res missing endpoint_list, expect array field");
 
   const std::string net_instance_id = config["net_instance_id"].get<std::string>();
+  int32_t top_level_local_id = -1;
+  HIXL_CHK_STATUS_RET(ParseTopLevelLocalId(config, top_level_local_id), "Failed to parse top-level local_id");
   endpoint_list.clear();
   bool has_ubg = false;
   bool has_uboe = false;
-  for (const auto &item : config["endpoint_list"]) {
+  const auto &endpoint_json_list = config["endpoint_list"];
+  for (size_t item_index = 0U; item_index < endpoint_json_list.size(); ++item_index) {
     EndpointConfig endpoint{};
-    HIXL_CHK_STATUS_RET(ParseJsonField(item, "protocol", endpoint.protocol), "Failed to parse protocol");
-    HIXL_CHK_STATUS_RET(ParseJsonField(item, "comm_id", endpoint.comm_id), "Failed to parse comm_id");
-    HIXL_CHK_STATUS_RET(ParseJsonField(item, "placement", endpoint.placement), "Failed to parse placement");
-    HIXL_CHK_BOOL_RET_STATUS(EndpointGeneratorBase::IsSupportedProtocolDesc(endpoint.protocol, endpoint.placement),
-                             PARAM_INVALID, "Unsupported endpoint protocol or placement: %s:%s",
-                             endpoint.protocol.c_str(), endpoint.placement.c_str());
-    if (endpoint.protocol == kProtocolUbRtp) {
-      has_ubg = true;
-    } else if (endpoint.protocol == kProtocolUboe) {
-      has_uboe = true;
-    }
-    HIXL_CHK_STATUS_RET(ParseJsonField(item, "plane", endpoint.plane, false), "Failed to parse plane");
-    HIXL_CHK_STATUS_RET(ParseJsonField(item, "dst_eid", endpoint.dst_eid, false), "Failed to parse dst_eid");
-    if (endpoint.protocol == kProtocolUbCtp) {
-      HIXL_CHK_STATUS_RET(
-          NormalizeDstEidList(endpoint.dst_eid),
-          "Failed to normalize dst_eid, comm_id_length:%zu, comm_id:%.*s, dst_eid_length:%zu, dst_eid:%.*s",
-          endpoint.comm_id.size(), kMaxConfigLogPreviewLength, endpoint.comm_id.c_str(), endpoint.dst_eid.size(),
-          kMaxConfigLogPreviewLength, endpoint.dst_eid.c_str());
-    }
-    endpoint.net_instance_id = net_instance_id;
-    endpoint.server_id = server_id;
-    ParseDeviceInfo(item, endpoint);
+    HIXL_CHK_STATUS_RET(ParseLocalCommResEndpoint(endpoint_json_list[item_index], item_index, net_instance_id,
+                                                  server_id, top_level_local_id, endpoint, has_ubg, has_uboe),
+                        "Failed to parse endpoint");
     endpoint_list.emplace_back(std::move(endpoint));
   }
   HIXL_CHK_BOOL_RET_STATUS(!(has_ubg && has_uboe), PARAM_INVALID,
@@ -622,47 +819,46 @@ static Status ReadGen2SuperPodIds(int32_t logic_device_id, int64_t &super_device
   return SUCCESS;
 }
 
-static Status StampFm16LocalId(int32_t phy_device_id, std::vector<EndpointConfig> &endpoint_list,
-                               bool user_provided_topo) {
-  HIXL_CHK_STATUS_RET(ValidateFm16DstEids(endpoint_list),
-                      "[PopulateLocalDeviceInfo] invalid FM16 dst_eid, phy_device_id=%d", phy_device_id);
-  bool need_local_id = false;
-  for (const auto &ep : endpoint_list) {
-    if (ep.placement == kPlacementDevice && IsNpuPlaceholderDstEid(ep.dst_eid)) {
-      need_local_id = true;
-      break;
-    }
-  }
-  if (!need_local_id) {
-    return SUCCESS;
-  }
-  // GetMainboardId chooses the default topo. A user topo skips it. Without a user topo, a failed
-  // query stops here so a standard-card phy id is not rewritten as an FM16 topo id.
-  if (!user_provided_topo) {
-    uint32_t mainboard_id = 0U;
-    HIXL_CHK_STATUS_RET(GetMainboardId(phy_device_id, mainboard_id),
-                        "[PopulateLocalDeviceInfo] GetMainboardId failed, phy_device_id=%d", phy_device_id);
-    if (IsStdCardMainboard(mainboard_id)) {
-      return SUCCESS;
-    }
-  }
-  int32_t topo_id = -1;
-  HIXL_CHK_STATUS_RET(MapPhyDeviceToFm16TopoId(phy_device_id, topo_id),
-                      "[PopulateLocalDeviceInfo] failed to map FM16 local id, phy_device_id=%d", phy_device_id);
-  for (auto &ep : endpoint_list) {
-    if (ep.placement == kPlacementDevice && IsNpuPlaceholderDstEid(ep.dst_eid)) {
-      ep.device_info.local_id = topo_id;
-    }
-  }
-  return SUCCESS;
-}
-
 bool EndpointGenerator::HasDeviceEndpoint(const std::vector<EndpointConfig> &endpoint_list) {
   return std::any_of(endpoint_list.cbegin(), endpoint_list.cend(),
                      [](const EndpointConfig &ep) { return ep.placement == kPlacementDevice; });
 }
 
-Status EndpointGenerator::PopulateLocalDeviceInfo(std::vector<EndpointConfig> &endpoint_list, bool user_provided_topo) {
+static Status ResolveLegacyFm16TopoId(const std::vector<EndpointConfig> &endpoint_list, int32_t phy_device_id,
+                                      const std::string &topo_path, int32_t &fm16_topo_id) {
+  fm16_topo_id = -1;
+  if (!IsFm16TopoFilePath(topo_path)) {
+    return SUCCESS;
+  }
+  for (const auto &ep : endpoint_list) {
+    if (ep.placement == kPlacementDevice && ep.device_info.local_id < 0 && IsNpuPlaceholderDstEid(ep.dst_eid)) {
+      HIXL_CHK_STATUS_RET(MapPhyDeviceToFm16TopoId(phy_device_id, fm16_topo_id),
+                          "[PopulateLocalDeviceInfo] failed to map FM16 local id, phy_device_id=%d", phy_device_id);
+      break;
+    }
+  }
+  return SUCCESS;
+}
+
+static void FillDeviceEndpointLocalInfo(EndpointConfig &ep, int32_t phy_device_id, int32_t fm16_topo_id,
+                                        int64_t super_device_id, int64_t super_pod_id, int64_t server_id) {
+  if (ep.placement != kPlacementDevice) {
+    return;
+  }
+  ep.device_info.phy_device_id = phy_device_id;
+  if (ep.device_info.local_id < 0) {
+    const bool need_fm16_topo_id = fm16_topo_id >= 0 && IsNpuPlaceholderDstEid(ep.dst_eid);
+    ep.device_info.local_id = need_fm16_topo_id ? fm16_topo_id : phy_device_id;
+  }
+  ep.device_info.super_device_id = super_device_id;
+  ep.device_info.super_pod_id = super_pod_id;
+  if (server_id >= 0) {
+    ep.device_info.server_id = server_id;
+  }
+}
+
+Status EndpointGenerator::PopulateLocalDeviceInfo(std::vector<EndpointConfig> &endpoint_list,
+                                                  const std::string &topo_path) {
   if (!HasDeviceEndpoint(endpoint_list)) {
     return SUCCESS;
   }
@@ -678,6 +874,10 @@ Status EndpointGenerator::PopulateLocalDeviceInfo(std::vector<EndpointConfig> &e
   HIXL_CHK_ACL_RET(aclrtGetDevice(&logic_device_id));
   int32_t phy_device_id = -1;
   HIXL_CHK_ACL_RET(aclrtGetPhyDevIdByLogicDevId(logic_device_id, &phy_device_id));
+  const Status validate_ret = ValidateNpuDstEids(endpoint_list, phy_device_id);
+  if (validate_ret != SUCCESS) {
+    return validate_ret;
+  }
 
   int64_t super_device_id = -1;
   int64_t super_pod_id = -1;
@@ -686,20 +886,13 @@ Status EndpointGenerator::PopulateLocalDeviceInfo(std::vector<EndpointConfig> &e
     HIXL_CHK_STATUS_RET(ReadGen2SuperPodIds(logic_device_id, super_device_id, super_pod_id, server_id),
                         "PopulateLocalDeviceInfo ReadGen2SuperPodIds failed, logic_device_id=%d", logic_device_id);
   }
-
+  int32_t fm16_topo_id = -1;
+  HIXL_CHK_STATUS_RET(ResolveLegacyFm16TopoId(endpoint_list, phy_device_id, topo_path, fm16_topo_id),
+                      "PopulateLocalDeviceInfo ResolveLegacyFm16TopoId failed, phy_device_id=%d", phy_device_id);
   for (auto &ep : endpoint_list) {
-    if (ep.placement != kPlacementDevice) {
-      continue;
-    }
-    ep.device_info.phy_device_id = phy_device_id;
-    ep.device_info.local_id = phy_device_id;
-    ep.device_info.super_device_id = super_device_id;
-    ep.device_info.super_pod_id = super_pod_id;
-    if (server_id >= 0) {
-      ep.device_info.server_id = server_id;
-    }
+    FillDeviceEndpointLocalInfo(ep, phy_device_id, fm16_topo_id, super_device_id, super_pod_id, server_id);
   }
-  return StampFm16LocalId(phy_device_id, endpoint_list, user_provided_topo);
+  return SUCCESS;
 }
 
 Status EndpointGenerator::BuildDefaultDeviceEndpointInfoList(

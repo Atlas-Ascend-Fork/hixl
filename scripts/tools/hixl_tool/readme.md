@@ -8,7 +8,7 @@
 
 | 子命令 | 功能 | 默认产物 |
 |--------|------|----------|
-| `host_route`       | 导出本机 Host/CPU 与 NPU 的 EID 清单（可选离线导出） | `host_route.json` |
+| `host_route`       | 导出本机 Host/CPU 与 NPU 的 EID 清单（可选离线导出；**该功能将在下个版本移除**） | `host_route.json` |
 | `local_comm_res`   | 为每个 NPU 生成 LocalCommRes 配置文件 | `local_comm_res_<device_id>_<phy_id>.json` |
 
 ```
@@ -85,11 +85,13 @@ bash build.sh --examples
 
 ## 3. 工具一：host_route（EID 清单导出）
 
+> **弃用预告**：`host_route` 子命令及其 `host_route.json` 生成功能将在下个版本移除。本版本暂保留相关实现，仅提前说明；请使用 `local_comm_res` 子命令生成通信资源配置。
+
 ### 3.1 用途
 
 导出本机全部 NPU 的 Host/CPU 侧 EID（2 口 PG）与 NPU 侧 EID，写入 `host_route.json`，作为**可选的离线 EID 清单**。
 
-> 说明：`local_comm_res` 已不再依赖本产物；本子命令仅作离线巡检/备案用途。
+> 说明：`local_comm_res` 已不再依赖本产物；本子命令仅作离线巡检/备案用途，并将在下个版本移除。
 
 ### 3.2 用法
 
@@ -207,14 +209,16 @@ hixl_tool local_comm_res [options]
 
 - `version`：产物格式版本号（`1.3`）
 - `net_instance_id`：网络实例 ID
-- `server_id`：本机服务器标识。非标卡在device-only下不输出该字段，除非用户JSON或某条端点（例如PCIe）已经带了`server_id`。`--protocol_desc`含`ub_ctp:host`时，按用户字符串、ACL super pod server id、两个host 8口PG EID用`_`拼接的顺序填写。标卡（`0x68` / `0x6A` / `0x6C`）始终写物理网卡IP，包括device-only和不写fullmesh的情况。
+- `server_id`：本机服务器标识。用户JSON顶层给了非空字符串时整份使用该值。未提供时：普通机型（包括device-only）写本机主机IP；`atlas_850_2.json` 的device边写十进制 `super_pod_id`，存在host边时host边和顶层写本机主机IP；标卡（`0x68` / `0x6A` / `0x6C`）写物理网卡IP。不再使用ACL `SUPER_POD_SERVER_ID`，也不再拼接两个host 8口PG EID。边级 `server_id` 仅在边值与顶层不同时输出（例如FM16的D2D边）。
 - `endpoint_list`：端点列表
-  - `protocol`：协议类型（`ub_ctp` / `uboe` / `ub_rtp` / `pcie`）
+  - `protocol`：协议类型（`ub_ctp` / `uboe` / `ub_rtp` / `pcie` / `roce` / `ubmem`）
   - `comm_id`：通信标识（EID 或 IP）
   - `placement`：位置（`device` / `host`）
   - `plane`：平面（`plane_pg_0` / `plane_pg_1`）
   - `net_instance_id`：所属网络实例
-  - `dst_eid`：可选。普通fullmesh为对端端口EID。16卡fullmesh的mesh边写成 `npu:<topo id>`，不是对端物理EID。topo id为该形态拓扑中的对端节点编号，范围为0到15，只接受规范十进制且不允许前导0（0本身除外），由引擎按本机topo id参与匹配；手动填写非法值返回PARAM_INVALID。
+  - `dst_eid`：可选。Server和PoD的D2D fullmesh统一写成 `npu:<对端号>`，不再写对端端口EID；普通topo写对端物理号，`atlas_850_2.json` 写对端拓扑号（0到15）。只接受规范十进制且不允许前导0（0本身除外）；手动填写非法值返回PARAM_INVALID。用户自己提供的标准EID文件仍按 `comm_id == 对端 dst_eid` 的旧规则匹配。
+  - `server_id`：可选。仅在边级值与顶层不同时输出。
+- `local_id`：可选，顶层只写一次。普通机为物理号，`atlas_850_2.json` 为拓扑号；加载时应用到该文件所有设备边，缺失才补本机物理号。边级不再输出 `device_info`。
 
 ### 4.4 `--protocol_desc` 可取值
 
@@ -229,6 +233,9 @@ hixl_tool local_comm_res [options]
 | `ub_rtp:device` | 生成 UB_RTP（UBG）ScaleOut 端点 |
 | `roce:host` | 生成Host RoCE端点。失败则该设备生成失败 |
 | `pcie:device` | 生成 PCIe device 端点。必须写全 `pcie:device`，不支持 `pcie` 简写或 `pcie:host`。topo 中当前 NPU 没有 `PCIE` 边时不生成 |
+| `ubmem` | 生成 ubmem device 端点（`comm_id` 为物理设备号），可与其他协议同时配置 |
+
+> 生成 Host 侧 `ub_ctp` 端点使用 `ub_ctp:host`：单独配置时只保留 Host 侧；配置 `ub_ctp:device,ub_ctp:host` 或简写 `ub_ctp` 时同时生成 Device 和 Host 两侧。
 
 约束：
 
@@ -245,6 +252,12 @@ hixl_tool local_comm_res [options]
 ```bash
 # 全部设备，auto 模式（ScaleOut 按 InterconType + ub_ctp:device）
 ./hixl_tool local_comm_res --output /home/hixl
+
+# 仅生成 host 侧 ub_ctp 端点
+./hixl_tool local_comm_res \
+  --output /home/hixl \
+  --device_id 0 \
+  --protocol_desc ub_ctp:host
 
 # 指定设备 + 显式协议：ub_rtp ScaleOut + device/host侧ub_ctp纯URMA（也可用ub_ctp简写）
 ./hixl_tool local_comm_res \

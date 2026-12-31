@@ -75,7 +75,9 @@ config.transfer_backend = "hixl"
 | endpoint_list[].comm_id | 字符串 | 必选 | 通信标识 | protocol为ub_ctp时填${eid}；protocol为roce时填ipv4/ipv6网卡地址 |
 | endpoint_list[].placement | 字符串 | 必选 | 通信设备位置 | "host"/"device" |
 | endpoint_list[].plane | 字符串 | 可选 | 通信设备平面 | protocol为ub_ctp时，设备区分平面则填写，每个平面唯一（如"plane-a"/"plane-b"） |
-| endpoint_list[].dst_eid | 字符串 | 可选 | 对端标识。一般是对端通信设备的${eid}；16卡fullmesh自动生成的mesh边为`npu:<topo id>`。topo id为该形态拓扑中的对端节点编号，范围为0到15，只接受规范十进制且不允许前导0（0本身除外），由引擎按本机topo id参与匹配；手动填写非法值返回PARAM_INVALID | protocol为ub_ctp且存在fullmesh直连时，一般填写对端${eid}。16卡fullmesh自动生成的mesh边写成`npu:<topo id>`。非法值返回PARAM_INVALID |
+| server_id | 字符串 | 可选 | 本机服务器标识 | 用户顶层非空值优先；未提供时非FM16为本机主机IP；FM16（`atlas_850_2.json`）device边为十进制`super_pod_id`，host边为本机主机IP；边级仅在不同于顶层时输出 |
+| local_id | 整型 | 可选 | 本机NPU匹配标识 | 生成时顶层只写一次：普通机型为物理号，FM16为`server_index`映射的拓扑号；加载时应用到所有device边，旧版FM16缺失时按`atlas_850_2.json` topo路径兜底 |
+| endpoint_list[].dst_eid | 字符串 | 可选 | 对端标识。自动生成的ub_ctp fullmesh边统一为`npu:<对端号>`；普通topo为对端物理号，`atlas_850_2.json`为对端拓扑号（0到15），只接受规范十进制非负整数且不允许前导0（0本身除外），由引擎按本机`local_id`参与匹配；手动填写非法`npu:`值返回PARAM_INVALID | protocol为ub_ctp且存在fullmesh直连时，自动生成边写成`npu:<对端号>`；用户手写标准EID仍按本端`comm_id`等于对端`dst_eid`的旧规则匹配 |
 
 
 **C++调用伪码**:

@@ -64,8 +64,9 @@ class EndpointGenerator {
                                          std::string &host_ip);
   static Status FilterEndpointListByProtocolDesc(const HixlOptions &options,
                                                  std::vector<EndpointConfig> &endpoint_list);
-  // user_provided_topo means the caller already named a topo file, so stamping must not query the mainboard.
-  static Status PopulateLocalDeviceInfo(std::vector<EndpointConfig> &endpoint_list, bool user_provided_topo = false);
+  // Fill local device info; keep local_id already set by LocalCommRes generation or JSON.
+  // topo_path is used only to recognize the FM16 topology for legacy LocalCommRes without local_id.
+  static Status PopulateLocalDeviceInfo(std::vector<EndpointConfig> &endpoint_list, const std::string &topo_path);
   static bool HasDeviceEndpoint(const std::vector<EndpointConfig> &endpoint_list);
 
  private:

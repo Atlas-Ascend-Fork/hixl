@@ -328,7 +328,9 @@ Status LoadAutoGenDeviceTopo(int32_t phy_id, const std::string &explicit_path, b
 
 void MergeLocalCommRes(LocalCommRes &local_comm_res, std::vector<EndpointConfig> &endpoint_list) {
   for (auto &ep : local_comm_res.endpoint_list) {
-    ep.server_id = local_comm_res.server_id;
+    if (ep.server_id.empty()) {
+      ep.server_id = local_comm_res.server_id;
+    }
     endpoint_list.emplace_back(std::move(ep));
   }
 }

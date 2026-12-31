@@ -48,7 +48,8 @@ enum class LocalCommResGenerateMode {
 struct LocalCommRes {
   std::string version;                        // Version string, default "1.3"
   std::string net_instance_id;                // Network instance ID
-  std::string server_id;                      // Server ID (host UB only; empty when unused)
+  std::string server_id;                      // Server ID used for UB matching
+  int32_t local_id = -1;                      // Local NPU id for all device edges; -1 means unset
   std::vector<EndpointConfig> endpoint_list;  // Endpoint list
   // True when endpoint_list came from the standard-card template. Those edges are not filtered.
   bool std_card_template = false;
@@ -78,7 +79,7 @@ struct TopoData {
   std::vector<TopoLink> links;
   std::string path;            // Canonical path of the file that produced links. Empty means not parsed.
   uint32_t mainboard_id = 0U;  // Filled by AutoGen after a successful parse. ParseTopoFile does not set it.
-  bool is_fm16 = false;        // True for atlas_850_2.json, or a topo that is 1DMESH and has no CLOS.
+  bool is_fm16 = false;        // True only when the topo file name is atlas_850_2.json.
 };
 
 // One SPOD_INFO read supplies super_pod_type, server_index, and super_pod_id for a generation.
@@ -130,6 +131,7 @@ struct RouteGenResult {
  * @param [in] is_server Whether the product form is Server (host EID search strategy)
  * @param [out] result route_data + related_npu_ids + host_pg_eid
  * @return SUCCESS on success, other error codes on failure
+ * @deprecated Only used by hixl_tool host_route; this API will be removed in the next release.
  */
 Status GenerateRouteDataViaDsmi(int32_t phy_dev_id, const std::string &topo_path, bool is_server,
                                 RouteGenResult &result);
@@ -218,6 +220,18 @@ Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_pat
 Status ResolveDefaultLocalCommResPaths(int32_t phy_dev_id, std::string &topo_path, Fm16SpodSnapshot &snapshot);
 
 /**
+ * @brief Resolve topo data and FM16 SPOD snapshot for a physical device.
+ *        When explicit_topo_path is empty, the default topo path is resolved from mainboard id and DCMI info.
+ */
+Status ResolveDeviceTopoInfo(int32_t phy_dev_id, const std::string &explicit_topo_path, TopoData &topo_data,
+                             Fm16SpodSnapshot &snapshot);
+
+/**
+ * @brief Resolve local id: FM16 topo id from snapshot on atlas_850_2.json, physical id otherwise.
+ */
+Status ResolveSelfTopoId(int32_t phy_dev_id, const TopoData &topo_data, Fm16SpodSnapshot &snapshot, int32_t &self_id);
+
+/**
  * @brief Load the DCMI SPOD snapshot once for FM16 generation.
  */
 Status LoadFm16SpodSnapshot(int32_t phy_dev_id, Fm16SpodSnapshot &snapshot);
@@ -262,6 +276,13 @@ Status GetClosNetInstanceId(int32_t phy_dev_id, std::string &net_instance_id);
 Status ParseTopoFile(const std::string &topo_path, TopoData &topo_data);
 
 /**
+ * @brief Whether the topo file name is the FM16 topology atlas_850_2.json
+ * @param [in] path Topology file path
+ * @return true when the base name equals atlas_850_2.json
+ */
+bool IsFm16TopoFilePath(const std::string &path);
+
+/**
  * @brief Resolve CLOS die_id of an NPU from topo (min net_layer CLOS group, majority port die)
  * @param [in] topo_data Parsed topology data
  * @param [in] npu_id Physical NPU id
@@ -277,35 +298,28 @@ Status ResolveClosDieIdFromTopo(const TopoData &topo_data, int32_t npu_id, int32
  * @param [in] topo_data Topology data
  * @param [in] npu_rootinfos Rootinfo map of related NPUs
  * @param [in] phy_id Current NPU physical ID
+ * @param [in,out] snapshot FM16 SPOD snapshot cache; loaded on demand
  * @param [out] edges Generated edges
  * @return SUCCESS on success, other error codes on failure
  */
-Status GenerateD2DEdges(const TopoData &topo_data, const std::map<int32_t, NpuRootInfo> &npu_rootinfos, int32_t phy_id,
-                        std::vector<EndpointConfig> &edges);
+Status GenerateD2DEdgesWithSpod(const TopoData &topo_data, const std::map<int32_t, NpuRootInfo> &npu_rootinfos,
+                                int32_t phy_id, Fm16SpodSnapshot &snapshot, std::vector<EndpointConfig> &edges);
 
 /**
- * @brief Whether dst_eid is an FM16 placeholder of the form npu:<topo id>
+ * @brief Whether dst_eid is an npu placeholder of the form npu:<canonical non-negative id>
  */
 bool IsNpuPlaceholderDstEid(const std::string &dst_eid);
 
 /**
- * @brief Find the first invalid FM16 dst_eid in endpoint list
- * @param [in] endpoint_list Endpoints to validate
- * @param [out] index Index of the invalid dst_eid
- * @param [out] dst_eid Invalid dst_eid value
- * @return true when an invalid dst_eid is found
- */
-bool FindInvalidFm16DstEid(const std::vector<EndpointConfig> &endpoint_list, size_t &index, std::string &dst_eid);
-
-/**
- * @brief Reject a device dst_eid that starts with npu: but is not npu:<topo id 0-15>
+ * @brief Reject a device dst_eid that starts with npu: but is not a canonical non-negative id
  * @param [in] endpoint_list Endpoints from generation or a user-supplied LocalCommRes
- * @return PARAM_INVALID when a dst_eid uses the npu: prefix with a non-canonical topo id
+ * @return PARAM_INVALID when a dst_eid uses the npu: prefix with a non-canonical id
  */
-Status ValidateFm16DstEids(const std::vector<EndpointConfig> &endpoint_list);
+Status ValidateNpuDstEids(const std::vector<EndpointConfig> &endpoint_list, int32_t phy_device_id = -1,
+                          const std::string &context = "");
 
 /**
- * @brief Format an FM16 peer topo id as dst_eid
+ * @brief Format an npu placeholder id as dst_eid
  */
 std::string FormatNpuDstEid(int32_t topo_id);
 

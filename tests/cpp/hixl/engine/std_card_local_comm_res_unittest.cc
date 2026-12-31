@@ -292,15 +292,14 @@ TEST_F(StdCardLocalCommResTest, StdCardFullmeshDoesNotRequireDeviceTopo) {
   llm::AclRuntimeStub::Reset();
 }
 
-// A copied FM16 topo keeps the FM16 path when its name is not atlas_850_2.json.
-// Mesh plus CLOS is not FM16 unless the file name is the canonical one.
-TEST_F(StdCardLocalCommResTest, RenamedMeshWithoutClosIsFm16) {
+// FM16 is identified only by the canonical file name; edge shape does not decide it.
+TEST_F(StdCardLocalCommResTest, RenamedMeshWithoutClosIsNotFm16) {
   const std::string mesh_path = WriteTempTopo(R"({
     "edge_list": [{"local_a": 0, "local_b": 1, "link_type": "PEER2PEER", "topo_type": "1DMESH"}]
   })");
   TopoData mesh_topo;
   ASSERT_EQ(ParseTopoFile(mesh_path, mesh_topo), SUCCESS);
-  EXPECT_TRUE(mesh_topo.is_fm16);
+  EXPECT_FALSE(mesh_topo.is_fm16);
   unlink(mesh_path.c_str());
 
   const std::string mixed_path = WriteTempTopo(R"({
@@ -344,7 +343,7 @@ TEST_F(StdCardLocalCommResTest, MissingMainboardStopsAutoGenWithoutUserTopo) {
   llm::AclRuntimeStub::Reset();
 }
 
-TEST_F(StdCardLocalCommResTest, MainboardFailureKeepsStandardCardPhyId) {
+TEST_F(StdCardLocalCommResTest, PopulateKeepsStandardCardPhyIdWithoutMainboardQuery) {
   auto acl_stub = endpoint_test::CreateAclRuntimeStub("Ascend950A", 0, 0, 0, 8);
   llm::AclRuntimeStub::SetInstance(acl_stub);
   ResetDcmi();
@@ -352,12 +351,12 @@ TEST_F(StdCardLocalCommResTest, MainboardFailureKeepsStandardCardPhyId) {
   DcmiStubSetLogicId(0U, 0);
   DcmiStubSetServerIndex(1U);
   std::vector<EndpointConfig> endpoints = {MakeUb(0, "npu:3", "10.0.0.1")};
-  EXPECT_NE(EndpointGenerator::PopulateLocalDeviceInfo(endpoints), SUCCESS);
-  EXPECT_EQ(endpoints[0].device_info.local_id, endpoints[0].device_info.phy_device_id);
+  EXPECT_EQ(EndpointGenerator::PopulateLocalDeviceInfo(endpoints, ""), SUCCESS);
+  EXPECT_EQ(endpoints[0].device_info.local_id, 0);
   llm::AclRuntimeStub::Reset();
 }
 
-TEST_F(StdCardLocalCommResTest, UserTopoStampsFm16WithoutMainboardId) {
+TEST_F(StdCardLocalCommResTest, PopulatePreservesGeneratedFm16LocalId) {
   auto acl_stub = endpoint_test::CreateAclRuntimeStub("Ascend950A", 0, 0, 0, 8);
   llm::AclRuntimeStub::SetInstance(acl_stub);
   ResetDcmi();
@@ -365,8 +364,8 @@ TEST_F(StdCardLocalCommResTest, UserTopoStampsFm16WithoutMainboardId) {
   DcmiStubSetLogicId(0U, 0);
   DcmiStubSetSuperPodId(9U, 0);
   DcmiStubSetServerIndex(1U);
-  std::vector<EndpointConfig> endpoints = {MakeUb(0, "npu:0", "10.0.0.1")};
-  ASSERT_EQ(EndpointGenerator::PopulateLocalDeviceInfo(endpoints, true), SUCCESS);
+  std::vector<EndpointConfig> endpoints = {MakeUb(8, "npu:0", "10.0.0.1")};
+  ASSERT_EQ(EndpointGenerator::PopulateLocalDeviceInfo(endpoints, ""), SUCCESS);
   EXPECT_EQ(endpoints[0].device_info.local_id, 8);
   llm::AclRuntimeStub::Reset();
 }
@@ -529,7 +528,7 @@ TEST_F(StdCardLocalCommResTest, StdCardDoesNotRemapFm16LocalId) {
   DcmiStubSetServerIndex(1U);
   EndpointConfig ep = MakeUb(0, "npu:3", "10.0.0.1");
   std::vector<EndpointConfig> endpoints = {ep};
-  ASSERT_EQ(EndpointGenerator::PopulateLocalDeviceInfo(endpoints), SUCCESS);
+  ASSERT_EQ(EndpointGenerator::PopulateLocalDeviceInfo(endpoints, ""), SUCCESS);
   EXPECT_EQ(endpoints[0].device_info.local_id, endpoints[0].device_info.phy_device_id);
 }
 
